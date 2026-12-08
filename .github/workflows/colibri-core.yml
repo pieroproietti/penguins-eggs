@@ -67,8 +67,10 @@ jobs:
           else
             PVE_HOST="192.168.1.2"
           fi
+          PVE_USER="${PROXMOX_USER:-root}"
           echo "VM_USER=${SSH_USER:-artisan}" >> "$GITHUB_ENV"
           echo "VM_PASS=${SSH_PASSWD:-evolution}" >> "$GITHUB_ENV"
+          echo "PVE_USER=$PVE_USER" >> "$GITHUB_ENV"
           echo "PVE_PASS=$PROXMOX_PASSWD" >> "$GITHUB_ENV"
           echo "PVE_HOST=$PVE_HOST" >> "$GITHUB_ENV"
 
@@ -78,7 +80,7 @@ jobs:
       - name: 🏗️ Ricrea VM ${{ inputs.vmid }} e avvia ISO Naked (${{ inputs.os }})
         env:
           SSHPASS: ${{ env.PVE_PASS }}
-          PVE_PASS: ${{ env.PVE_PASS }}
+          PVE_USER: ${{ env.PVE_USER }}
           PVE_HOST: ${{ env.PVE_HOST }}
           TARGET_OS: ${{ inputs.os }}
           VMID: ${{ inputs.vmid }}
@@ -89,9 +91,10 @@ jobs:
           MEMORY_MB: ${{ inputs.memory_mb }}
           CORES: ${{ inputs.cores }}
         run: |
-          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "artisan@${PVE_HOST:-192.168.1.2}" \
-            "echo '$PVE_PASS' | sudo -S env TARGET_OS='$TARGET_OS' VMID='$VMID' REF_VMID='$REF_VMID' ISO_PATTERN='$ISO_PATTERN' FIRMWARE='$FIRMWARE' DISK_SIZE_GB='$DISK_SIZE_GB' MEMORY_MB='$MEMORY_MB' CORES='$CORES' bash -s" << 'EOF'
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER:-root}@${PVE_HOST:-192.168.1.2}" \
+            "env TARGET_OS='$TARGET_OS' VMID='$VMID' REF_VMID='$REF_VMID' ISO_PATTERN='$ISO_PATTERN' FIRMWARE='$FIRMWARE' DISK_SIZE_GB='$DISK_SIZE_GB' MEMORY_MB='$MEMORY_MB' CORES='$CORES' bash -s" << 'EOF'
           set -euo pipefail
+          export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
           ISO_DIR="/var/lib/vz/template/iso"
           LATEST_ISO_PATH=$(ls -1t ${ISO_DIR}/${ISO_PATTERN} 2>/dev/null | head -n 1 || true)
@@ -192,14 +195,15 @@ jobs:
       - name: 🦐 Installazione Naked con Krill su VM ${{ inputs.vmid }}
         env:
           SSHPASS: ${{ env.PVE_PASS }}
-          PVE_PASS: ${{ env.PVE_PASS }}
+          PVE_USER: ${{ env.PVE_USER }}
           PVE_HOST: ${{ env.PVE_HOST }}
           VMID: ${{ inputs.vmid }}
           FSTYPE: ${{ inputs.fstype }}
         run: |
-          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "artisan@${PVE_HOST:-192.168.1.2}" \
-            "echo '$PVE_PASS' | sudo -S env VMID='$VMID' FSTYPE='$FSTYPE' bash -s" << 'EOF'
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER:-root}@${PVE_HOST:-192.168.1.2}" \
+            "env VMID='$VMID' FSTYPE='$FSTYPE' bash -s" << 'EOF'
           set -euo pipefail
+          export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
           echo "⏳ Attesa QEMU Guest Agent sul sistema Live (max 300s)..."
           WAITED=0
@@ -350,14 +354,15 @@ jobs:
       - name: 📡 Dynamic IP Discovery (VM ${{ inputs.vmid }} installata)
         env:
           SSHPASS: ${{ env.PVE_PASS }}
-          PVE_PASS: ${{ env.PVE_PASS }}
+          PVE_USER: ${{ env.PVE_USER }}
           PVE_HOST: ${{ env.PVE_HOST }}
           VMID: ${{ inputs.vmid }}
           SUBNET: ${{ inputs.subnet }}
         run: |
-          IP=$(sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "artisan@${PVE_HOST:-192.168.1.2}" \
-            "echo '$PVE_PASS' | sudo -S env VMID='$VMID' SUBNET='$SUBNET' bash -s" << 'EOF'
+          IP=$(sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER:-root}@${PVE_HOST:-192.168.1.2}" \
+            "env VMID='$VMID' SUBNET='$SUBNET' bash -s" << 'EOF'
           set -euo pipefail
+          export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
           # Assicura che sshd sia attivo appena il Guest Agent risponde e prova a leggere l'IP direttamente dall'Agent
           MAC=$(qm config "$VMID" | grep "net0" | grep -o -E "([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}" | tr "[:upper:]" "[:lower:]")
@@ -576,9 +581,9 @@ jobs:
         if: always()
         env:
           SSHPASS: ${{ env.PVE_PASS }}
-          PVE_PASS: ${{ env.PVE_PASS }}
+          PVE_USER: ${{ env.PVE_USER }}
           PVE_HOST: ${{ env.PVE_HOST }}
           VMID: ${{ inputs.vmid }}
         run: |
-          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "artisan@${PVE_HOST:-192.168.1.2}" \
-            "echo '$PVE_PASS' | sudo -S sh -c 'qm shutdown ${VMID} --timeout 30 || qm stop ${VMID} || true'"
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER:-root}@${PVE_HOST:-192.168.1.2}" \
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH; qm shutdown ${VMID} --timeout 30 || qm stop ${VMID} || true"

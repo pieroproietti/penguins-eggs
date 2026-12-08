@@ -52,8 +52,10 @@ jobs:
           else
             PVE_HOST="192.168.1.2"
           fi
+          PVE_USER="${PROXMOX_USER:-root}"
           echo "VM_USER=$SSH_USER" >> $GITHUB_ENV
           echo "VM_PASS=$SSH_PASSWD" >> $GITHUB_ENV
+          echo "PVE_USER=$PVE_USER" >> $GITHUB_ENV
           echo "PVE_PASS=$PROXMOX_PASSWD" >> $GITHUB_ENV
           echo "PVE_HOST=$PVE_HOST" >> $GITHUB_ENV
 
@@ -96,18 +98,22 @@ jobs:
       - name: 🔄 VM Boot
         env:
           SSHPASS: ${{ env.PVE_PASS }}
+          PVE_USER: ${{ env.PVE_USER }}
           PVE_HOST: ${{ env.PVE_HOST }}
         run: |
-          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "artisan@${PVE_HOST:-192.168.1.2}" "echo '${{ env.PVE_PASS }}' | sudo -S sh -c 'qm stop ${{ inputs.vmid }} || true; qm start ${{ inputs.vmid }} || true'"
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER:-root}@${PVE_HOST:-192.168.1.2}" \
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH; qm stop ${{ inputs.vmid }} || true; qm start ${{ inputs.vmid }} || true"
 
       - name: 📡 Dynamic IP Discovery
         id: get_ip
         env:
           SSHPASS: ${{ env.PVE_PASS }}
+          PVE_USER: ${{ env.PVE_USER }}
           PVE_HOST: ${{ env.PVE_HOST }}
         run: |
-          IP=$(sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "artisan@${PVE_HOST:-192.168.1.2}" '
-            MAC=$(echo "${{ env.PVE_PASS }}" | sudo -S qm config ${{ inputs.vmid }} | grep "net0" | grep -o -E "([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}" | tr "[:upper:]" "[:lower:]")
+          IP=$(sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER:-root}@${PVE_HOST:-192.168.1.2}" '
+            export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+            MAC=$(qm config ${{ inputs.vmid }} | grep "net0" | grep -o -E "([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}" | tr "[:upper:]" "[:lower:]")
             echo "Searching for IP address for MAC $MAC on network ${{ inputs.subnet }}.x..." >&2
             
             while true; do
@@ -205,6 +211,8 @@ jobs:
         if: always()
         env:
           SSHPASS: ${{ env.PVE_PASS }}
+          PVE_USER: ${{ env.PVE_USER }}
           PVE_HOST: ${{ env.PVE_HOST }}
         run: |
-          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "artisan@${PVE_HOST:-192.168.1.2}" "echo '${{ env.PVE_PASS }}' | sudo -S qm shutdown ${{ inputs.vmid }}"
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER:-root}@${PVE_HOST:-192.168.1.2}" \
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH; qm shutdown ${{ inputs.vmid }}"
