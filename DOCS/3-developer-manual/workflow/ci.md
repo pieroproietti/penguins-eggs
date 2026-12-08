@@ -40,7 +40,7 @@ Hammers therefore answers the question: *does the codebase compile and package c
 
 ## 🏭 Furnace: Remastering on Real Iron
 
-Triggered manually (`workflow_dispatch`), Furnace runs on a **self-hosted runner** that orchestrates the Proxmox VE host (**father**). Each matrix entry maps a distribution to a dedicated KVM virtual machine with a pristine snapshot:
+Triggered manually (`workflow_dispatch`), Furnace runs on a **self-hosted runner** that orchestrates the Proxmox VE host (**fabrica**). Each matrix entry maps a distribution to a dedicated KVM virtual machine with a pristine snapshot:
 
 | Distro | VMID | Snapshot |
 | :--- | :--- | :--- |
@@ -58,7 +58,7 @@ Triggered manually (`workflow_dispatch`), Furnace runs on a **self-hosted runner
 The flight plan of each job:
 
 1. **Secrets (air-gapped):** credentials are sourced from `/etc/p4/secrets.env` on the runner itself — never stored on GitHub — and masked in the logs with `::add-mask::`.
-2. **Rollback & boot:** the VM is rolled back to its `virgin` snapshot and started (`qm rollback` + `qm start` on father). Every run begins from an identical, uncontaminated system.
+2. **Rollback & boot:** the VM is rolled back to its `virgin` snapshot and started (`qm rollback` + `qm start` on fabrica). Every run begins from an identical, uncontaminated system.
 3. **Dynamic IP discovery:** the VM's MAC address is read live from `qm config`, then a fast ARP sweep over the local subnet locates the assigned IP — no static leases required.
 4. **Wait for SSH:** the job polls until the guest's SSH daemon answers.
 5. **Install & remaster:** the latest released package for that distro is downloaded from GitHub Releases, installed natively, then `sudo eggs remaster` bakes the ISO on a real kernel with real mounts.

@@ -14,7 +14,7 @@ This document summarizes the architecture and the configuration steps needed to 
 
 ## System Architecture
 
-The workflow uses one main host machine (**father**) exposing the resources and coordinating the tests, plus several isolated guest VMs (the test *forges*) that compile the C/Go code and produce the native packages (`.deb`, `.pkg.tar.zst`, `.rpm`).
+The workflow uses one main host machine (**fabrica**) exposing the resources and coordinating the tests, plus several isolated guest VMs (the test *forges*) that compile the C/Go code and produce the native packages (`.deb`, `.pkg.tar.zst`, `.rpm`).
 
 The umbilical cord between host and guests rests on three pillars:
 1. **Serial console (`ttyS0`)**: low-level control and `xterm.js` access from Proxmox.

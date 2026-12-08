@@ -89,14 +89,14 @@ jobs:
         env:
           SSHPASS: ${{ env.PVE_PASS }}
         run: |
-          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@father "echo '${{ env.PVE_PASS }}' | sudo -S sh -c 'qm stop ${{ inputs.vmid }} || true; qm start ${{ inputs.vmid }} || true'"
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@fabrica "echo '${{ env.PVE_PASS }}' | sudo -S sh -c 'qm stop ${{ inputs.vmid }} || true; qm start ${{ inputs.vmid }} || true'"
 
       - name: 📡 Dynamic IP Discovery
         id: get_ip
         env:
           SSHPASS: ${{ env.PVE_PASS }}
         run: |
-          IP=$(sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@father '
+          IP=$(sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@fabrica '
             MAC=$(echo "${{ env.PVE_PASS }}" | sudo -S qm config ${{ inputs.vmid }} | grep "net0" | grep -o -E "([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}" | tr "[:upper:]" "[:lower:]")
             echo "Searching for IP address for MAC $MAC on network ${{ inputs.subnet }}.x..." >&2
             
@@ -196,4 +196,4 @@ jobs:
         env:
           SSHPASS: ${{ env.PVE_PASS }}
         run: |
-          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@father "echo '${{ env.PVE_PASS }}' | sudo -S qm shutdown ${{ inputs.vmid }}"
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@fabrica "echo '${{ env.PVE_PASS }}' | sudo -S qm shutdown ${{ inputs.vmid }}"

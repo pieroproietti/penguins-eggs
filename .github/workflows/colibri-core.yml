@@ -80,7 +80,7 @@ jobs:
           MEMORY_MB: ${{ inputs.memory_mb }}
           CORES: ${{ inputs.cores }}
         run: |
-          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@father \
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@fabrica \
             "echo '$PVE_PASS' | sudo -S env TARGET_OS='$TARGET_OS' VMID='$VMID' REF_VMID='$REF_VMID' ISO_PATTERN='$ISO_PATTERN' FIRMWARE='$FIRMWARE' DISK_SIZE_GB='$DISK_SIZE_GB' MEMORY_MB='$MEMORY_MB' CORES='$CORES' bash -s" << 'EOF'
           set -euo pipefail
 
@@ -95,7 +95,7 @@ jobs:
           ISO_FILENAME=$(basename "$LATEST_ISO_PATH")
           echo "✅ ISO Naked selezionata: ${ISO_FILENAME}"
 
-          # Risolve dinamicamente lo storage ISO di Proxmox (es. father-local o local)
+          # Risolve dinamicamente lo storage ISO di Proxmox su fabrica (es. local o fabrica-local)
           ISO_STORAGE=""
           for st in $(pvesm status --content iso 2>/dev/null | awk 'NR>1 {print $1}'); do
             if pvesm path "${st}:iso/${ISO_FILENAME}" >/dev/null 2>&1; then
@@ -106,7 +106,10 @@ jobs:
               fi
             fi
           done
-          ISO_STORAGE="${ISO_STORAGE:-father-local}"
+          if [ -z "$ISO_STORAGE" ]; then
+            ISO_STORAGE=$(pvesm status --content iso 2>/dev/null | awk 'NR==2 {print $1}' || true)
+          fi
+          ISO_STORAGE="${ISO_STORAGE:-fabrica-local}"
           ISO_VOL="${ISO_STORAGE}:iso/${ISO_FILENAME}"
           echo "📦 Volume ISO Proxmox: ${ISO_VOL}"
 
@@ -117,7 +120,10 @@ jobs:
             DISK_STORAGE=$(qm config "$REF_VMID" | awk '/^(scsi0|virtio0|sata0):/ {split($2, a, ":"); print a[1]; exit}')
             BRIDGE=$(qm config "$REF_VMID" | sed -n 's/^net0:.*bridge=\([^,]*\).*/\1/p' | head -n 1)
           fi
-          DISK_STORAGE="${DISK_STORAGE:-father-zfs}"
+          if [ -z "$DISK_STORAGE" ]; then
+            DISK_STORAGE=$(pvesm status --content images 2>/dev/null | awk 'NR==2 {print $1}' || true)
+          fi
+          DISK_STORAGE="${DISK_STORAGE:-fabrica-zfs}"
           BRIDGE="${BRIDGE:-vmbr0}"
           echo "⚙️ Configurazione Proxmox: storage=${DISK_STORAGE}, bridge=${BRIDGE}, firmware=${FIRMWARE}"
 
@@ -181,7 +187,7 @@ jobs:
           VMID: ${{ inputs.vmid }}
           FSTYPE: ${{ inputs.fstype }}
         run: |
-          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@father \
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@fabrica \
             "echo '$PVE_PASS' | sudo -S env VMID='$VMID' FSTYPE='$FSTYPE' bash -s" << 'EOF'
           set -euo pipefail
 
@@ -338,7 +344,7 @@ jobs:
           VMID: ${{ inputs.vmid }}
           SUBNET: ${{ inputs.subnet }}
         run: |
-          IP=$(sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@father \
+          IP=$(sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@fabrica \
             "echo '$PVE_PASS' | sudo -S env VMID='$VMID' SUBNET='$SUBNET' bash -s" << 'EOF'
           set -euo pipefail
 
@@ -562,5 +568,5 @@ jobs:
           PVE_PASS: ${{ env.PVE_PASS }}
           VMID: ${{ inputs.vmid }}
         run: |
-          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@father \
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@fabrica \
             "echo '$PVE_PASS' | sudo -S sh -c 'qm shutdown ${VMID} --timeout 30 || qm stop ${VMID} || true'"
