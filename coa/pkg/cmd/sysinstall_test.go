@@ -59,3 +59,11 @@ func TestAnonymousFlags(t *testing.T) {
 		t.Errorf("sysinstallCmd missing '--anonymous' persistent flag")
 	}
 }
+
+func TestUnattendedFlags(t *testing.T) {
+	for _, flagName := range []string{"unattended", "hostname", "no-poweroff", "fstype"} {
+		if sysinstallCmd.PersistentFlags().Lookup(flagName) == nil {
+			t.Errorf("sysinstallCmd missing '--%s' persistent flag", flagName)
+		}
+	}
+}

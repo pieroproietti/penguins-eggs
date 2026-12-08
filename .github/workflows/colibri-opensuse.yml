@@ -1,0 +1,35 @@
+name: "🐦 Colibri: openSUSE"
+
+on:
+  workflow_dispatch:
+    inputs:
+      firmware:
+        description: 'Firmware della VM 200'
+        required: true
+        default: 'uefi'
+        type: choice
+        options:
+          - 'uefi'
+          - 'bios'
+      fstype:
+        description: 'Filesystem di installazione Krill'
+        required: true
+        default: 'ext4'
+        type: choice
+        options:
+          - 'ext4'
+          - 'btrfs'
+
+jobs:
+  build:
+    uses: ./.github/workflows/colibri-core.yml
+    secrets: inherit
+    with:
+      os: 'opensuse'
+      vmid: 200
+      ref_vmid: 308
+      iso_pattern: 'egg-of-opensuse*-naked-*.iso'
+      chef_install_cmd: 'zypper -n --no-gpg-checks refresh && zypper -n --no-gpg-checks install sshpass penguins-chef'
+      firmware: ${{ inputs.firmware }}
+      fstype: ${{ inputs.fstype }}
+      subnet: '192.168.1'

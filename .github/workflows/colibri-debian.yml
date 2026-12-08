@@ -1,0 +1,35 @@
+name: "🐦 Colibri: Debian"
+
+on:
+  workflow_dispatch:
+    inputs:
+      firmware:
+        description: 'Firmware della VM 200'
+        required: true
+        default: 'uefi'
+        type: choice
+        options:
+          - 'uefi'
+          - 'bios'
+      fstype:
+        description: 'Filesystem di installazione Krill'
+        required: true
+        default: 'ext4'
+        type: choice
+        options:
+          - 'ext4'
+          - 'btrfs'
+
+jobs:
+  build:
+    uses: ./.github/workflows/colibri-core.yml
+    secrets: inherit
+    with:
+      os: 'debian'
+      vmid: 200
+      ref_vmid: 303
+      iso_pattern: 'egg-of-debian-*-naked-*.iso'
+      chef_install_cmd: 'export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get install -y sshpass penguins-chef'
+      firmware: ${{ inputs.firmware }}
+      fstype: ${{ inputs.fstype }}
+      subnet: '192.168.1'

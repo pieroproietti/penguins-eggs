@@ -1,11 +1,12 @@
-# ⚙️ CI Architecture: Hammers, Furnace & Incubator
+# ⚙️ CI Architecture: Hammers, Furnace, Colibri & Incubator
 
-The CI of **penguins-eggs** is split into three specialized pipelines, all living in `.github/workflows/`:
+The CI of **penguins-eggs** is split into four specialized pipelines, all living in `.github/workflows/`:
 
 | Pipeline | Workflow | Where it runs | What it produces / tests |
 | :--- | :--- | :--- | :--- |
 | 🔨 **Hammers** | `hammers.yml` | GitHub-hosted runners (containers) | Native distribution packages (`.deb`, `.apk`, `.pkg.tar.zst`, `.rpm`) |
-| 🏭 **Furnace** | `furnace.yml` | Self-hosted runner + Proxmox VE | Bootable live ISO images generated via `eggs remaster` |
+| 🏭 **Furnace** | `furnace-*.yml` | Self-hosted runner + Proxmox VE | Bootable `naked` live ISO images generated via `eggs remaster` |
+| 🐦 **Colibri** | `colibri-*.yml` | Self-hosted runner + Proxmox VE (VM 200) | Full XFCE + development `colibri` live ISOs built from `naked` ISOs via `krill`, `penguins-chef`, and `eggs remaster` |
 | 🐣 **Incubator** | `incubator-go.yml` | Self-hosted runner + Proxmox VE | Installation validation of live ISOs onto target disks (`ext4`, `btrfs`, `BIOS`, `UEFI`) |
 
 The split follows a simple observation: **packaging** is user-space work and runs happily inside GitHub's containers, while **remastering** and **installation testing** need a real kernel, real mounts, storage drives, and hypervisor control — things a hardened CI container cannot provide.
@@ -65,6 +66,17 @@ The flight plan of each job:
 7. **Shutdown:** the VM is powered off (`if: always()`), leaving the hypervisor clean even on failure.
 
 Furnace therefore answers the question: *does the full remastering chain actually produce a bootable ISO on every supported family?*
+
+---
+
+## 🐦 Colibri: Dressing Naked ISOs into Desktop Editions
+
+Triggered manually (`workflow_dispatch` via `colibri-all.yml` or individual `colibri-<distro>.yml` workflows calling `colibri-core.yml`), the Colibri pipeline automates turning minimal `naked` ISOs into complete XFCE + developer workstation `colibri` ISOs across all nine supported distributions (`alpine`, `arch`, `debian`, `devuan`, `fedora`, `manjaro`, `openkylin`, `opensuse`, `ubuntu`) using a dedicated scratch virtual machine (**VM 200**):
+
+1. **Destroy & recreate VM 200:** any pre-existing VM 200 is stopped and purged on Proxmox, then recreated fresh and booted from the latest `egg-of-<distro>-*-naked-*.iso` image in `/var/lib/vz/template/iso/`.
+2. **Automated Krill installation:** installs the live `naked` system to disk via `eggs sysinstall krill --unattended --no-poweroff --hostname=colibri` (with an automatic `qm sendkey` TUI fallback on `/dev/tty1` for pre-existing `naked` ISOs built before `--unattended`), ejects the live ISO, and boots from the installed disk.
+3. **Provisioning with `penguins-chef`:** installs `penguins-chef` from the official `penguins-eggs` repository, fetches recipes (`chef get`), applies `costumes/colibri` and `development/develop`, ensures the `colibri` hostname, and reboots into the newly configured system.
+4. **Clean, remaster & export:** executes `sudo eggs destroy`, `sudo eggs tools clean`, and `sudo eggs remaster`, then exports the resulting `egg-of-<distro>-*-colibri-*.iso` image back to Proxmox storage via `eggs export iso --clean` and powers off VM 200.
 
 ---
 

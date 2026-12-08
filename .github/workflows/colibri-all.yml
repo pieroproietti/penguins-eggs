@@ -1,0 +1,86 @@
+name: "🐦 Colibri: ALL (Mass Production)"
+
+on:
+  workflow_dispatch:
+    inputs:
+      firmware:
+        description: 'Firmware della VM 200'
+        required: true
+        default: 'uefi'
+        type: choice
+        options:
+          - 'uefi'
+          - 'bios'
+      fstype:
+        description: 'Filesystem di installazione Krill'
+        required: true
+        default: 'ext4'
+        type: choice
+        options:
+          - 'ext4'
+          - 'btrfs'
+
+jobs:
+  bake-colibri-all:
+    name: "🐦 ${{ matrix.os }}"
+    uses: ./.github/workflows/colibri-core.yml
+    secrets: inherit
+    strategy:
+      fail-fast: false
+      max-parallel: 1 # Coda strettamente sequenziale perché tutte le build condividono la VM 200
+      matrix:
+        include:
+          - os: alpine
+            ref_vmid: 301
+            iso_pattern: "egg-of-alpine-*-naked-*.iso"
+            chef_install_cmd: "apk update && apk add sshpass && (apk add penguins-chef || apk add --allow-untrusted penguins-chef)"
+
+          - os: arch
+            ref_vmid: 302
+            iso_pattern: "egg-of-arch-*-naked-*.iso"
+            chef_install_cmd: "pacman -Syy --noconfirm --needed sshpass penguins-chef"
+
+          - os: debian
+            ref_vmid: 303
+            iso_pattern: "egg-of-debian-*-naked-*.iso"
+            chef_install_cmd: "export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get install -y sshpass penguins-chef"
+
+          - os: devuan
+            ref_vmid: 304
+            iso_pattern: "egg-of-devuan-*-naked-*.iso"
+            chef_install_cmd: "export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get install -y sshpass penguins-chef"
+
+          - os: fedora
+            ref_vmid: 305
+            iso_pattern: "egg-of-fedora-*-naked-*.iso"
+            chef_install_cmd: "dnf clean metadata && dnf install -y sshpass penguins-chef"
+
+          - os: manjaro
+            ref_vmid: 306
+            iso_pattern: "egg-of-manjaro-*-naked-*.iso"
+            chef_install_cmd: "pacman -Syy --noconfirm --needed sshpass penguins-chef"
+
+          - os: openkylin
+            ref_vmid: 307
+            iso_pattern: "egg-of-openkylin-*-naked-*.iso"
+            chef_install_cmd: "export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get install -y sshpass penguins-chef"
+
+          - os: opensuse
+            ref_vmid: 308
+            iso_pattern: "egg-of-opensuse*-naked-*.iso"
+            chef_install_cmd: "zypper -n --no-gpg-checks refresh && zypper -n --no-gpg-checks install sshpass penguins-chef"
+
+          - os: ubuntu
+            ref_vmid: 309
+            iso_pattern: "egg-of-ubuntu-*-naked-*.iso"
+            chef_install_cmd: "export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get install -y sshpass penguins-chef"
+
+    with:
+      os: ${{ matrix.os }}
+      vmid: 200
+      ref_vmid: ${{ matrix.ref_vmid }}
+      iso_pattern: ${{ matrix.iso_pattern }}
+      chef_install_cmd: ${{ matrix.chef_install_cmd }}
+      firmware: ${{ inputs.firmware }}
+      fstype: ${{ inputs.fstype }}
+      subnet: '192.168.1'

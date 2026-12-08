@@ -1,0 +1,566 @@
+name: "🐦 Colibri Core Engine"
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        required: true
+        type: string
+      vmid:
+        required: false
+        type: number
+        default: 200
+      ref_vmid:
+        required: false
+        type: number
+        default: 303
+      iso_pattern:
+        required: true
+        type: string
+      chef_install_cmd:
+        required: true
+        type: string
+      firmware:
+        required: false
+        type: string
+        default: 'uefi'
+      fstype:
+        required: false
+        type: string
+        default: 'ext4'
+      subnet:
+        required: false
+        type: string
+        default: '192.168.1'
+      disk_size_gb:
+        required: false
+        type: number
+        default: 48
+      memory_mb:
+        required: false
+        type: number
+        default: 8192
+      cores:
+        required: false
+        type: number
+        default: 4
+
+concurrency:
+  group: proxmox-vm-${{ inputs.vmid }}
+  cancel-in-progress: false
+
+jobs:
+  bake-colibri:
+    name: "🐦 Colibri ISO su ${{ inputs.os }} (VM ${{ inputs.vmid }})"
+    runs-on: self-hosted
+
+    steps:
+      - name: 🔐 Air-gapped Secrets Loading
+        run: |
+          source /etc/p4/secrets.env
+          echo "::add-mask::$SSH_PASSWD"
+          echo "::add-mask::$PROXMOX_PASSWD"
+          echo "VM_USER=${SSH_USER:-artisan}" >> "$GITHUB_ENV"
+          echo "VM_PASS=${SSH_PASSWD:-evolution}" >> "$GITHUB_ENV"
+          echo "PVE_PASS=$PROXMOX_PASSWD" >> "$GITHUB_ENV"
+
+      # --------------------------------------------------------------------
+      # 1. ELIMINAZIONE VM 200 PREESISTENTE, CREAZIONE E AVVIO LIVE NAKED
+      # --------------------------------------------------------------------
+      - name: 🏗️ Ricrea VM ${{ inputs.vmid }} e avvia ISO Naked (${{ inputs.os }})
+        env:
+          SSHPASS: ${{ env.PVE_PASS }}
+          PVE_PASS: ${{ env.PVE_PASS }}
+          TARGET_OS: ${{ inputs.os }}
+          VMID: ${{ inputs.vmid }}
+          REF_VMID: ${{ inputs.ref_vmid }}
+          ISO_PATTERN: ${{ inputs.iso_pattern }}
+          FIRMWARE: ${{ inputs.firmware }}
+          DISK_SIZE_GB: ${{ inputs.disk_size_gb }}
+          MEMORY_MB: ${{ inputs.memory_mb }}
+          CORES: ${{ inputs.cores }}
+        run: |
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@father \
+            "echo '$PVE_PASS' | sudo -S env TARGET_OS='$TARGET_OS' VMID='$VMID' REF_VMID='$REF_VMID' ISO_PATTERN='$ISO_PATTERN' FIRMWARE='$FIRMWARE' DISK_SIZE_GB='$DISK_SIZE_GB' MEMORY_MB='$MEMORY_MB' CORES='$CORES' bash -s" << 'EOF'
+          set -euo pipefail
+
+          ISO_DIR="/var/lib/vz/template/iso"
+          LATEST_ISO_PATH=$(ls -1t ${ISO_DIR}/${ISO_PATTERN} 2>/dev/null | head -n 1 || true)
+          if [ -z "$LATEST_ISO_PATH" ]; then
+            echo "❌ Nessuna ISO naked trovata per pattern '${ISO_PATTERN}' in ${ISO_DIR}!" >&2
+            echo "ISO disponibili in ${ISO_DIR}:" >&2
+            ls -1 ${ISO_DIR}/egg-of-*.iso 2>/dev/null || true
+            exit 1
+          fi
+          ISO_FILENAME=$(basename "$LATEST_ISO_PATH")
+          echo "✅ ISO Naked selezionata: ${ISO_FILENAME}"
+
+          # Risolve dinamicamente lo storage ISO di Proxmox (es. father-local o local)
+          ISO_STORAGE=""
+          for st in $(pvesm status --content iso 2>/dev/null | awk 'NR>1 {print $1}'); do
+            if pvesm path "${st}:iso/${ISO_FILENAME}" >/dev/null 2>&1; then
+              CAND_PATH=$(pvesm path "${st}:iso/${ISO_FILENAME}" 2>/dev/null || true)
+              if [ "$CAND_PATH" = "$LATEST_ISO_PATH" ] || [ -f "$CAND_PATH" ]; then
+                ISO_STORAGE="$st"
+                break
+              fi
+            fi
+          done
+          ISO_STORAGE="${ISO_STORAGE:-father-local}"
+          ISO_VOL="${ISO_STORAGE}:iso/${ISO_FILENAME}"
+          echo "📦 Volume ISO Proxmox: ${ISO_VOL}"
+
+          # Deduce storage disco e bridge di rete dalla VM di riferimento Furnace (es. 303), con fallback sicuri
+          DISK_STORAGE=""
+          BRIDGE=""
+          if qm config "$REF_VMID" >/dev/null 2>&1; then
+            DISK_STORAGE=$(qm config "$REF_VMID" | awk '/^(scsi0|virtio0|sata0):/ {split($2, a, ":"); print a[1]; exit}')
+            BRIDGE=$(qm config "$REF_VMID" | sed -n 's/^net0:.*bridge=\([^,]*\).*/\1/p' | head -n 1)
+          fi
+          DISK_STORAGE="${DISK_STORAGE:-father-zfs}"
+          BRIDGE="${BRIDGE:-vmbr0}"
+          echo "⚙️ Configurazione Proxmox: storage=${DISK_STORAGE}, bridge=${BRIDGE}, firmware=${FIRMWARE}"
+
+          # Elimina la VM 200 preesistente se presente
+          if qm status "$VMID" >/dev/null 2>&1; then
+            echo "🗑️ Eliminazione VM ${VMID} preesistente..."
+            qm stop "$VMID" --timeout 30 >/dev/null 2>&1 || true
+            for _ in $(seq 1 30); do
+              qm status "$VMID" 2>/dev/null | grep -q "stopped" && break
+              sleep 2
+            done
+            qm destroy "$VMID" --purge 1 --destroy-unreferenced-disks 1
+          fi
+
+          # Costruisce la nuova VM 200
+          echo "🏗️ Creazione nuova VM ${VMID} (colibri-${TARGET_OS})..."
+          if [ "$FIRMWARE" = "uefi" ]; then
+            qm create "$VMID" \
+              --name "colibri-${TARGET_OS}" \
+              --memory "$MEMORY_MB" \
+              --cores "$CORES" \
+              --cpu host \
+              --machine q35 \
+              --bios ovmf \
+              --efidisk0 "${DISK_STORAGE}:1,efitype=4m,pre-enrolled-keys=0" \
+              --scsihw virtio-scsi-single \
+              --scsi0 "${DISK_STORAGE}:${DISK_SIZE_GB}" \
+              --net0 "virtio,bridge=${BRIDGE}" \
+              --serial0 socket \
+              --vga virtio \
+              --agent 1 \
+              --ide2 "${ISO_VOL},media=cdrom" \
+              --boot "order=scsi0;ide2"
+          else
+            qm create "$VMID" \
+              --name "colibri-${TARGET_OS}" \
+              --memory "$MEMORY_MB" \
+              --cores "$CORES" \
+              --cpu host \
+              --scsihw virtio-scsi-single \
+              --scsi0 "${DISK_STORAGE}:${DISK_SIZE_GB}" \
+              --net0 "virtio,bridge=${BRIDGE}" \
+              --serial0 socket \
+              --vga virtio \
+              --agent 1 \
+              --ide2 "${ISO_VOL},media=cdrom" \
+              --boot "order=scsi0;ide2"
+          fi
+
+          echo "🚀 Avvio Live ISO su VM ${VMID}..."
+          qm start "$VMID"
+          EOF
+
+      # --------------------------------------------------------------------
+      # 2. INSTALLAZIONE NAKED CON KRILL (--unattended + FALLBACK TUI)
+      # --------------------------------------------------------------------
+      - name: 🦐 Installazione Naked con Krill su VM ${{ inputs.vmid }}
+        env:
+          SSHPASS: ${{ env.PVE_PASS }}
+          PVE_PASS: ${{ env.PVE_PASS }}
+          VMID: ${{ inputs.vmid }}
+          FSTYPE: ${{ inputs.fstype }}
+        run: |
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@father \
+            "echo '$PVE_PASS' | sudo -S env VMID='$VMID' FSTYPE='$FSTYPE' bash -s" << 'EOF'
+          set -euo pipefail
+
+          echo "⏳ Attesa QEMU Guest Agent sul sistema Live (max 300s)..."
+          WAITED=0
+          OK=0
+          while [ "$WAITED" -lt 300 ]; do
+            if qm agent "$VMID" ping >/dev/null 2>&1; then
+              OK=$((OK + 1))
+              [ "$OK" -ge 3 ] && break
+              sleep 2
+              WAITED=$((WAITED + 2))
+            else
+              OK=0
+              sleep 3
+              WAITED=$((WAITED + 3))
+            fi
+          done
+          if [ "$OK" -lt 3 ]; then
+            echo "❌ Timeout in attesa del QEMU Guest Agent sulla Live ISO!" >&2
+            exit 1
+          fi
+          echo "✅ Live avviata e Guest Agent attivo! Attesa 8s per assestamento servizi..."
+          sleep 8
+
+          # Verifica se la ISO naked include già il nuovo flag --unattended
+          HELP_JSON=$(qm guest exec "$VMID" -- /bin/sh -c "eggs sysinstall krill --help 2>&1 || true")
+          HELP_OUT=$(echo "$HELP_JSON" | jq -r '."out-data" // empty' 2>/dev/null || true)
+
+          if echo "$HELP_OUT" | grep -q -- "--unattended"; then
+            echo "🚀 Modalità nativa rilevata: esecuzione 'eggs sysinstall krill --unattended --no-poweroff --hostname=colibri'..."
+            EXEC_RES=$(qm guest exec "$VMID" --synchronous 0 -- /bin/sh -c "eggs sysinstall krill --unattended --no-poweroff --hostname=colibri --fstype=${FSTYPE} > /tmp/krill-run.log 2>&1" 2>/dev/null \
+              || qm guest exec "$VMID" -- /bin/sh -c "nohup eggs sysinstall krill --unattended --no-poweroff --hostname=colibri --fstype=${FSTYPE} > /tmp/krill-run.log 2>&1 </dev/null & echo \$! > /tmp/krill.pid")
+
+            LOG_OFFSET=0
+            WAITED=0
+            while [ "$WAITED" -lt 2400 ]; do
+              CHUNK=$(qm guest exec "$VMID" -- /bin/sh -c "tail -c +$((LOG_OFFSET + 1)) /var/log/krill.log 2>/dev/null || true" 2>/dev/null \
+                | jq -r '."out-data" // empty' 2>/dev/null || true)
+              if [ -n "$CHUNK" ]; then
+                printf '%s' "$CHUNK"
+                LOG_OFFSET=$((LOG_OFFSET + $(LC_ALL=C printf '%s' "$CHUNK" | wc -c)))
+              fi
+
+              STATE_JSON=$(qm guest exec "$VMID" -- /bin/sh -c "
+                if grep -q '=== installation completed ===' /var/log/krill.log 2>/dev/null; then
+                  echo DONE
+                elif grep -q 'ERROR in module' /var/log/krill.log 2>/dev/null; then
+                  echo ERROR
+                elif [ -f /tmp/krill.pid ] && ! kill -0 \$(cat /tmp/krill.pid) 2>/dev/null; then
+                  echo EXITED
+                else
+                  echo RUNNING
+                fi
+              " 2>/dev/null || true)
+              STATE=$(echo "$STATE_JSON" | jq -r '."out-data" // empty' 2>/dev/null | tr -d '[:space:]')
+
+              if [ "$STATE" = "DONE" ]; then
+                echo "✅ Installazione Krill (--unattended) completata con successo!"
+                break
+              elif [ "$STATE" = "ERROR" ] || [ "$STATE" = "EXITED" ]; then
+                echo "❌ Errore durante l'installazione Krill!" >&2
+                qm guest exec "$VMID" -- /bin/sh -c "cat /tmp/krill-run.log /var/log/krill.log 2>/dev/null || true" | jq -r '."out-data" // empty' >&2 || true
+                exit 1
+              fi
+
+              sleep 5
+              WAITED=$((WAITED + 5))
+            done
+          else
+            echo "🎹 ISO naked precedente rilevata (senza --unattended): pilotaggio TUI Krill su /dev/tty1 via qm sendkey..."
+            qm guest exec "$VMID" -- /bin/sh -c "
+              rm -f /var/log/krill.log /tmp/krill-tui.err
+              systemctl stop getty@tty1.service 2>/dev/null || rc-service agetty.tty1 stop 2>/dev/null || true
+              pkill -9 -t tty1 2>/dev/null || true
+              setsid sh -c 'TERM=linux exec eggs sysinstall krill --fstype=${FSTYPE} </dev/tty1 >/dev/tty1 2>/tmp/krill-tui.err' &
+            " >/dev/null
+
+            sleep 6
+            # Sequenza stati Krill TUI:
+            # Welcome -> Location -> Keyboard -> Disk (Erase) -> Users (artisan/evolution) -> Summary -> Tab (YES) -> Enter (Install)
+            for key in ret ret ret ret ret tab ret; do
+              qm sendkey "$VMID" "$key"
+              sleep 1
+            done
+
+            LOG_OFFSET=0
+            WAITED=0
+            INSTALLED=0
+            while [ "$WAITED" -lt 2400 ]; do
+              if qm status "$VMID" 2>/dev/null | grep -q "stopped"; then
+                INSTALLED=1
+                break
+              fi
+
+              CHUNK=$(qm guest exec "$VMID" -- /bin/sh -c "tail -c +$((LOG_OFFSET + 1)) /var/log/krill.log 2>/dev/null || true" 2>/dev/null \
+                | jq -r '."out-data" // empty' 2>/dev/null || true)
+              if [ -n "$CHUNK" ]; then
+                printf '%s' "$CHUNK"
+                LOG_OFFSET=$((LOG_OFFSET + $(LC_ALL=C printf '%s' "$CHUNK" | wc -c)))
+              fi
+
+              STATE_JSON=$(qm guest exec "$VMID" -- /bin/sh -c "
+                if grep -q '=== installation completed ===' /var/log/krill.log 2>/dev/null; then
+                  echo DONE
+                elif grep -q 'ERROR in module' /var/log/krill.log 2>/dev/null; then
+                  echo ERROR
+                else
+                  echo RUNNING
+                fi
+              " 2>/dev/null || true)
+              STATE=$(echo "$STATE_JSON" | jq -r '."out-data" // empty' 2>/dev/null | tr -d '[:space:]')
+
+              if [ "$STATE" = "DONE" ]; then
+                echo "✅ Installazione Krill (TUI fallback) completata con successo!"
+                INSTALLED=1
+                break
+              elif [ "$STATE" = "ERROR" ]; then
+                echo "❌ Errore nei moduli di Krill!" >&2
+                qm guest exec "$VMID" -- /bin/sh -c "cat /tmp/krill-tui.err /var/log/krill.log 2>/dev/null || true" | jq -r '."out-data" // empty' >&2 || true
+                exit 1
+              fi
+
+              sleep 5
+              WAITED=$((WAITED + 5))
+            done
+
+            if [ "$INSTALLED" -ne 1 ]; then
+              echo "❌ Timeout durante l'installazione Krill TUI!" >&2
+              qm guest exec "$VMID" -- /bin/sh -c "cat /tmp/krill-tui.err /var/log/krill.log 2>/dev/null || true" | jq -r '."out-data" // empty' >&2 || true
+              exit 1
+            fi
+          fi
+
+          # Flush buffer, arresto pulito, rimozione CD-ROM live e riavvio da disco installato
+          qm guest exec "$VMID" -- /bin/sh -c "sync" >/dev/null 2>&1 || true
+          echo "💿 Rimozione ISO Live e riavvio della VM ${VMID} dal disco installato..."
+          qm stop "$VMID" --timeout 30 >/dev/null 2>&1 || true
+          for _ in $(seq 1 30); do
+            qm status "$VMID" 2>/dev/null | grep -q "stopped" && break
+            sleep 2
+          done
+          qm set "$VMID" --ide2 none,media=cdrom --boot "order=scsi0"
+          qm start "$VMID"
+          EOF
+
+      # --------------------------------------------------------------------
+      # 3. SCOPERTA IP DINAMICA E ATTESA SSH SUL SISTEMA INSTALLATO
+      # --------------------------------------------------------------------
+      - name: 📡 Dynamic IP Discovery (VM ${{ inputs.vmid }} installata)
+        env:
+          SSHPASS: ${{ env.PVE_PASS }}
+          PVE_PASS: ${{ env.PVE_PASS }}
+          VMID: ${{ inputs.vmid }}
+          SUBNET: ${{ inputs.subnet }}
+        run: |
+          IP=$(sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@father \
+            "echo '$PVE_PASS' | sudo -S env VMID='$VMID' SUBNET='$SUBNET' bash -s" << 'EOF'
+          set -euo pipefail
+
+          # Assicura che sshd sia attivo appena il Guest Agent risponde e prova a leggere l'IP direttamente dall'Agent
+          MAC=$(qm config "$VMID" | grep "net0" | grep -o -E "([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}" | tr "[:upper:]" "[:lower:]")
+          echo "Ricerca IP per VM ${VMID} (MAC ${MAC}) su ${SUBNET}.x..." >&2
+
+          for _ in $(seq 1 90); do
+            if qm agent "$VMID" ping >/dev/null 2>&1; then
+              qm guest exec "$VMID" -- /bin/sh -c "systemctl start sshd 2>/dev/null || systemctl start ssh 2>/dev/null || rc-service sshd start 2>/dev/null || true" >/dev/null 2>&1 || true
+              AGENT_IP=$(qm agent "$VMID" network-get-interfaces 2>/dev/null \
+                | jq -r '.[]."ip-addresses"[]? | select(."ip-address-type" == "ipv4" and ."ip-address" != "127.0.0.1") | ."ip-address"' 2>/dev/null \
+                | head -n 1 || true)
+              if [ -n "$AGENT_IP" ]; then
+                echo "$AGENT_IP"
+                exit 0
+              fi
+            fi
+
+            for i in $(seq 1 254); do ping -c 1 -W 1 "${SUBNET}.${i}" >/dev/null 2>&1 & done
+            wait
+            FOUND=$(ip -4 neigh show | grep -i "$MAC" | awk '{print $1}' | head -n 1 || true)
+            if [ -n "$FOUND" ]; then
+              echo "$FOUND"
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "❌ Impossibile rilevare l'IP della VM ${VMID}!" >&2
+          exit 1
+          EOF
+          )
+          echo "✅ IP Assegnato alla VM ${{ inputs.vmid }}: $IP"
+          echo "VM_IP=$IP" >> "$GITHUB_ENV"
+
+      - name: ⏳ Attesa demone SSH e verifica credenziali...
+        env:
+          VM_USER: ${{ env.VM_USER }}
+          VM_PASS: ${{ env.VM_PASS }}
+          VM_IP: ${{ env.VM_IP }}
+        run: |
+          ACTIVE_PASS=""
+          for _ in $(seq 1 90); do
+            for CANDIDATE_PASS in "$VM_PASS" "evolution"; do
+              if SSHPASS="$CANDIDATE_PASS" sshpass -e ssh -o ConnectTimeout=2 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q "${VM_USER}@${VM_IP}" exit; then
+                ACTIVE_PASS="$CANDIDATE_PASS"
+                break 2
+              fi
+            done
+            sleep 2
+            echo -n "s"
+          done
+          if [ -z "$ACTIVE_PASS" ]; then
+            echo -e "\n❌ Timeout connessione SSH verso ${VM_USER}@${VM_IP}!" >&2
+            exit 1
+          fi
+          echo "::add-mask::$ACTIVE_PASS"
+          echo "ACTIVE_VM_PASS=$ACTIVE_PASS" >> "$GITHUB_ENV"
+          echo -e "\n✅ Servizio SSH pronto su ${VM_IP}!"
+
+      # --------------------------------------------------------------------
+      # 4. INSTALLAZIONE PENGUINS-CHEF, COSTUMES/COLIBRI & DEVELOPMENT/DEVELOP
+      # --------------------------------------------------------------------
+      - name: 👨‍🍳 Installa penguins-chef e applica costumes/colibri + development/develop
+        env:
+          SSHPASS: ${{ env.ACTIVE_VM_PASS }}
+          ACTIVE_VM_PASS: ${{ env.ACTIVE_VM_PASS }}
+          VM_USER: ${{ env.VM_USER }}
+          VM_IP: ${{ env.VM_IP }}
+          TARGET_OS: ${{ inputs.os }}
+          CHEF_INSTALL_CMD: ${{ inputs.chef_install_cmd }}
+        run: |
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${VM_USER}@${VM_IP}" \
+            "ACTIVE_VM_PASS='$ACTIVE_VM_PASS' TARGET_OS='$TARGET_OS' CHEF_INSTALL_CMD=\"$CHEF_INSTALL_CMD\" sh -s" << 'EOF'
+          set -eu
+
+          run_sudo() {
+            echo "$ACTIVE_VM_PASS" | sudo -S "$@"
+          }
+
+          echo "📦 Verifica repository ufficiale penguins-eggs (${TARGET_OS})..."
+          run_sudo eggs tools repo add || true
+
+          echo "👨‍🍳 Installazione penguins-chef (${TARGET_OS})..."
+          run_sudo sh -c "$CHEF_INSTALL_CMD"
+
+          echo "📥 Scaricamento ricette con 'chef get'..."
+          cd "$HOME"
+          rm -rf .chef
+          chef get
+
+          apply_recipe() {
+            RECIPE_NAME="$1"
+            ALT_NAME="${2:-}"
+            echo "🍳 Applicazione ricetta: ${RECIPE_NAME}..."
+            if run_sudo chef apply "$RECIPE_NAME"; then
+              return 0
+            fi
+            BASE_NAME=$(basename "$RECIPE_NAME")
+            ALT_BASE=$(basename "${ALT_NAME:-none}")
+            for CAND in \
+              ".chef/recipes/${RECIPE_NAME}.yaml" \
+              ".chef/recipes/${RECIPE_NAME}/${BASE_NAME}.yaml" \
+              "$ALT_NAME" \
+              ".chef/recipes/${ALT_NAME}.yaml" \
+              ".chef/recipes/${ALT_NAME}/${ALT_BASE}.yaml"; do
+              if [ -n "$CAND" ] && [ -f "$CAND" ]; then
+                echo "-> Ricetta risolta in: ${CAND}"
+                run_sudo chef apply "$CAND"
+                return 0
+              fi
+            done
+            echo "❌ Ricetta '${RECIPE_NAME}' non trovata! Ricette disponibili in .chef:" >&2
+            find .chef -maxdepth 4 \( -name "*.yaml" -o -name "*.yml" \) 2>/dev/null >&2 || true
+            return 1
+          }
+
+          apply_recipe "costumes/colibri" "costumes/colibri"
+          apply_recipe "development/develop" "dev/devel"
+
+          # Garantisce che l'hostname sia impostato a 'colibri' per il naming della ISO
+          echo "🏷️ Configurazione hostname 'colibri'..."
+          run_sudo sh -c 'echo "colibri" > /etc/hostname'
+          run_sudo hostnamectl set-hostname colibri 2>/dev/null || run_sudo hostname colibri 2>/dev/null || true
+          run_sudo sh -c 'cat > /etc/hosts << HOSTS
+          127.0.0.1	localhost
+          127.0.1.1	colibri
+
+          ::1	localhost ip6-localhost ip6-loopback
+          HOSTS'
+
+          rm -rf "$HOME/.chef"
+          EOF
+
+      # --------------------------------------------------------------------
+      # 5. SECONDO RIAVVIO POST-CHEF
+      # --------------------------------------------------------------------
+      - name: 🔄 Riavvio VM ${{ inputs.vmid }} post-Chef
+        env:
+          SSHPASS: ${{ env.ACTIVE_VM_PASS }}
+          ACTIVE_VM_PASS: ${{ env.ACTIVE_VM_PASS }}
+          VM_USER: ${{ env.VM_USER }}
+          VM_IP: ${{ env.VM_IP }}
+        run: |
+          echo "Invio comando di reboot alla VM dopo l'applicazione delle ricette Chef..."
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${VM_USER}@${VM_IP}" \
+            "echo '$ACTIVE_VM_PASS' | sudo -S reboot" || true
+          sleep 12
+
+      - name: ⏳ Attesa disponibilità SSH post-reboot...
+        env:
+          SSHPASS: ${{ env.ACTIVE_VM_PASS }}
+          VM_USER: ${{ env.VM_USER }}
+          VM_IP: ${{ env.VM_IP }}
+        run: |
+          WAITED=0
+          while ! sshpass -e ssh -o ConnectTimeout=2 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q "${VM_USER}@${VM_IP}" exit; do
+            sleep 2
+            WAITED=$((WAITED + 2))
+            echo -n "."
+            if [ "$WAITED" -ge 300 ]; then
+              echo -e "\n❌ Timeout attesa SSH post-reboot!" >&2
+              exit 1
+            fi
+          done
+          echo -e "\n✅ VM riavviata e pronta per il remastering!"
+
+      # --------------------------------------------------------------------
+      # 6. PULIZIA (EGGS TOOLS CLEAN), REMASTER ED EXPORT ISO COLIBRI
+      # --------------------------------------------------------------------
+      - name: 💿 Pulizia, Remaster ed Export ISO Colibri (${{ inputs.os }})
+        env:
+          SSHPASS: ${{ env.ACTIVE_VM_PASS }}
+          ACTIVE_VM_PASS: ${{ env.ACTIVE_VM_PASS }}
+          PVE_PASS: ${{ env.PVE_PASS }}
+          VM_USER: ${{ env.VM_USER }}
+          VM_IP: ${{ env.VM_IP }}
+        run: |
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${VM_USER}@${VM_IP}" \
+            "ACTIVE_VM_PASS='$ACTIVE_VM_PASS' PVE_PASS='$PVE_PASS' VM_USER='$VM_USER' sh -s" << 'EOF'
+          set -eu
+
+          run_sudo() {
+            echo "$ACTIVE_VM_PASS" | sudo -S "$@"
+          }
+
+          echo "🏷️ Hostname attivo: $(hostname)"
+
+          # Su sistemi con SELinux (es. Fedora) imposta modalità permissiva per evitare blocchi runtime
+          run_sudo setenforce 0 2>/dev/null || true
+
+          echo "🧹 Svuotamento eventuale nido precedente (sudo eggs destroy)..."
+          run_sudo eggs destroy
+
+          echo "🧼 Pulizia profonda cache e log (sudo eggs tools clean)..."
+          run_sudo eggs tools clean
+
+          echo "💿 Creazione Live ISO Colibri (sudo eggs remaster)..."
+          run_sudo eggs remaster
+
+          echo "🚀 Configurazione SSH ed Export ISO Colibri verso Proxmox..."
+          mkdir -p "/home/${VM_USER}/.ssh"
+          cat > "/home/${VM_USER}/.ssh/config" << 'SSHCFG'
+          Host *
+              StrictHostKeyChecking no
+              UserKnownHostsFile /dev/null
+          SSHCFG
+          chmod 600 "/home/${VM_USER}/.ssh/config"
+
+          SSHPASS="$PVE_PASS" sshpass -e eggs export iso --clean
+          EOF
+
+      # --------------------------------------------------------------------
+      # 7. SPEGNIMENTO FINALE VM 200
+      # --------------------------------------------------------------------
+      - name: 🛑 VM Shutdown
+        if: always()
+        env:
+          SSHPASS: ${{ env.PVE_PASS }}
+          PVE_PASS: ${{ env.PVE_PASS }}
+          VMID: ${{ inputs.vmid }}
+        run: |
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@father \
+            "echo '$PVE_PASS' | sudo -S sh -c 'qm shutdown ${VMID} --timeout 30 || qm stop ${VMID} || true'"

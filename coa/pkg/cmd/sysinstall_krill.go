@@ -23,7 +23,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var krillFstype string
+var (
+	krillFstype     string
+	krillUnattended bool
+	krillHostname   string
+	krillNoPoweroff bool
+)
 
 var krillSubCmd = &cobra.Command{
 	Use:   "krill",
@@ -87,6 +92,47 @@ func runKrillInstallerWithSlot(oaVersion string, fstype string, coexist bool, ta
 		os.Exit(1)
 	}
 
+	if krillUnattended {
+		opts := krill.UnattendedOptions{
+			Fstype:     fstype,
+			Coexist:    coexist,
+			TargetSlot: targetSlot,
+			Hostname:   krillHostname,
+		}
+		if err := krill.RunUnattendedWithOptions(opts); err != nil {
+			utils.LogError("[Krill Error] Unattended installation failed: %v", err)
+			os.Exit(1)
+		}
+		if coexist {
+			updateHostBootloader()
+		}
+		if !krill.CensusSent() {
+			sqPath := setup.FindSquashfsPath()
+			_, isCrypted, isClone := census.DetectLiveSourceMode(sqPath)
+			if !isCrypted {
+				parentID := census.DetectParentIDFromSource(sqPath)
+				census.Send(census.EventOptions{
+					Action:      "sysinstall",
+					EggsVersion: oaVersion,
+					Anonymous:   sysinstallAnonymous,
+					Clone:       isClone,
+					TargetRoot:  engine.DefaultTarget,
+					ParentID:    parentID,
+				})
+			}
+		}
+		if coexist || krillNoPoweroff {
+			utils.LogSuccess("[Krill] Unattended installation completed successfully!")
+			os.Exit(0)
+		}
+		utils.LogSuccess("[Krill] Unattended installation completed. Powering off...")
+		if err := utils.Exec("poweroff"); err != nil {
+			utils.LogError("Poweroff failed: %v", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+
 	utils.LogNormal("%s[Krill]%s Starting the TUI installer...", utils.ColorCyan, utils.ColorReset)
 
 	installed, err := krill.RunWithSlot(fstype, coexist, targetSlot)
@@ -125,6 +171,12 @@ func runKrillInstallerWithSlot(oaVersion string, fstype string, coexist bool, ta
 }
 
 func init() {
+	sysinstallCmd.PersistentFlags().BoolVar(&krillUnattended, "unattended", false,
+		"non-interactive installation with defaults (WARNING: erases the first disk unless --coexist)")
+	sysinstallCmd.PersistentFlags().StringVar(&krillHostname, "hostname", "",
+		"custom hostname for unattended installation (e.g. colibri)")
+	sysinstallCmd.PersistentFlags().BoolVar(&krillNoPoweroff, "no-poweroff", false,
+		"do not power off automatically after unattended installation")
 	sysinstallCmd.PersistentFlags().StringVar(&krillFstype, "fstype", "",
 		"filesystem type to use (ext4, btrfs)")
 	sysinstallCmd.PersistentFlags().BoolVar(&sysinstallCoexist, "coexist", false,

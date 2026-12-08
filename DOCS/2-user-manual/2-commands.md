@@ -77,6 +77,7 @@ The orchestrator for installing the operating system to disk. Acts as a router t
         1. **Full Installation**: partitions and formats entire disk.
         2. **Pre-partitioned disk**: installs to selected existing partition, automatically isolates and protects Windows ESP in multi-ESP environments, and allows preserving an existing separate `/home` partition without reformatting.
         3. **Coexist Multi-Boot**: installs to a designated pure slot (`coexist-N`).
+        *   **Flags:** `--fstype <ext4|btrfs>`, `--coexist`, `--unattended` (non-interactive installation with default `artisan`/`evolution` credentials), `--hostname <name>` (custom target hostname in unattended mode), `--no-poweroff` (exit without automatic poweroff after unattended install).
         *(Note: If the running live system was produced with `--clone` or `--crypted`, Krill automatically preserves cloned users, passwords, and home directories without prompting for new user creation).*
 
 ### `eggs coexist`
@@ -158,7 +159,7 @@ AI agents connected via MCP can invoke the following tools:
 | MCP Tool | Description | Parameters |
 |---|---|---|
 | `eggs_remaster` | Remasters the running system into a live bootable ISO. | `clone` (bool), `crypted` (bool), `compression` (string: `zstd`, `xz`, `lz4`, `gzip`), `path` (string), `target_dir` (string), `stop_after` (string), `debug` (bool) |
-| `eggs_sysinstall` | Installs the live system environment permanently to local disk storage. | `installer` (`krill`, `calamares`) |
+| `eggs_sysinstall` | Installs the live system environment permanently to local disk storage. | `installer` (`krill`, `calamares`), `unattended` (bool, `krill` only) |
 | `eggs_export` | Exports artifacts (ISO, packages, logs) to remote Proxmox storage. | `target` (required: `iso`, `pkg`, `log`) |
 | `eggs_tools` | Executes system utilities and maintenance tasks. | `tool` (required: `clean`, `grub40`, `skel`, `build`), `args` (string) |
 | `eggs_destroy` | Cleans up the remaster workspace and unmounts temporary filesystems. | *(none)* |

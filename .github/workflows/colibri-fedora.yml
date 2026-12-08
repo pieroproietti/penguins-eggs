@@ -1,0 +1,35 @@
+name: "🐦 Colibri: Fedora"
+
+on:
+  workflow_dispatch:
+    inputs:
+      firmware:
+        description: 'Firmware della VM 200'
+        required: true
+        default: 'uefi'
+        type: choice
+        options:
+          - 'uefi'
+          - 'bios'
+      fstype:
+        description: 'Filesystem di installazione Krill'
+        required: true
+        default: 'ext4'
+        type: choice
+        options:
+          - 'ext4'
+          - 'btrfs'
+
+jobs:
+  build:
+    uses: ./.github/workflows/colibri-core.yml
+    secrets: inherit
+    with:
+      os: 'fedora'
+      vmid: 200
+      ref_vmid: 305
+      iso_pattern: 'egg-of-fedora-*-naked-*.iso'
+      chef_install_cmd: 'dnf clean metadata && dnf install -y sshpass penguins-chef'
+      firmware: ${{ inputs.firmware }}
+      fstype: ${{ inputs.fstype }}
+      subnet: '192.168.1'

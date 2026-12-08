@@ -48,7 +48,7 @@ Examples:
 			return
 		}
 
-		if isCalamaresAvailable() {
+		if !krillUnattended && isCalamaresAvailable() {
 			utils.LogNormal("Calamares detected in graphical environment. Launching Calamares GUI...")
 			calamaresSubCmd.Run(cmd, args)
 			return
