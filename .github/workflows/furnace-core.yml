@@ -45,9 +45,17 @@ jobs:
           source /etc/p4/secrets.env
           echo "::add-mask::$SSH_PASSWD"
           echo "::add-mask::$PROXMOX_PASSWD"
+          if [ -n "${PROXMOX_HOST:-}" ]; then
+            PVE_HOST="$PROXMOX_HOST"
+          elif getent hosts fabrica >/dev/null 2>&1; then
+            PVE_HOST="fabrica"
+          else
+            PVE_HOST="192.168.1.2"
+          fi
           echo "VM_USER=$SSH_USER" >> $GITHUB_ENV
           echo "VM_PASS=$SSH_PASSWD" >> $GITHUB_ENV
           echo "PVE_PASS=$PROXMOX_PASSWD" >> $GITHUB_ENV
+          echo "PVE_HOST=$PVE_HOST" >> $GITHUB_ENV
 
       # --------------------------------------------------------------------
       # NUOVO STEP: PULIZIA AMBIENTE SELF-HOSTED
@@ -88,15 +96,17 @@ jobs:
       - name: 🔄 VM Boot
         env:
           SSHPASS: ${{ env.PVE_PASS }}
+          PVE_HOST: ${{ env.PVE_HOST }}
         run: |
-          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@fabrica "echo '${{ env.PVE_PASS }}' | sudo -S sh -c 'qm stop ${{ inputs.vmid }} || true; qm start ${{ inputs.vmid }} || true'"
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "artisan@${PVE_HOST:-192.168.1.2}" "echo '${{ env.PVE_PASS }}' | sudo -S sh -c 'qm stop ${{ inputs.vmid }} || true; qm start ${{ inputs.vmid }} || true'"
 
       - name: 📡 Dynamic IP Discovery
         id: get_ip
         env:
           SSHPASS: ${{ env.PVE_PASS }}
+          PVE_HOST: ${{ env.PVE_HOST }}
         run: |
-          IP=$(sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@fabrica '
+          IP=$(sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "artisan@${PVE_HOST:-192.168.1.2}" '
             MAC=$(echo "${{ env.PVE_PASS }}" | sudo -S qm config ${{ inputs.vmid }} | grep "net0" | grep -o -E "([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}" | tr "[:upper:]" "[:lower:]")
             echo "Searching for IP address for MAC $MAC on network ${{ inputs.subnet }}.x..." >&2
             
@@ -195,5 +205,6 @@ jobs:
         if: always()
         env:
           SSHPASS: ${{ env.PVE_PASS }}
+          PVE_HOST: ${{ env.PVE_HOST }}
         run: |
-          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@fabrica "echo '${{ env.PVE_PASS }}' | sudo -S qm shutdown ${{ inputs.vmid }}"
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "artisan@${PVE_HOST:-192.168.1.2}" "echo '${{ env.PVE_PASS }}' | sudo -S qm shutdown ${{ inputs.vmid }}"

@@ -60,9 +60,17 @@ jobs:
           source /etc/p4/secrets.env
           echo "::add-mask::$SSH_PASSWD"
           echo "::add-mask::$PROXMOX_PASSWD"
+          if [ -n "${PROXMOX_HOST:-}" ]; then
+            PVE_HOST="$PROXMOX_HOST"
+          elif getent hosts fabrica >/dev/null 2>&1; then
+            PVE_HOST="fabrica"
+          else
+            PVE_HOST="192.168.1.2"
+          fi
           echo "VM_USER=${SSH_USER:-artisan}" >> "$GITHUB_ENV"
           echo "VM_PASS=${SSH_PASSWD:-evolution}" >> "$GITHUB_ENV"
           echo "PVE_PASS=$PROXMOX_PASSWD" >> "$GITHUB_ENV"
+          echo "PVE_HOST=$PVE_HOST" >> "$GITHUB_ENV"
 
       # --------------------------------------------------------------------
       # 1. ELIMINAZIONE VM 200 PREESISTENTE, CREAZIONE E AVVIO LIVE NAKED
@@ -71,6 +79,7 @@ jobs:
         env:
           SSHPASS: ${{ env.PVE_PASS }}
           PVE_PASS: ${{ env.PVE_PASS }}
+          PVE_HOST: ${{ env.PVE_HOST }}
           TARGET_OS: ${{ inputs.os }}
           VMID: ${{ inputs.vmid }}
           REF_VMID: ${{ inputs.ref_vmid }}
@@ -80,7 +89,7 @@ jobs:
           MEMORY_MB: ${{ inputs.memory_mb }}
           CORES: ${{ inputs.cores }}
         run: |
-          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@fabrica \
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "artisan@${PVE_HOST:-192.168.1.2}" \
             "echo '$PVE_PASS' | sudo -S env TARGET_OS='$TARGET_OS' VMID='$VMID' REF_VMID='$REF_VMID' ISO_PATTERN='$ISO_PATTERN' FIRMWARE='$FIRMWARE' DISK_SIZE_GB='$DISK_SIZE_GB' MEMORY_MB='$MEMORY_MB' CORES='$CORES' bash -s" << 'EOF'
           set -euo pipefail
 
@@ -184,10 +193,11 @@ jobs:
         env:
           SSHPASS: ${{ env.PVE_PASS }}
           PVE_PASS: ${{ env.PVE_PASS }}
+          PVE_HOST: ${{ env.PVE_HOST }}
           VMID: ${{ inputs.vmid }}
           FSTYPE: ${{ inputs.fstype }}
         run: |
-          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@fabrica \
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "artisan@${PVE_HOST:-192.168.1.2}" \
             "echo '$PVE_PASS' | sudo -S env VMID='$VMID' FSTYPE='$FSTYPE' bash -s" << 'EOF'
           set -euo pipefail
 
@@ -341,10 +351,11 @@ jobs:
         env:
           SSHPASS: ${{ env.PVE_PASS }}
           PVE_PASS: ${{ env.PVE_PASS }}
+          PVE_HOST: ${{ env.PVE_HOST }}
           VMID: ${{ inputs.vmid }}
           SUBNET: ${{ inputs.subnet }}
         run: |
-          IP=$(sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@fabrica \
+          IP=$(sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "artisan@${PVE_HOST:-192.168.1.2}" \
             "echo '$PVE_PASS' | sudo -S env VMID='$VMID' SUBNET='$SUBNET' bash -s" << 'EOF'
           set -euo pipefail
 
@@ -566,7 +577,8 @@ jobs:
         env:
           SSHPASS: ${{ env.PVE_PASS }}
           PVE_PASS: ${{ env.PVE_PASS }}
+          PVE_HOST: ${{ env.PVE_HOST }}
           VMID: ${{ inputs.vmid }}
         run: |
-          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null artisan@fabrica \
+          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "artisan@${PVE_HOST:-192.168.1.2}" \
             "echo '$PVE_PASS' | sudo -S sh -c 'qm shutdown ${VMID} --timeout 30 || qm stop ${VMID} || true'"
