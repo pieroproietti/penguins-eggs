@@ -238,6 +238,13 @@ func copyTreePreserving(srcDir, dstDir string) error {
 			return err
 		}
 		target := filepath.Join(dstDir, rel)
+		// Non copiare il contenuto della partizione ESP montata dell'host (/boot/efi)
+		if path == "/boot/efi" && d.IsDir() {
+			if err := os.MkdirAll(target, 0755); err != nil {
+				return err
+			}
+			return filepath.SkipDir
+		}
 		return copyEntryPreserving(path, target)
 	})
 }

@@ -1,6 +1,7 @@
 # artisan/.gitignore
 
 # --- Binaries ---
+/eggs
 oa/oa
 coa/coa
 

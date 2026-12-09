@@ -44,7 +44,8 @@ In questo modo basta l'ordine della lista passata a `DetectProfile` per intercet
 .
 ├── DOCS/
 │   ├── STEP1.md                     # Filo di Arianna Stadio 1: i due assi ortogonali e priorità driver
-│   └── STEP2.md                     # Filo di Arianna Stadio 2: Go puro, sicurezza Eternit, OverlayFS, ISO
+│   ├── STEP2.md                     # Filo di Arianna Stadio 2: Go puro, sicurezza Eternit, OverlayFS, ISO
+│   └── STEP3.md                     # Filo di Arianna Stadio 3: pipeline produce, utenti/$6$, bootloader e boot Debian
 ├── go.mod
 ├── LICENSE
 ├── README.md
@@ -63,16 +64,23 @@ In questo modo basta l'ordine della lista passata a `DetectProfile` per intercet
     │   ├── zypper.go                # Gestore pacchetti Zypper / rpm (openSUSE)
     │   ├── initramfs_kylin.go       # Driver live openKylin
     │   ├── initramfs_casper.go      # Driver live Casper (Ubuntu/Mint)
-    │   ├── initramfs_liveboot.go    # Driver live-boot (Debian/Devuan)
+    │   ├── initramfs_liveboot.go    # Driver live-boot (Debian/Devuan, con mkinitramfs + virtio/overlay)
     │   ├── initramfs_miso.go        # Driver live Miso (Manjaro)
     │   ├── initramfs_archiso.go     # Driver live Archiso (Arch e derivate)
     │   └── initramfs_dracut.go      # Driver live Dracut (Fedora/openSUSE/Garuda)
+    ├── remaster/
+    │   └── produce.go               # Orchestratore completo a 7 passi (Preflight + Eternit + ISO live)
     └── system/
-        ├── eternit.go               # Smontaggio chirurgico bottom-up da /proc/mounts + guardia segnali (SIGINT/SIGTERM/SIGHUP)
+        ├── bootloader.go            # Staging BIOS (ISOLINUX) + UEFI (GRUB), menu dinamici ed efi.img FAT
+        ├── crypt_sha512.go          # Hash password /etc/shadow ($6$ SHA-512 glibc) in pura stdlib Go
+        ├── eternit.go               # Smontaggio chirurgico bottom-up da /proc/mounts + guardia segnali
+        ├── excludes.go              # Generazione dinamica excludes.list per mksquashfs
+        ├── kernel.go                # Rilevamento versione kernel e vmlinuz (host o chroot)
         ├── mount.go                 # Bootstrap isolato di liveroot (OverlayFS su /usr e /var, bind-mount privati/slave)
         ├── squashfs.go              # Wrapper mksquashfs (zstd/xz/gzip, calcolo CPU e filtri BCJ per architettura)
+        ├── users.go                 # Sanitizzazione utenti host, creazione utente live, sudoers e autologin TTY/GUI
         ├── xorriso.go               # Generatore ISO ibrida BIOS/UEFI o pure-UEFI (arm64/riscv64)
-        └── system_test.go           # Test unitari Eternit, copia preservata symlink, argomenti squashfs e xorriso
+        └── system_test.go           # Test unitari Eternit, crypt $6$, utenti, kernel, menu, squashfs e xorriso
 ```
 
 ---
@@ -98,6 +106,14 @@ Smontare in sicurezza un'area di lavoro rimasta appesa dopo un'interruzione (`Et
 sudo go run ./src/cmd/main.go cleanup /home/eggs
 ```
 
+Verificare il piano di rimasterizzazione (`--dry-run`) o produrre una ISO live avviabile:
+
+```bash
+CGO_ENABLED=0 go build -o eggs ./src/cmd
+./eggs produce --dry-run
+sudo ./eggs produce
+```
+
 Eseguire la suite di test su tutte le distribuzioni simulate e verificare la pulizia statica:
 
 ```bash
@@ -113,8 +129,8 @@ go vet ./...
   Contratti `PackageManager` e `InitramfsDriver`, rilevatori per i 4 gestori pacchetti (`apt`, `pacman`, `dnf`, `zypper`) e i 6 framework initramfs, CLI minimale e test sui 9 profili simulati.
 - [x] **Stadio 2 — Il guscio Low-level (Go puro, `CGO_ENABLED=0`)** → vedi [DOCS/STEP2.md](./DOCS/STEP2.md)  
   Primitive a basso livello senza dipendenze C esterne: `Eternit` (smontaggio bottom-up da `/proc/mounts` con retry `EBUSY`, fallback `MNT_DETACH` e guardia automatica su `SIGINT`/`SIGTERM`/`SIGHUP` + `defer`), bootstrap `liveroot` in `OverlayFS`, `mksquashfs` e generazione ISO ibrida BIOS/UEFI con `xorriso`.
-- [ ] **Stadio 3 — Primo ciclo completo su Debian (naked)**  
-  Collegare Stadio 1 (`apt` + `live-boot`) e Stadio 2 per generare una prima ISO Debian minimale avviabile in VM, senza toccare nessun'altra distro finché il boot non è pulito.
+- [x] **Stadio 3 — Primo ciclo completo su Debian (`produce`)** → vedi [DOCS/STEP3.md](./DOCS/STEP3.md)  
+  Pipeline completa da host a ISO ibrida BIOS/UEFI avviabile: preflight `--dry-run`, sanitizzazione utenti + `$6$` SHA-512 in Go puro, autologin TTY1/GUI, `mkinitramfs` anti-diversione Debian con moduli `virtio`/`overlay`, staging bootloader + `efi.img` FAT, compressione `mksquashfs` e packing `xorriso` sotto protezione Eternit.
 - [ ] **Stadio 4 — Espansione controllata**  
   Attivare e verificare uno alla volta gli altri driver (`casper`, `archiso`, `miso`, `dracut`, `openkylin`) e agganciare infine i livelli superiori (installer `krill`/Calamares e GUI).
 

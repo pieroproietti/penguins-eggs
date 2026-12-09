@@ -14,13 +14,24 @@ func fileExists(rootDir, relPath string) bool {
 	return err == nil && !info.IsDir()
 }
 
-// buildCmd prepara un exec.Cmd diretto (se rootDir è "/") oppure tramite chroot.
+const safeSystemPath = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+// buildCmd prepara un exec.Cmd diretto (se rootDir è "/") oppure tramite chroot,
+// garantendo che /usr/sbin e /sbin siano sempre nel PATH (fondamentale su Debian).
 func buildCmd(rootDir string, name string, args ...string) *exec.Cmd {
+	var cmd *exec.Cmd
 	if rootDir == "" || rootDir == "/" {
-		return exec.Command(name, args...)
+		cmd = exec.Command(name, args...)
+	} else {
+		chrootBin := "chroot"
+		if _, err := os.Stat("/usr/sbin/chroot"); err == nil {
+			chrootBin = "/usr/sbin/chroot"
+		}
+		chrootArgs := append([]string{rootDir, name}, args...)
+		cmd = exec.Command(chrootBin, chrootArgs...)
 	}
-	chrootArgs := append([]string{rootDir, name}, args...)
-	return exec.Command("chroot", chrootArgs...)
+	cmd.Env = append(os.Environ(), safeSystemPath)
+	return cmd
 }
 
 // runCmd esegue un comando direttamente (se rootDir è "/") oppure tramite chroot.

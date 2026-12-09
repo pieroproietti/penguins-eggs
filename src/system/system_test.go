@@ -162,3 +162,135 @@ func TestBuildXorrisoArgs(t *testing.T) {
 		t.Errorf("argomenti pure-UEFI incompleti: %s", joinedUEFI)
 	}
 }
+
+func TestCryptSHA512GlibcVector(t *testing.T) {
+	// Vettore ufficiale della specifica Ulrich Drepper (glibc crypt SHA-512, 5000 round)
+	got := CryptSHA512("Hello world!", "saltstring")
+	want := "$6$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBnIFNjnQJuesI68u4OTLiBFdcbYEdFCoEOfaS35inz1"
+	if got != want {
+		t.Fatalf("CryptSHA512 non conforme a glibc:\ngot:  %s\nwant: %s", got, want)
+	}
+}
+
+func TestSanitizeAndConfigureLiveUser(t *testing.T) {
+	root := t.TempDir()
+	etc := filepath.Join(root, "etc")
+	if err := os.MkdirAll(filepath.Join(etc, "skel"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "usr/bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(root, "usr/bin/bash"), []byte("#!/bin/sh\n"), 0755)
+	_ = os.WriteFile(filepath.Join(etc, "skel/.bashrc"), []byte("# skel\n"), 0644)
+
+	_ = os.WriteFile(filepath.Join(etc, "passwd"), []byte(strings.Join([]string{
+		"root:x:0:0:root:/root:/bin/bash",
+		"daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin",
+		"artisan:x:1000:1000:Artisan:/home/artisan:/bin/bash",
+		"nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin",
+	}, "\n")+"\n"), 0644)
+
+	_ = os.WriteFile(filepath.Join(etc, "shadow"), []byte(strings.Join([]string{
+		"root:$6$hostsalt$oldsecretrootpasswordhash:19700:0:99999:7:::",
+		"daemon:*:19700:0:99999:7:::",
+		"artisan:$6$hostsalt$artisansecrethash:19700:0:99999:7:::",
+		"nobody:*:19700:0:99999:7:::",
+	}, "\n")+"\n"), 0640)
+
+	_ = os.WriteFile(filepath.Join(etc, "group"), []byte(strings.Join([]string{
+		"root:x:0:",
+		"sudo:x:27:",
+		"video:x:44:",
+		"artisan:x:1000:",
+		"nogroup:x:65534:",
+	}, "\n")+"\n"), 0644)
+
+	if err := SanitizeLiveSystem(root, "debian-live"); err != nil {
+		t.Fatalf("SanitizeLiveSystem fallita: %v", err)
+	}
+	if err := ConfigureStandardLiveUser(root, LiveUserOptions{Username: "live", Password: "evolution"}); err != nil {
+		t.Fatalf("ConfigureStandardLiveUser fallita: %v", err)
+	}
+
+	passwdRaw, _ := os.ReadFile(filepath.Join(etc, "passwd"))
+	if strings.Contains(string(passwdRaw), "artisan:") {
+		t.Errorf("utente host artisan non rimosso da passwd:\n%s", string(passwdRaw))
+	}
+	if !strings.Contains(string(passwdRaw), "live:x:1000:1000:") || !strings.Contains(string(passwdRaw), "nobody:x:65534:") {
+		t.Errorf("passwd non contiene live o ha rimosso nobody:\n%s", string(passwdRaw))
+	}
+
+	shadowRaw, _ := os.ReadFile(filepath.Join(etc, "shadow"))
+	if strings.Contains(string(shadowRaw), "artisan:") || strings.Contains(string(shadowRaw), "oldsecretrootpasswordhash") {
+		t.Errorf("shadow contiene ancora segreti dell'host:\n%s", string(shadowRaw))
+	}
+
+	groupRaw, _ := os.ReadFile(filepath.Join(etc, "group"))
+	if !strings.Contains(string(groupRaw), "sudo:x:27:live") {
+		t.Errorf("utente live non aggiunto al gruppo sudo:\n%s", string(groupRaw))
+	}
+
+	if !regularFileExists(filepath.Join(root, "home/live/.bashrc")) {
+		t.Errorf("file /etc/skel/.bashrc non copiato in /home/live")
+	}
+	if !regularFileExists(filepath.Join(etc, "sudoers.d/99-live")) {
+		t.Errorf("file sudoers.d/99-live mancante")
+	}
+	if !regularFileExists(filepath.Join(etc, "systemd/system/getty@tty1.service.d/autologin.conf")) {
+		t.Errorf("drop-in systemd autologin TTY1 mancante")
+	}
+}
+
+func TestDetectKernelSimulated(t *testing.T) {
+	root := t.TempDir()
+	kver := "6.12.99-deb13-amd64"
+	if err := os.MkdirAll(filepath.Join(root, "lib/modules", kver), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "boot"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	vmlinuz := filepath.Join(root, "boot", "vmlinuz-"+kver)
+	if err := os.WriteFile(vmlinuz, []byte("fake-kernel"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := DetectKernel(root)
+	if err != nil {
+		t.Fatalf("DetectKernel fallita: %v", err)
+	}
+	if info.Version != kver || info.VmlinuzPath != vmlinuz {
+		t.Errorf("DetectKernel = %+v, atteso version=%s path=%s", info, kver, vmlinuz)
+	}
+}
+
+func TestWriteBootMenus(t *testing.T) {
+	isoDir := t.TempDir()
+	for _, d := range []string{"boot/grub", "isolinux", "EFI/BOOT"} {
+		if err := os.MkdirAll(filepath.Join(isoDir, d), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	err := writeBootMenus(BootMenuParams{
+		IsoDir:        isoDir,
+		VolumeLabel:   "EGGS_LIVE",
+		LiveDir:       "live",
+		InitramfsName: "initrd.img",
+		KernelArgs:    "boot=live components cow_spacesize=2G quiet splash",
+		EnableRamMode: true,
+	}, "Debian GNU/Linux 13 (trixie)")
+	if err != nil {
+		t.Fatalf("writeBootMenus fallita: %v", err)
+	}
+
+	grubCfg, _ := os.ReadFile(filepath.Join(isoDir, "boot/grub/grub.cfg"))
+	if !strings.Contains(string(grubCfg), "linux /live/vmlinuz boot=live") || !strings.Contains(string(grubCfg), "--label EGGS_LIVE") {
+		t.Errorf("grub.cfg incompleto:\n%s", string(grubCfg))
+	}
+	trampoline, _ := os.ReadFile(filepath.Join(isoDir, "EFI/BOOT/grub.cfg"))
+	if !strings.Contains(string(trampoline), "configfile $prefix/grub.cfg") {
+		t.Errorf("trampolino EFI errato:\n%s", string(trampoline))
+	}
+}
