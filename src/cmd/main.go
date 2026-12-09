@@ -4,178 +4,122 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"runtime"
-	"strings"
 
-	"penguins-eggs/src/drivers"
-	"penguins-eggs/src/remaster"
 	"penguins-eggs/src/system"
 )
+
+// AppVersion identifica la versione del binario (sovrascrivibile via -ldflags "-X main.AppVersion=...").
+var AppVersion = "devel"
 
 const defaultWorkDir = "/home/eggs"
 
 func main() {
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "produce", "remaster":
-			runProduce(os.Args[2:])
-			return
-
-		case "prerequisites", "deps":
-			runPrerequisites(os.Args[2:])
-			return
-
-		case "cleanup":
-			workDir := defaultWorkDir
-			if len(os.Args) > 2 {
-				workDir = os.Args[2]
-			}
-			if err := system.EternitDecontaminate(workDir); err != nil {
-				fmt.Fprintf(os.Stderr, "Errore cleanup su %s: %v\n", workDir, err)
-				os.Exit(1)
-			}
-			fmt.Printf("Cleanup completato su %s\n", workDir)
-			return
-
-		case "detect":
-			targetRoot := "/"
-			if len(os.Args) > 2 {
-				targetRoot = os.Args[2]
-			}
-			runDetect(targetRoot)
-			return
-
-		case "-h", "--help", "help":
-			printUsage()
-			return
-		}
-	}
-
-	targetRoot := "/"
-	if len(os.Args) > 1 {
-		targetRoot = os.Args[1]
-	}
-	runDetect(targetRoot)
+	os.Exit(dispatch(os.Args[1:]))
 }
 
-func runProduce(args []string) {
-	fs := flag.NewFlagSet("produce", flag.ExitOnError)
-	workDir := fs.String("work-dir", defaultWorkDir, "Directory di lavoro temporanea e output ISO")
-	outputISO := fs.String("output", "", "Percorso file .iso finale (default: <work-dir>/egg-of-<distro>-<timestamp>.iso)")
-	prefix := fs.String("prefix", "egg-of", "Prefisso del nome file ISO")
-	compression := fs.String("compression", "zstd", "Algoritmo compressione SquashFS (zstd, xz, gzip)")
-	clone := fs.Bool("clone", false, "Modalità clone: preserva utenti e /home dell'host")
-	liveUser := fs.String("user", "live", "Nome utente della sessione live (modalità standard)")
-	livePass := fs.String("password", "evolution", "Password utente della sessione live (modalità standard)")
-	assumeYes := fs.Bool("y", false, "Installa automaticamente eventuali prerequisiti mancanti senza conferma")
-	assumeYesLong := fs.Bool("yes", false, "Alias di -y")
-	dryRun := fs.Bool("dry-run", false, "Verifica preflight e prerequisiti senza montare né installare nulla")
-	keepWork := fs.Bool("keep-work", false, "Conserva la directory isodir al termine della build")
-	useTmpfs := fs.Bool("tmpfs", true, "Monta tmpfs su liveroot/tmp durante la build")
+func dispatch(args []string) int {
+	if len(args) == 0 {
+		return runDetect(nil)
+	}
+
+	cmd := args[0]
+	rest := args[1:]
+
+	switch cmd {
+	case "detect", "status":
+		return runDetect(rest)
+
+	case "produce", "remaster":
+		return runProduce(rest)
+
+	case "sysinstall", "install", "krill":
+		if cmd == "krill" {
+			rest = append([]string{"krill"}, rest...)
+		}
+		return runSysinstall(rest)
+
+	case "prerequisites", "deps":
+		return runPrerequisites(rest)
+
+	case "cleanup":
+		return runCleanup(rest)
+
+	case "version", "-v", "--version":
+		printVersion()
+		return 0
+
+	case "help", "-h", "--help":
+		if len(rest) > 0 {
+			return dispatch([]string{rest[0], "--help"})
+		}
+		printUsage()
+		return 0
+	}
+
+	// Compatibilità con `eggs <rootDir>` (es. `eggs testdata/roots/garuda`)
+	if st, err := os.Stat(cmd); err == nil && st.IsDir() {
+		return runDetect(args)
+	}
+
+	fmt.Fprintf(os.Stderr, "Comando sconosciuto: %q\n\n", cmd)
+	printUsage()
+	return 2
+}
+
+func runCleanup(args []string) int {
+	fs := flag.NewFlagSet("cleanup", flag.ContinueOnError)
+	fs.Usage = func() {
+		fmt.Println("Uso:")
+		fmt.Println("  eggs cleanup [--work-dir /home/eggs] [workDir]")
+		fmt.Println("\nSmonta in sicurezza (bottom-up tramite Eternit) tutti i mount attivi sotto workDir.")
+		fmt.Println("\nOpzioni:")
+		fs.PrintDefaults()
+	}
+	workDir := fs.String("work-dir", defaultWorkDir, "Directory di lavoro da decontaminare")
 
 	if err := fs.Parse(args); err != nil {
-		os.Exit(2)
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
 	}
 
-	mode := system.ModeStandard
-	if *clone {
-		mode = system.ModeClone
+	target := *workDir
+	if fs.NArg() > 0 {
+		target = fs.Arg(0)
 	}
 
-	opts := remaster.ProduceOptions{
-		WorkDir:     *workDir,
-		OutputISO:   *outputISO,
-		Prefix:      *prefix,
-		Mode:        mode,
-		Compression: *compression,
-		LiveUser:    *liveUser,
-		LivePass:    *livePass,
-		UseTmpfs:    *useTmpfs,
-		KeepWork:    *keepWork,
-		AssumeYes:   *assumeYes || *assumeYesLong,
-		DryRun:      *dryRun,
+	if err := system.EternitDecontaminate(target); err != nil {
+		fmt.Fprintf(os.Stderr, "Errore cleanup su %s: %v\n", target, err)
+		return 1
 	}
-
-	if err := remaster.Produce(opts); err != nil {
-		fmt.Fprintf(os.Stderr, "Errore produce: %v\n", err)
-		os.Exit(1)
-	}
+	fmt.Printf("Cleanup completato su %s\n", target)
+	return 0
 }
 
-func runPrerequisites(args []string) {
-	fs := flag.NewFlagSet("prerequisites", flag.ExitOnError)
-	assumeYes := fs.Bool("y", false, "Installa automaticamente senza conferma [S/n]")
-	assumeYesLong := fs.Bool("yes", false, "Alias di -y")
-	dryRun := fs.Bool("dry-run", false, "Mostra solo i pacchetti mancanti senza installare")
-	rootDir := fs.String("root", "/", "Percorso root da ispezionare (solo con --dry-run)")
-
-	if err := fs.Parse(args); err != nil {
-		os.Exit(2)
-	}
-
-	if *rootDir != "/" {
-		plan, err := remaster.CheckPrerequisites(*rootDir, runtime.GOARCH)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Errore verifica prerequisiti su %s: %v\n", *rootDir, err)
-			os.Exit(1)
-		}
-		if len(plan.MissingPackages) == 0 {
-			fmt.Printf("Tutti i prerequisiti sono presenti in %s (%s).\n", *rootDir, plan.PkgManager.Name())
-			return
-		}
-		fmt.Printf("Pacchetti mancanti in %s (%s): %s\n", *rootDir, plan.PkgManager.Name(), strings.Join(plan.MissingPackages, ", "))
-		return
-	}
-
-	plan, err := remaster.CheckPrerequisites("/", runtime.GOARCH)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Errore verifica prerequisiti: %v\n", err)
-		os.Exit(1)
-	}
-	if len(plan.MissingPackages) == 0 {
-		fmt.Printf("Tutti i prerequisiti sono già soddisfatti (%s).\n", plan.PkgManager.Name())
-		return
-	}
-
-	if err := remaster.EnsurePrerequisites(runtime.GOARCH, *assumeYes || *assumeYesLong, *dryRun, os.Stdin, os.Stdout); err != nil {
-		fmt.Fprintf(os.Stderr, "Errore prerequisites: %v\n", err)
-		os.Exit(1)
-	}
-}
-
-func runDetect(targetRoot string) {
-	pkgManagers := drivers.DefaultPackageManagers()
-	initDrivers := drivers.DefaultInitramfsDrivers()
-
-	profile, err := drivers.DetectProfile(targetRoot, pkgManagers, initDrivers)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Errore rilevamento su %s: %v\n", targetRoot, err)
-		os.Exit(1)
-	}
-
-	boot := profile.Initramfs.BootConfig("EGGS_LIVE")
-
-	fmt.Printf("Target root:      %s\n", targetRoot)
-	fmt.Printf("Package Manager:  %s\n", profile.PkgManager.Name())
-	fmt.Printf("Initramfs Driver: %s\n", profile.Initramfs.Name())
-	fmt.Println("--- BootParams ---")
-	fmt.Printf("LiveDir:          %s\n", boot.LiveDir)
-	fmt.Printf("SquashFSName:     %s\n", boot.SquashFSName)
-	fmt.Printf("InitramfsName:    %s\n", boot.InitramfsName)
-	fmt.Printf("KernelArgs:       %s\n", boot.KernelArgs)
+func printVersion() {
+	fmt.Printf("penguins-eggs (eggs) %s\n", AppVersion)
 }
 
 func printUsage() {
-	fmt.Println("Uso:")
-	fmt.Println("  eggs [detect] [rootDir]    Rileva PackageManager, InitramfsDriver e BootParams (default: /)")
-	fmt.Println("  eggs produce [opzioni]     Verifica prerequisiti e genera una ISO live avviabile (BIOS/UEFI)")
-	fmt.Println("  eggs prerequisites [-y]    Controlla e installa eventuali pacchetti di sistema mancanti")
-	fmt.Println("  eggs cleanup [workDir]     Smonta in sicurezza tutti i mount sotto workDir tramite Eternit (default: /home/eggs)")
-	fmt.Println("\nOpzioni principali per 'produce':")
-	fmt.Println("  -y, --yes                  Installa automaticamente eventuali prerequisiti mancanti senza conferma")
-	fmt.Println("  --dry-run                  Esegue solo il preflight senza privilegi di root né modifiche")
-	fmt.Println("  --work-dir /home/eggs      Directory di lavoro e output")
-	fmt.Println("  --compression zstd         Compressione SquashFS (zstd, xz, gzip)")
-	fmt.Println("  --clone                    Preserva utenti e /home dell'host")
-	fmt.Println("  --user live                Utente della sessione live (default: live, password: evolution)")
+	printVersion()
+	fmt.Println("Sistema universale di rimasterizzazione ISO live e installazione su disco (Go puro, zero dipendenze).")
+	fmt.Println("\nUso:")
+	fmt.Println("  eggs <comando> [opzioni]")
+	fmt.Println("\nComandi principali:")
+	fmt.Println("  detect [rootDir]           Diagnostica driver, parametri boot, storage, rete e stato live")
+	fmt.Println("  produce [opzioni]          Genera una ISO live avviabile (BIOS/UEFI) dal sistema corrente")
+	fmt.Println("  sysinstall [motore] [opz]  Installa il sistema live su disco (Calamares GUI o Krill TUI)")
+	fmt.Println("\nComandi di supporto:")
+	fmt.Println("  prerequisites [-y]         Verifica e installa i pacchetti host richiesti per produce")
+	fmt.Println("  cleanup [workDir]          Smonta in sicurezza eventuali mount residui sotto workDir (Eternit)")
+	fmt.Println("  version                    Mostra la versione di eggs")
+	fmt.Println("  help [comando]             Mostra questo aiuto o le opzioni di un singolo comando")
+	fmt.Println("\nEsempi:")
+	fmt.Println("  eggs detect")
+	fmt.Println("  eggs produce --dry-run")
+	fmt.Println("  sudo eggs produce -y")
+	fmt.Println("  sudo eggs sysinstall")
+	fmt.Println("  sudo eggs sysinstall krill --unattended")
+	fmt.Println("\nUsa \"eggs <comando> --help\" per i dettagli sulle opzioni di ciascun comando.")
 }

@@ -1122,29 +1122,12 @@ func stepFinalizer(c *engineCtx) error {
 	if err := c.ensureChrootVirtualMounts(); err != nil {
 		return err
 	}
-	tmpDir, err := os.MkdirTemp("", "krill-finalizer-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(tmpDir)
-
-	scriptPath, err := WriteChrootRunnerScript(tmpDir, c.plan.DistroID, c.plan.PkgManagerName, c.plan.InitramfsDriverName)
-	if err != nil {
-		return err
-	}
-
-	cmd := exec.Command("/bin/bash", scriptPath)
-	cmd.Env = append(os.Environ(),
-		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-		"ROOT="+c.plan.TargetRoot,
-		"KRILL_TARGET_DEVICE="+c.plan.Device,
-	)
-	cmd.Stdout = c.log
-	cmd.Stderr = c.log
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("krill-chroot-runner: %w", err)
-	}
-	return nil
+	return FinalizeInstalledSystem(FinalizeOptions{
+		TargetRoot:   c.plan.TargetRoot,
+		TargetDevice: c.plan.Device,
+		DistroID:     c.plan.DistroID,
+		Output:       c.log,
+	})
 }
 
 func stepUmount(c *engineCtx) error {

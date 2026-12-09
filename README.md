@@ -53,7 +53,10 @@ In questo modo basta l'ordine della lista passata a `DetectProfile` per intercet
 │   └── roots/                       # 9 profili filesystem simulati (arch, debian, devuan, fedora, garuda, manjaro, openkylin, opensuse, ubuntu)
 └── src/
     ├── cmd/
-    │   └── main.go                  # Entrypoint CLI (detect profilo e cleanup di emergenza Eternit)
+    │   ├── main.go                  # Entrypoint, versione, help globale e dispatch dei sottocomandi
+    │   ├── detect.go                # `eggs detect` — diagnostica driver, storage, rete e stato live
+    │   ├── produce.go               # `eggs produce` — generazione della ISO live e prerequisiti
+    │   └── sysinstall.go            # `eggs sysinstall` — installazione su disco (Calamares o Krill TUI)
     ├── drivers/
     │   ├── drivers.go               # Interfacce PackageManager, InitramfsDriver e DetectProfile
     │   ├── drivers_test.go          # Test sui 9 profili simulati (inclusi incroci come Garuda = pacman + dracut)
@@ -92,20 +95,20 @@ In questo modo basta l'ordine della lista passata a `DetectProfile` per intercet
 Rilevare il profilo del sistema locale (`/`):
 
 ```bash
-go run ./src/cmd/main.go
+go run ./src/cmd
 ```
 
 Rilevare il profilo di un chroot o di uno dei 9 profili simulati (senza bisogno di permessi speciali per il solo `Detect`):
 
 ```bash
-go run ./src/cmd/main.go testdata/roots/garuda
-go run ./src/cmd/main.go testdata/roots/openkylin
+go run ./src/cmd detect testdata/roots/garuda
+go run ./src/cmd detect testdata/roots/openkylin
 ```
 
 Smontare in sicurezza un'area di lavoro rimasta appesa dopo un'interruzione (`Eternit`):
 
 ```bash
-sudo go run ./src/cmd/main.go cleanup /home/eggs
+sudo go run ./src/cmd cleanup /home/eggs
 ```
 
 Verificare il piano di rimasterizzazione (`--dry-run`), controllare i prerequisiti o produrre una ISO live avviabile (su macchine vergini `eggs` propone di installare i soli pacchetti mancanti, oppure li installa direttamente con `-y` rendendo superflui i pacchetti `.deb`/`.rpm`):

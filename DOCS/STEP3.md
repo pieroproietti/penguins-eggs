@@ -59,7 +59,7 @@ Oltre a rimuovere gli utenti host (`UID/GID 1000..59999` da `passwd`, `shadow`, 
 CGO_ENABLED=0 go test -v ./...
 
 # 2. Verifica preflight reale sull'host Debian (senza root e senza montare nulla)
-CGO_ENABLED=0 go run ./src/cmd/main.go produce --dry-run
+CGO_ENABLED=0 go run ./src/cmd produce --dry-run
 
 # 3. Compilazione binario unico statico e generazione ISO reale su Debian
 CGO_ENABLED=0 go build -o eggs ./src/cmd
