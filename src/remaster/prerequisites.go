@@ -1,0 +1,346 @@
+package remaster
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"penguins-eggs/src/drivers"
+	"penguins-eggs/src/system"
+)
+
+// PrerequisitesPlan descrive il gestore pacchetti rilevato e gli eventuali pacchetti
+// mancanti necessari per completare una rimasterizzazione ISO sul sistema target.
+type PrerequisitesPlan struct {
+	PkgManager      drivers.PackageManager
+	MissingPackages []string
+}
+
+// CheckPrerequisites ispeziona rootDir verificando l'effettiva presenza su disco
+// dei binari di build (mksquashfs, xorriso, mkfs.vfat, mtools), degli hook initramfs live
+// e dei bootloader BIOS/UEFI, traducendo solo ciò che manca nei nomi pacchetto nativi.
+func CheckPrerequisites(rootDir string, goarch string) (*PrerequisitesPlan, error) {
+	if rootDir == "" {
+		rootDir = "/"
+	}
+
+	pkgMgr, err := drivers.DetectPackageManager(rootDir, drivers.DefaultPackageManagers())
+	if err != nil {
+		return nil, err
+	}
+
+	var missing []string
+	addPkg := func(pkgs ...string) {
+		for _, p := range pkgs {
+			if p == "" {
+				continue
+			}
+			dup := false
+			for _, existing := range missing {
+				if existing == p {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				missing = append(missing, p)
+			}
+		}
+	}
+
+	// 1. Binari universali di compressione e creazione ISO/FAT
+	if !hasSystemBinary(rootDir, "mksquashfs") {
+		if pkgMgr.Name() == "zypper" {
+			addPkg("squashfs")
+		} else {
+			addPkg("squashfs-tools")
+		}
+	}
+
+	if !hasSystemBinary(rootDir, "xorriso") {
+		if pkgMgr.Name() == "pacman" {
+			addPkg("libisoburn")
+		} else {
+			addPkg("xorriso")
+		}
+	}
+
+	if !hasSystemBinary(rootDir, "mkfs.vfat") && !hasSystemBinary(rootDir, "mkfs.fat") {
+		addPkg("dosfstools")
+	}
+
+	if !hasSystemBinary(rootDir, "mmd") || !hasSystemBinary(rootDir, "mcopy") {
+		addPkg("mtools")
+	}
+
+	// 2. Hook / moduli Initramfs Live
+	addPkg(missingInitramfsPackages(rootDir, pkgMgr.Name())...)
+
+	// 3. Bootloader UEFI e BIOS (richiesti solo se non è già presente penguins-bootloaders né i file nativi host)
+	if !hasBundledBootloaders(rootDir) {
+		if !hasUsableUEFI(rootDir, goarch) {
+			addPkg(missingUEFIPackages(pkgMgr.Name(), goarch)...)
+		}
+		if (goarch == "amd64" || goarch == "386") && !hasUsableBIOS(rootDir) {
+			addPkg(missingBIOSPackages(pkgMgr.Name())...)
+		}
+	}
+
+	return &PrerequisitesPlan{
+		PkgManager:      pkgMgr,
+		MissingPackages: missing,
+	}, nil
+}
+
+// EnsurePrerequisites verifica i prerequisiti su "/" e, se manca qualcosa:
+// - con dryRun=true: stampa l'elenco senza installare nulla;
+// - con assumeYes=true: installa direttamente tramite il PackageManager rilevato;
+// - altrimenti: mostra l'elenco e chiede conferma interattiva [S/n] su in/out.
+func EnsurePrerequisites(goarch string, assumeYes bool, dryRun bool, in io.Reader, out io.Writer) error {
+	plan, err := CheckPrerequisites("/", goarch)
+	if err != nil {
+		return err
+	}
+
+	if len(plan.MissingPackages) == 0 {
+		return nil
+	}
+
+	pkgList := strings.Join(plan.MissingPackages, ", ")
+	if dryRun {
+		fmt.Fprintf(out, "[dry-run] Pacchetti mancanti (%s): %s\n", plan.PkgManager.Name(), pkgList)
+		return nil
+	}
+
+	if os.Geteuid() != 0 {
+		return fmt.Errorf("mancano i pacchetti [%s]: riesegui con sudo per installarli tramite %s", pkgList, plan.PkgManager.Name())
+	}
+
+	if !assumeYes {
+		fmt.Fprintf(out, "Pacchetti mancanti rilevati (%s): %s\n", plan.PkgManager.Name(), pkgList)
+		fmt.Fprintf(out, "Installarli ora automaticamente? [S/n]: ")
+
+		reader := bufio.NewReader(in)
+		line, readErr := reader.ReadString('\n')
+		if readErr != nil && len(strings.TrimSpace(line)) == 0 {
+			return fmt.Errorf("input non interattivo: passa il flag -y per autorizzare l'installazione automatica di [%s]", pkgList)
+		}
+		ans := strings.ToLower(strings.TrimSpace(line))
+		if ans != "" && ans != "s" && ans != "si" && ans != "sì" && ans != "y" && ans != "yes" {
+			return fmt.Errorf("installazione prerequisiti annullata dall'utente")
+		}
+	} else {
+		fmt.Fprintf(out, "==> Installazione automatica prerequisiti (%s): %s\n", plan.PkgManager.Name(), pkgList)
+	}
+
+	if err := plan.PkgManager.Install("/", plan.MissingPackages...); err != nil {
+		return fmt.Errorf("installazione prerequisiti tramite %s fallita: %w", plan.PkgManager.Name(), err)
+	}
+	return nil
+}
+
+func missingInitramfsPackages(rootDir, pkgMgrName string) []string {
+	initDrv, err := drivers.DetectInitramfsDriver(rootDir, drivers.DefaultInitramfsDrivers())
+	if err == nil {
+		// Attenzione: su Fedora/openSUSE/Garuda il binario 'dracut' è sempre presente,
+		// ma il modulo 'dmsquash-live' può risiedere nel pacchetto separato 'dracut-live'.
+		if initDrv.Name() == "dracut" && !hasDracutLiveModule(rootDir) {
+			if pkgMgrName == "dnf" {
+				return []string{"dracut-live"}
+			}
+			return []string{"dracut"}
+		}
+		// Su openKylin Detect scatta via /etc/os-release: verifichiamo che live-boot/casper ci sia davvero
+		if initDrv.Name() == "openkylin" && !hasInitramfsToolsLiveScript(rootDir) {
+			return []string{"live-boot", "live-boot-initramfs-tools"}
+		}
+		return nil
+	}
+
+	// Nessun hook initramfs live ancora presente (macchina vergine):
+	// consultiamo /etc/os-release per scegliere il pacchetto live nativo della distro.
+	osID, osLike := readOSReleaseIDs(rootDir)
+	hasToken := func(tok string) bool {
+		return osID == tok || strings.Contains(" "+osLike+" ", " "+tok+" ")
+	}
+
+	switch pkgMgrName {
+	case "apt":
+		if hasToken("ubuntu") {
+			return []string{"casper"}
+		}
+		return []string{"live-boot", "live-boot-initramfs-tools"}
+
+	case "pacman":
+		switch {
+		case hasToken("manjaro") || hasToken("biglinux") || hasToken("bigcommunity"):
+			return []string{"manjaro-tools-iso"}
+		case hasToken("garuda") || hasToken("endeavouros"):
+			return []string{"dracut"}
+		default:
+			return []string{"archiso", "mkinitcpio-archiso"}
+		}
+
+	case "dnf":
+		return []string{"dracut-live"}
+
+	case "zypper":
+		return []string{"dracut"}
+	}
+
+	return nil
+}
+
+func missingUEFIPackages(pkgMgrName, goarch string) []string {
+	switch pkgMgrName {
+	case "apt":
+		switch goarch {
+		case "amd64", "386":
+			return []string{"grub-efi-amd64-bin", "grub-common"}
+		case "arm64":
+			return []string{"grub-efi-arm64-bin", "grub-common"}
+		case "riscv64":
+			return []string{"grub-efi-riscv64-bin", "grub-common"}
+		}
+	case "pacman":
+		return []string{"grub"}
+	case "dnf":
+		if goarch == "arm64" {
+			return []string{"grub2-efi-aa64", "grub2-efi-aa64-modules", "grub2-tools-extra"}
+		}
+		return []string{"grub2-efi-x64", "grub2-efi-x64-modules", "grub2-tools-extra"}
+	case "zypper":
+		if goarch == "arm64" {
+			return []string{"grub2-arm64-efi"}
+		}
+		return []string{"grub2-x86_64-efi"}
+	}
+	return nil
+}
+
+func missingBIOSPackages(pkgMgrName string) []string {
+	switch pkgMgrName {
+	case "apt":
+		return []string{"isolinux", "syslinux-common"}
+	case "pacman":
+		return []string{"syslinux"}
+	case "zypper":
+		return []string{"syslinux"}
+	}
+	// Su Fedora recente isolinux non è sempre presente o si usa pure-UEFI
+	return nil
+}
+
+func hasBundledBootloaders(rootDir string) bool {
+	if rootDir == "/" && system.ResolveBootloadersDir() != "" {
+		return true
+	}
+	return dirExists(filepath.Join(rootDir, "usr/share/penguins-eggs/bootloaders")) ||
+		dirExists(filepath.Join(rootDir, "var/cache/penguins-eggs/bootloaders"))
+}
+
+func hasUsableBIOS(rootDir string) bool {
+	hasBin := fileExistsIn(filepath.Join(rootDir, "usr/lib/ISOLINUX/isolinux.bin")) ||
+		fileExistsIn(filepath.Join(rootDir, "usr/share/syslinux/isolinux.bin"))
+	hasMbr := fileExistsIn(filepath.Join(rootDir, "usr/lib/ISOLINUX/isohdpfx.bin")) ||
+		fileExistsIn(filepath.Join(rootDir, "usr/share/syslinux/isohdpfx.bin"))
+	hasC32 := fileExistsIn(filepath.Join(rootDir, "usr/lib/syslinux/modules/bios/ldlinux.c32")) ||
+		fileExistsIn(filepath.Join(rootDir, "usr/share/syslinux/ldlinux.c32"))
+	return hasBin && hasMbr && hasC32
+}
+
+func hasUsableUEFI(rootDir, goarch string) bool {
+	// Verifica presenza almeno di un bootloader UEFI (monolitico o moduli + mkstandalone)
+	grubFormat := "x86_64-efi"
+	switch goarch {
+	case "arm64":
+		grubFormat = "arm64-efi"
+	case "riscv64":
+		grubFormat = "riscv64-efi"
+	}
+
+	efiCandidates := []string{
+		filepath.Join(rootDir, "usr/lib/grub", grubFormat, "monolithic/grubx64.efi"),
+		filepath.Join(rootDir, "usr/lib/grub", grubFormat, "monolithic/grubaa64.efi"),
+		filepath.Join(rootDir, "usr/lib/grub", grubFormat, "monolithic/grubriscv64.efi"),
+		filepath.Join(rootDir, "usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed"),
+		filepath.Join(rootDir, "boot/efi/EFI/debian/grubx64.efi"),
+		filepath.Join(rootDir, "boot/efi/EFI/ubuntu/grubx64.efi"),
+		filepath.Join(rootDir, "boot/efi/EFI/fedora/grubx64.efi"),
+		filepath.Join(rootDir, "boot/efi/EFI/opensuse/grubx64.efi"),
+		filepath.Join(rootDir, "boot/efi/EFI/BOOT/BOOTX64.EFI"),
+	}
+	for _, c := range efiCandidates {
+		if fileExistsIn(c) {
+			return true
+		}
+	}
+
+	hasModules := dirExists(filepath.Join(rootDir, "usr/lib/grub", grubFormat)) ||
+		dirExists(filepath.Join(rootDir, "usr/share/grub2", grubFormat))
+	hasMkstandalone := hasSystemBinary(rootDir, "grub-mkstandalone") || hasSystemBinary(rootDir, "grub2-mkstandalone")
+	return hasModules && hasMkstandalone
+}
+
+func hasDracutLiveModule(rootDir string) bool {
+	for _, base := range []string{"usr/lib/dracut/modules.d", "lib/dracut/modules.d"} {
+		matches, _ := filepath.Glob(filepath.Join(rootDir, base, "*dmsquash-live*"))
+		if len(matches) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func hasInitramfsToolsLiveScript(rootDir string) bool {
+	for _, rel := range []string{
+		"usr/share/initramfs-tools/scripts/live",
+		"usr/lib/initramfs-tools/scripts/live",
+		"usr/share/initramfs-tools/scripts/casper",
+		"usr/lib/initramfs-tools/scripts/casper",
+	} {
+		if fileExistsIn(filepath.Join(rootDir, rel)) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSystemBinary(rootDir, name string) bool {
+	for _, dir := range []string{"usr/local/sbin", "usr/local/bin", "usr/sbin", "usr/bin", "sbin", "bin"} {
+		if fileExistsIn(filepath.Join(rootDir, dir, name)) {
+			return true
+		}
+	}
+	return false
+}
+
+func readOSReleaseIDs(rootDir string) (id string, idLike string) {
+	raw, err := os.ReadFile(filepath.Join(rootDir, "etc/os-release"))
+	if err != nil {
+		return "", ""
+	}
+	for _, ln := range strings.Split(string(raw), "\n") {
+		ln = strings.TrimSpace(ln)
+		switch {
+		case strings.HasPrefix(ln, "ID="):
+			id = strings.ToLower(strings.Trim(strings.TrimPrefix(ln, "ID="), "\"'"))
+		case strings.HasPrefix(ln, "ID_LIKE="):
+			idLike = strings.ToLower(strings.Trim(strings.TrimPrefix(ln, "ID_LIKE="), "\"'"))
+		}
+	}
+	return id, idLike
+}
+
+func fileExistsIn(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
+}
+
+func dirExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.IsDir()
+}

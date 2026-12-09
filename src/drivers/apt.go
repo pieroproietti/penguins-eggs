@@ -54,8 +54,25 @@ func (a *AptManager) Install(rootDir string, pkgs ...string) error {
 	if len(pkgs) == 0 {
 		return nil
 	}
+	// Su VM o container vergini /var/lib/apt/lists può essere vuota: aggiorna gli indici se necessario
+	if !hasAptLists(rootDir) {
+		_ = runCmd(rootDir, "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "update")
+	}
 	args := append([]string{"DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y"}, pkgs...)
 	return runCmd(rootDir, "env", args...)
+}
+
+func hasAptLists(rootDir string) bool {
+	entries, err := os.ReadDir(filepath.Join(rootDir, "var/lib/apt/lists"))
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.IsDir() && e.Name() != "lock" {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *AptManager) Remove(rootDir string, pkgs ...string) error {

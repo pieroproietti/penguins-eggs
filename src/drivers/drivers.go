@@ -78,28 +78,37 @@ func DefaultInitramfsDrivers() []InitramfsDriver {
 	}
 }
 
-// DetectProfile interroga il filesystem in ordine di priorità e associa i driver compatibili.
-func DetectProfile(rootDir string, pkgDrivers []PackageManager, initDrivers []InitramfsDriver) (*SystemProfile, error) {
-	var selectedPkg PackageManager
+// DetectPackageManager individua il solo gestore pacchetti nel filesystem target
+// (utile anche su sistemi vergini dove gli hook initramfs live non sono ancora installati).
+func DetectPackageManager(rootDir string, pkgDrivers []PackageManager) (PackageManager, error) {
 	for _, p := range pkgDrivers {
 		if p.Detect(rootDir) {
-			selectedPkg = p
-			break
+			return p, nil
 		}
 	}
-	if selectedPkg == nil {
-		return nil, fmt.Errorf("nessun package manager supportato rilevato in %s", rootDir)
-	}
+	return nil, fmt.Errorf("nessun package manager supportato rilevato in %s", rootDir)
+}
 
-	var selectedInit InitramfsDriver
+// DetectInitramfsDriver individua il driver initramfs live in ordine di priorità.
+func DetectInitramfsDriver(rootDir string, initDrivers []InitramfsDriver) (InitramfsDriver, error) {
 	for _, i := range initDrivers {
 		if i.Detect(rootDir) {
-			selectedInit = i
-			break
+			return i, nil
 		}
 	}
-	if selectedInit == nil {
-		return nil, fmt.Errorf("nessun driver initramfs supportato rilevato in %s", rootDir)
+	return nil, fmt.Errorf("nessun driver initramfs supportato rilevato in %s", rootDir)
+}
+
+// DetectProfile interroga il filesystem in ordine di priorità e associa i driver compatibili.
+func DetectProfile(rootDir string, pkgDrivers []PackageManager, initDrivers []InitramfsDriver) (*SystemProfile, error) {
+	selectedPkg, err := DetectPackageManager(rootDir, pkgDrivers)
+	if err != nil {
+		return nil, err
+	}
+
+	selectedInit, err := DetectInitramfsDriver(rootDir, initDrivers)
+	if err != nil {
+		return nil, err
 	}
 
 	return &SystemProfile{

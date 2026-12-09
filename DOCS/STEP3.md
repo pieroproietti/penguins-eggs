@@ -8,6 +8,8 @@
 
 Il comando `produce` (alias `remaster`) esegue l'intera catena sotto la sorveglianza di **Eternit**:
 
+0. **Risoluzione automatica dei prerequisiti (`src/remaster/prerequisites.go`)**  
+   Grazie al binario statico unico (`CGO_ENABLED=0`), non è più necessario distribuire `.deb`, `.rpm` o `PKGBUILD`: prima del preflight `CheckPrerequisites` controlla l'effettiva presenza su disco di `mksquashfs`, `xorriso`, `mkfs.vfat`, `mtools`, degli hook initramfs live (`live-boot`, `casper`, `dracut-live`, `archiso`, `manjaro-tools-iso`) e dei bootloader. Se tutto c'è, prosegue in 1ms senza chiedere nulla; se manca qualcosa su una macchina vergine, elenca i pacchetti nativi esatti e chiede conferma `[S/n]` (oppure li installa direttamente con `-y`).
 1. **Preflight senza effetti collaterali (`Preflight`, usabile anche via `--dry-run` da utente normale)**  
    Verifica profilo distribuzione (`apt + live-boot`), kernel attivo o più recente in `/lib/modules`, presenza dei binari host (`mksquashfs`, `xorriso`, `mkfs.vfat`, `mmd`, `mcopy`) e sorgenti bootloader. Se manca qualcosa, si ferma *prima* di montare qualunque directory.
 2. **Attivazione `StartEternitGuard` + `BootstrapLiveRoot` (`[1/7]`)**  

@@ -69,6 +69,8 @@ In questo modo basta l'ordine della lista passata a `DetectProfile` per intercet
     │   ├── initramfs_archiso.go     # Driver live Archiso (Arch e derivate)
     │   └── initramfs_dracut.go      # Driver live Dracut (Fedora/openSUSE/Garuda)
     ├── remaster/
+    │   ├── prerequisites.go         # Verifica e auto-installazione guidata ([S/n] o -y) delle dipendenze native
+    │   ├── prerequisites_test.go    # Test risoluzione prerequisiti su sistemi vergini (Debian, Ubuntu, Arch, Manjaro, Fedora, openSUSE)
     │   └── produce.go               # Orchestratore completo a 7 passi (Preflight + Eternit + ISO live)
     └── system/
         ├── bootloader.go            # Staging BIOS (ISOLINUX) + UEFI (GRUB), menu dinamici ed efi.img FAT
@@ -106,12 +108,14 @@ Smontare in sicurezza un'area di lavoro rimasta appesa dopo un'interruzione (`Et
 sudo go run ./src/cmd/main.go cleanup /home/eggs
 ```
 
-Verificare il piano di rimasterizzazione (`--dry-run`) o produrre una ISO live avviabile:
+Verificare il piano di rimasterizzazione (`--dry-run`), controllare i prerequisiti o produrre una ISO live avviabile (su macchine vergini `eggs` propone di installare i soli pacchetti mancanti, oppure li installa direttamente con `-y` rendendo superflui i pacchetti `.deb`/`.rpm`):
 
 ```bash
 CGO_ENABLED=0 go build -o eggs ./src/cmd
+./eggs prerequisites
 ./eggs produce --dry-run
-sudo ./eggs produce
+sudo ./eggs produce        # Chiede conferma [S/n] se mancano pacchetti
+sudo ./eggs produce -y     # Non interattivo (ideale per VM vergini e CI)
 ```
 
 Eseguire la suite di test su tutte le distribuzioni simulate e verificare la pulizia statica:

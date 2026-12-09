@@ -37,8 +37,17 @@ func (p *PacmanManager) Install(rootDir string, pkgs ...string) error {
 	if len(pkgs) == 0 {
 		return nil
 	}
-	args := append([]string{"-S", "--noconfirm", "--needed"}, pkgs...)
+	flag := "-S"
+	if !hasPacmanSyncDB(rootDir) {
+		flag = "-Sy"
+	}
+	args := append([]string{flag, "--noconfirm", "--needed"}, pkgs...)
 	return runCmd(rootDir, "pacman", args...)
+}
+
+func hasPacmanSyncDB(rootDir string) bool {
+	matches, _ := filepath.Glob(filepath.Join(rootDir, "var/lib/pacman/sync/*.db"))
+	return len(matches) > 0
 }
 
 func (p *PacmanManager) Remove(rootDir string, pkgs ...string) error {

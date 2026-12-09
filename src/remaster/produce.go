@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"penguins-eggs/src/drivers"
+	"penguins-eggs/src/sysinstall"
 	"penguins-eggs/src/system"
 )
 
@@ -23,6 +25,7 @@ type ProduceOptions struct {
 	LivePass    string              // Default: "evolution"
 	UseTmpfs    bool                // Monta tmpfs su liveroot/tmp
 	KeepWork    bool                // Conserva isodir/.overlay dopo la creazione della ISO
+	AssumeYes   bool                // Installa automaticamente eventuali prerequisiti mancanti senza chiedere [S/n]
 	DryRun      bool                // Esegue solo il preflight di verifica senza montare né richiedere root
 }
 
@@ -107,6 +110,26 @@ func Produce(opts ProduceOptions) error {
 		opts.LivePass = "evolution"
 	}
 
+	if opts.DryRun {
+		plan, err := CheckPrerequisites("/", runtime.GOARCH)
+		if err != nil {
+			return err
+		}
+		if len(plan.MissingPackages) > 0 {
+			fmt.Printf("[dry-run] Pacchetti mancanti (%s): %s\n", plan.PkgManager.Name(), strings.Join(plan.MissingPackages, ", "))
+			if k, kErr := system.DetectKernel("/"); kErr == nil {
+				fmt.Printf("[dry-run] Kernel rilevato: %s (%s)\n", k.Version, k.VmlinuzPath)
+			}
+			fmt.Println("[dry-run] Esegui 'sudo ./eggs produce' (o 'sudo ./eggs produce -y') per installarli e avviare la build.")
+			return nil
+		}
+	} else {
+		// Verifica ed eventuale installazione guidata ([S/n] o automatica con -y) dei prerequisiti mancanti
+		if err := EnsurePrerequisites(runtime.GOARCH, opts.AssumeYes, false, os.Stdin, os.Stdout); err != nil {
+			return err
+		}
+	}
+
 	report, err := Preflight(opts)
 	if err != nil {
 		return err
@@ -176,6 +199,12 @@ func Produce(opts ProduceOptions) error {
 		}); err != nil {
 			return fmt.Errorf("configurazione utente live: %w", err)
 		}
+	}
+	if err := sysinstall.ProvisionLiveInstaller(liveRoot, sysinstall.LiveMetadata{
+		Mode:     opts.Mode,
+		LiveUser: opts.LiveUser,
+	}); err != nil {
+		return fmt.Errorf("allestimento sysinstall in liveroot: %w", err)
 	}
 
 	// 5. Copia kernel e generazione initramfs live tramite il driver rilevato

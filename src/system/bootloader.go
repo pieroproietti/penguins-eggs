@@ -124,6 +124,9 @@ func StageBootloaders(p BootMenuParams) (*StagedBootloaders, error) {
 				"/usr/lib/grub/x86_64-efi/monolithic/grubx64.efi",
 				"/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed",
 				"/boot/efi/EFI/debian/grubx64.efi",
+				"/boot/efi/EFI/ubuntu/grubx64.efi",
+				"/boot/efi/EFI/fedora/grubx64.efi",
+				"/boot/efi/EFI/opensuse/grubx64.efi",
 				"/boot/efi/EFI/BOOT/BOOTX64.EFI",
 			},
 			grubFormat: "x86_64-efi",
@@ -160,8 +163,8 @@ func StageBootloaders(p BootMenuParams) (*StagedBootloaders, error) {
 			stagedEfiFiles = append(stagedEfiFiles, dst)
 			continue
 		}
-		// Fallback dinamico: se è presente /usr/lib/grub/<arch>-efi e grub-mkstandalone, genera il binario EFI al volo
-		if _, err := os.Stat(filepath.Join("/usr/lib/grub", target.grubFormat)); err == nil {
+		// Fallback dinamico: se è presente /usr/lib/grub/<arch>-efi (o /usr/share/grub2/<arch>-efi) e grub[2]-mkstandalone, genera il binario EFI al volo
+		if hasGrubModulesDir(target.grubFormat) {
 			if err := buildStandaloneGrubEFI(target.grubFormat, dst, p.VolumeLabel); err == nil {
 				stagedEfiFiles = append(stagedEfiFiles, dst)
 			}
@@ -343,6 +346,15 @@ func buildFatEfiImage(efiImgPath string, efiBinaries []string, grubCfgPath strin
 	return nil
 }
 
+func hasGrubModulesDir(format string) bool {
+	for _, base := range []string{"/usr/lib/grub", "/usr/share/grub2"} {
+		if st, err := os.Stat(filepath.Join(base, format)); err == nil && st.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
 func buildStandaloneGrubEFI(format, outFile, volumeLabel string) error {
 	tmpCfg := outFile + ".embed.cfg"
 	embed := fmt.Sprintf("search --no-floppy --set=root --label %s\nset prefix=($root)/boot/grub\nconfigfile $prefix/grub.cfg\n", volumeLabel)
@@ -351,8 +363,13 @@ func buildStandaloneGrubEFI(format, outFile, volumeLabel string) error {
 	}
 	defer os.Remove(tmpCfg)
 
+	mkstandalone := "grub-mkstandalone"
+	if firstExistingFile("/usr/bin/grub2-mkstandalone", "/usr/sbin/grub2-mkstandalone") != "" {
+		mkstandalone = "grub2-mkstandalone"
+	}
+
 	return runHostBootTool(
-		"grub-mkstandalone",
+		mkstandalone,
 		"-O", format,
 		"-o", outFile,
 		"--locales=",
