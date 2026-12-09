@@ -22,8 +22,16 @@ func (k *OpenKylinDriver) Detect(rootDir string) bool {
 }
 
 func (k *OpenKylinDriver) Build(rootDir string, kernelVersion string, outputPath string) error {
+	if err := prepareInitramfsToolsConfig(rootDir); err != nil {
+		return fmt.Errorf("preparazione initramfs-tools (openKylin): %w", err)
+	}
+	if fileExists(rootDir, "usr/sbin/mkinitramfs") || fileExists(rootDir, "sbin/mkinitramfs") {
+		relTmp := filepath.Join("boot", "eggs-initrd.img")
+		hostTmp := filepath.Join(rootDir, relTmp)
+		return buildViaMkinitramfs(rootDir, kernelVersion, relTmp, hostTmp, outputPath, "openKylin")
+	}
 	// openKylin usa update-initramfs con i propri hook Python/UKUI già integrati
-	if err := runCmd(rootDir, "update-initramfs", "-c", "-k", kernelVersion); err != nil {
+	if err := runCmd(rootDir, "update-initramfs", "-u", "-k", kernelVersion); err != nil {
 		return fmt.Errorf("errore update-initramfs su openKylin: %w", err)
 	}
 	srcInitrd := filepath.Join(rootDir, "boot", "initrd.img-"+kernelVersion)

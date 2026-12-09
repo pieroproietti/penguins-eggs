@@ -1,6 +1,10 @@
 package drivers
 
-import "fmt"
+import (
+	"fmt"
+	"path/filepath"
+	"runtime"
+)
 
 type ArchisoDriver struct{}
 
@@ -14,17 +18,23 @@ func (a *ArchisoDriver) Detect(rootDir string) bool {
 }
 
 func (a *ArchisoDriver) Build(rootDir string, kernelVersion string, outputPath string) error {
-	if err := runCmd(rootDir, "mkinitcpio", "-k", kernelVersion, "-c", "/etc/mkinitcpio.conf", "-g", outputPath); err != nil {
-		return fmt.Errorf("errore mkinitcpio su archiso: %w", err)
-	}
-	return nil
+	return buildMkinitcpioLive(rootDir, kernelVersion, outputPath, mkinitcpioLiveSpec{
+		driverName:   "archiso",
+		requiredHook: "archiso",
+		packageHint:  "mkinitcpio-archiso",
+		candidateHooks: []string{
+			"base", "udev", "microcode", "modconf", "kms",
+			"archiso", "archiso_loop_mnt",
+			"block", "filesystems", "keyboard", "keymap", "consolefont",
+		},
+	})
 }
 
 func (a *ArchisoDriver) BootConfig(volumeLabel string) BootParams {
 	return BootParams{
 		LiveDir:       "arch",
-		KernelArgs:    fmt.Sprintf("archisobasedir=arch archisolabel=%s quiet splash", volumeLabel),
-		SquashFSName:  "airootfs.sfs",
+		KernelArgs:    fmt.Sprintf("archisobasedir=arch archisolabel=%s cow_spacesize=2G quiet splash", volumeLabel),
+		SquashFSName:  filepath.ToSlash(filepath.Join(linuxUnameArch(runtime.GOARCH), "airootfs.sfs")),
 		InitramfsName: "initramfs-linux.img",
 	}
 }

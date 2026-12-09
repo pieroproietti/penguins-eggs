@@ -143,6 +143,27 @@ func EnsurePrerequisites(goarch string, assumeYes bool, dryRun bool, in io.Reade
 }
 
 func missingInitramfsPackages(rootDir, pkgMgrName string) []string {
+	osID, osLike := readOSReleaseIDs(rootDir)
+	hasToken := func(tok string) bool {
+		return osID == tok || strings.Contains(" "+osLike+" ", " "+tok+" ")
+	}
+
+	// Su Arch/Manjaro e derivate basate su mkinitcpio (escluse Garuda/EndeavourOS che usano dracut),
+	// verifichiamo esplicitamente la presenza degli hook mkinitcpio live anche se sul sistema fosse
+	// presente il binario 'dracut' come dipendenza collaterale.
+	if pkgMgrName == "pacman" && hasSystemBinary(rootDir, "mkinitcpio") && !hasToken("garuda") && !hasToken("endeavouros") {
+		if hasToken("manjaro") || hasToken("biglinux") || hasToken("bigcommunity") {
+			if !(&drivers.MisoDriver{}).Detect(rootDir) {
+				return []string{"manjaro-tools-iso"}
+			}
+			return nil
+		}
+		if !(&drivers.ArchisoDriver{}).Detect(rootDir) {
+			return []string{"archiso", "mkinitcpio-archiso", "mkinitcpio-nfs-utils"}
+		}
+		return nil
+	}
+
 	initDrv, err := drivers.DetectInitramfsDriver(rootDir, drivers.DefaultInitramfsDrivers())
 	if err == nil {
 		// Attenzione: su Fedora/openSUSE/Garuda il binario 'dracut' è sempre presente,
@@ -162,11 +183,6 @@ func missingInitramfsPackages(rootDir, pkgMgrName string) []string {
 
 	// Nessun hook initramfs live ancora presente (macchina vergine):
 	// consultiamo /etc/os-release per scegliere il pacchetto live nativo della distro.
-	osID, osLike := readOSReleaseIDs(rootDir)
-	hasToken := func(tok string) bool {
-		return osID == tok || strings.Contains(" "+osLike+" ", " "+tok+" ")
-	}
-
 	switch pkgMgrName {
 	case "apt":
 		if hasToken("ubuntu") {
@@ -181,7 +197,7 @@ func missingInitramfsPackages(rootDir, pkgMgrName string) []string {
 		case hasToken("garuda") || hasToken("endeavouros"):
 			return []string{"dracut"}
 		default:
-			return []string{"archiso", "mkinitcpio-archiso"}
+			return []string{"archiso", "mkinitcpio-archiso", "mkinitcpio-nfs-utils"}
 		}
 
 	case "dnf":
@@ -244,10 +260,13 @@ func hasBundledBootloaders(rootDir string) bool {
 
 func hasUsableBIOS(rootDir string) bool {
 	hasBin := fileExistsIn(filepath.Join(rootDir, "usr/lib/ISOLINUX/isolinux.bin")) ||
+		fileExistsIn(filepath.Join(rootDir, "usr/lib/syslinux/bios/isolinux.bin")) ||
 		fileExistsIn(filepath.Join(rootDir, "usr/share/syslinux/isolinux.bin"))
 	hasMbr := fileExistsIn(filepath.Join(rootDir, "usr/lib/ISOLINUX/isohdpfx.bin")) ||
+		fileExistsIn(filepath.Join(rootDir, "usr/lib/syslinux/bios/isohdpfx.bin")) ||
 		fileExistsIn(filepath.Join(rootDir, "usr/share/syslinux/isohdpfx.bin"))
 	hasC32 := fileExistsIn(filepath.Join(rootDir, "usr/lib/syslinux/modules/bios/ldlinux.c32")) ||
+		fileExistsIn(filepath.Join(rootDir, "usr/lib/syslinux/bios/ldlinux.c32")) ||
 		fileExistsIn(filepath.Join(rootDir, "usr/share/syslinux/ldlinux.c32"))
 	return hasBin && hasMbr && hasC32
 }

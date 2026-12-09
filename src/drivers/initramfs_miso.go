@@ -1,6 +1,10 @@
 package drivers
 
-import "fmt"
+import (
+	"fmt"
+	"path/filepath"
+	"runtime"
+)
 
 type MisoDriver struct{}
 
@@ -14,18 +18,23 @@ func (m *MisoDriver) Detect(rootDir string) bool {
 }
 
 func (m *MisoDriver) Build(rootDir string, kernelVersion string, outputPath string) error {
-	// Richiede un preset mkinitcpio dedicato alla live (es. /etc/mkinitcpio.d/eggs.conf)
-	if err := runCmd(rootDir, "mkinitcpio", "-k", kernelVersion, "-c", "/etc/mkinitcpio.conf", "-g", outputPath); err != nil {
-		return fmt.Errorf("errore mkinitcpio su miso: %w", err)
-	}
-	return nil
+	return buildMkinitcpioLive(rootDir, kernelVersion, outputPath, mkinitcpioLiveSpec{
+		driverName:   "miso",
+		requiredHook: "miso",
+		packageHint:  "manjaro-tools-iso",
+		candidateHooks: []string{
+			"base", "udev", "microcode", "modconf", "kms",
+			"miso", "miso_loop_mnt",
+			"block", "keyboard", "keymap", "consolefont", "filesystems",
+		},
+	})
 }
 
 func (m *MisoDriver) BootConfig(volumeLabel string) BootParams {
 	return BootParams{
 		LiveDir:       "manjaro",
-		KernelArgs:    fmt.Sprintf("misobasedir=manjaro misolabel=%s quiet splash", volumeLabel),
-		SquashFSName:  "rootfs.sfs",
+		KernelArgs:    fmt.Sprintf("misobasedir=manjaro misolabel=%s cow_spacesize=2G quiet splash", volumeLabel),
+		SquashFSName:  filepath.ToSlash(filepath.Join(linuxUnameArch(runtime.GOARCH), "livefs.sfs")),
 		InitramfsName: "initramfs.img",
 	}
 }

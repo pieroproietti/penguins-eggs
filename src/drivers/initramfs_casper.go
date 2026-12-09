@@ -17,7 +17,15 @@ func (c *CasperDriver) Detect(rootDir string) bool {
 }
 
 func (c *CasperDriver) Build(rootDir string, kernelVersion string, outputPath string) error {
-	if err := runCmd(rootDir, "update-initramfs", "-c", "-k", kernelVersion); err != nil {
+	if err := prepareInitramfsToolsConfig(rootDir); err != nil {
+		return fmt.Errorf("preparazione initramfs-tools (casper): %w", err)
+	}
+	if fileExists(rootDir, "usr/sbin/mkinitramfs") || fileExists(rootDir, "sbin/mkinitramfs") {
+		relTmp := filepath.Join("boot", "eggs-initrd.img")
+		hostTmp := filepath.Join(rootDir, relTmp)
+		return buildViaMkinitramfs(rootDir, kernelVersion, relTmp, hostTmp, outputPath, "casper")
+	}
+	if err := runCmd(rootDir, "update-initramfs", "-u", "-k", kernelVersion); err != nil {
 		return fmt.Errorf("errore update-initramfs su casper: %w", err)
 	}
 	srcInitrd := filepath.Join(rootDir, "boot", "initrd.img-"+kernelVersion)

@@ -192,6 +192,7 @@ func FindSquashfsPathAt(rootDir string) (string, error) {
 		"run/miso/bootmnt/manjaro/rootfs.sfs",
 		"run/miso/bootmnt/manjaro/x86_64/livefs.sfs",
 		"run/miso/bootmnt/manjaro/x86_64/rootfs.sfs",
+		"run/miso/bootmnt/manjaro/aarch64/livefs.sfs",
 		"run/miso/bootmnt/manjaro/aarch64/rootfs.sfs",
 	}
 	for _, rel := range candidates {

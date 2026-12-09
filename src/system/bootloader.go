@@ -81,11 +81,13 @@ func StageBootloaders(p BootMenuParams) (*StagedBootloaders, error) {
 	isolinuxBinSrc := firstExistingFile(
 		filepath.Join(bootDir, "ISOLINUX/isolinux.bin"),
 		"/usr/lib/ISOLINUX/isolinux.bin",
+		"/usr/lib/syslinux/bios/isolinux.bin",
 		"/usr/share/syslinux/isolinux.bin",
 	)
 	isohdpfxSrc := firstExistingFile(
 		filepath.Join(bootDir, "ISOLINUX/isohdpfx.bin"),
 		"/usr/lib/ISOLINUX/isohdpfx.bin",
+		"/usr/lib/syslinux/bios/isohdpfx.bin",
 		"/usr/share/syslinux/isohdpfx.bin",
 	)
 	if isolinuxBinSrc != "" && isohdpfxSrc != "" {
@@ -97,6 +99,7 @@ func StageBootloaders(p BootMenuParams) (*StagedBootloaders, error) {
 		c32Dir := firstExistingDir(
 			filepath.Join(bootDir, "syslinux/modules/bios"),
 			"/usr/lib/syslinux/modules/bios",
+			"/usr/lib/syslinux/bios",
 			"/usr/share/syslinux",
 		)
 		if c32Dir != "" {

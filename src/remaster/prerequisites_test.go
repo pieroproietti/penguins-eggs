@@ -55,7 +55,19 @@ func TestCheckPrerequisitesVirginDistros(t *testing.T) {
 				"usr/bin/pacman": "#!/bin/sh\n",
 			},
 			wantMgr:  "pacman",
-			mustHave: []string{"squashfs-tools", "libisoburn", "archiso", "mkinitcpio-archiso", "grub"},
+			mustHave: []string{"squashfs-tools", "libisoburn", "archiso", "mkinitcpio-archiso", "mkinitcpio-nfs-utils", "grub"},
+		},
+		{
+			name: "arch-with-mkinitcpio-and-incidental-dracut",
+			files: map[string]string{
+				"etc/os-release":                          "ID=arch\n",
+				"usr/bin/pacman":                          "#!/bin/sh\n",
+				"usr/bin/mkinitcpio":                      "#!/bin/sh\n",
+				"usr/bin/dracut":                          "#!/bin/sh\n",
+				"usr/lib/dracut/modules.d/90dmsquash-live": "# dracut live\n",
+			},
+			wantMgr:  "pacman",
+			mustHave: []string{"archiso", "mkinitcpio-archiso", "mkinitcpio-nfs-utils"},
 		},
 		{
 			name: "virgin-manjaro",
@@ -139,5 +151,33 @@ func TestCheckPrerequisitesSatisfied(t *testing.T) {
 	}
 	if len(plan.MissingPackages) != 0 {
 		t.Errorf("nessun pacchetto doveva mancare, trovati: %v", plan.MissingPackages)
+	}
+}
+
+func TestCheckPrerequisitesSatisfiedArch(t *testing.T) {
+	root := t.TempDir()
+	writeFakeFiles(t, root, map[string]string{
+		"etc/os-release":                       "ID=arch\n",
+		"usr/bin/pacman":                       "#!/bin/sh\n",
+		"usr/bin/mkinitcpio":                   "#!/bin/sh\n",
+		"usr/bin/mksquashfs":                   "#!/bin/sh\n",
+		"usr/bin/xorriso":                      "#!/bin/sh\n",
+		"usr/bin/mkfs.vfat":                    "#!/bin/sh\n",
+		"usr/bin/mmd":                          "#!/bin/sh\n",
+		"usr/bin/mcopy":                        "#!/bin/sh\n",
+		"usr/bin/grub-mkstandalone":            "#!/bin/sh\n",
+		"usr/lib/grub/x86_64-efi/modinfo.sh":   "# grub\n",
+		"usr/lib/initcpio/hooks/archiso":       "# archiso\n",
+		"usr/lib/syslinux/bios/isolinux.bin":   "bios",
+		"usr/lib/syslinux/bios/isohdpfx.bin":   "mbr",
+		"usr/lib/syslinux/bios/ldlinux.c32":    "c32",
+	})
+
+	plan, err := CheckPrerequisites(root, "amd64")
+	if err != nil {
+		t.Fatalf("CheckPrerequisites Arch fallita: %v", err)
+	}
+	if len(plan.MissingPackages) != 0 {
+		t.Errorf("nessun pacchetto doveva mancare su Arch completa, trovati: %v", plan.MissingPackages)
 	}
 }

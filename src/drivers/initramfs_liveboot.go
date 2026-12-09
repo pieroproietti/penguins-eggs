@@ -36,13 +36,7 @@ func (l *LiveBootDriver) Build(rootDir string, kernelVersion string, outputPath 
 	if fileExists(rootDir, "usr/sbin/mkinitramfs") || fileExists(rootDir, "sbin/mkinitramfs") {
 		relTmp := filepath.Join("boot", "eggs-initrd.img")
 		hostTmp := filepath.Join(rootDir, relTmp)
-		_ = os.Remove(hostTmp)
-		defer os.Remove(hostTmp)
-
-		if err := runCmd(rootDir, "mkinitramfs", "-o", "/"+relTmp, kernelVersion); err != nil {
-			return fmt.Errorf("errore mkinitramfs su live-boot (%s): %w", kernelVersion, err)
-		}
-		return copyFile(hostTmp, outputPath)
+		return buildViaMkinitramfs(rootDir, kernelVersion, relTmp, hostTmp, outputPath, "live-boot")
 	}
 
 	// Fallback su update-initramfs (creando /.live-build per sbloccare eventuale live-tools)
@@ -64,6 +58,19 @@ func (l *LiveBootDriver) BootConfig(volumeLabel string) BootParams {
 		SquashFSName:  "filesystem.squashfs",
 		InitramfsName: "initrd.img",
 	}
+}
+
+func buildViaMkinitramfs(rootDir, kernelVersion, relTmp, hostTmp, outputPath, driverLabel string) error {
+	if err := os.MkdirAll(filepath.Dir(hostTmp), 0755); err != nil {
+		return err
+	}
+	_ = os.Remove(hostTmp)
+	defer os.Remove(hostTmp)
+
+	if err := execInitramfsCmd(rootDir, "mkinitramfs", "-o", "/"+filepath.ToSlash(relTmp), kernelVersion); err != nil {
+		return fmt.Errorf("errore mkinitramfs su %s (%s): %w", driverLabel, kernelVersion, err)
+	}
+	return copyFile(hostTmp, outputPath)
 }
 
 // prepareInitramfsToolsConfig assicura i moduli essenziali per boot da ISO/VM
