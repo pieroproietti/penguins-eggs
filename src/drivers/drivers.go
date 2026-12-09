@@ -1,0 +1,109 @@
+package drivers
+
+import "fmt"
+
+// BootParams contiene le stringhe e i percorsi necessari al bootloader (GRUB/Syslinux)
+// per avviare l'immagine live, generati dal driver initramfs attivo.
+type BootParams struct {
+	LiveDir       string // Es. "live", "casper", "arch", "manjaro", "LiveOS"
+	KernelArgs    string // Es. "boot=live components quiet splash"
+	SquashFSName  string // Es. "filesystem.squashfs" o "airootfs.sfs"
+	InitramfsName string // Es. "initrd.img" o "initramfs-linux.img"
+}
+
+// PackageManager astrae le operazioni sui gestori pacchetti supportati:
+// apt (Debian/Ubuntu/Devuan/openKylin), pacman (Arch/Manjaro/Garuda), dnf (Fedora/RHEL) e zypper (openSUSE).
+type PackageManager interface {
+	// Name restituisce l'identificativo del gestore ("apt", "pacman", "dnf", "zypper").
+	Name() string
+
+	// Detect verifica se questo package manager è presente nel filesystem target.
+	Detect(rootDir string) bool
+
+	// CleanCache rimuove i pacchetti scaricati e i metadati temporanei prima dello squashfs.
+	CleanCache(rootDir string) error
+
+	// IsInstalled controlla se un pacchetto specifico è installato nel sistema.
+	IsInstalled(rootDir string, pkgName string) bool
+
+	// Install installa una lista di pacchetti (es. dipendenze live) all'interno del chroot.
+	Install(rootDir string, pkgs ...string) error
+
+	// Remove rimuove pacchetti non desiderati nella live (es. installer o tool di build).
+	Remove(rootDir string, pkgs ...string) error
+}
+
+// InitramfsDriver astrae la creazione dell'immagine di early boot e la configurazione live,
+// operando in modo indipendente dal package manager sottostante.
+type InitramfsDriver interface {
+	// Name restituisce l'identificativo del driver ("live-boot", "casper", "archiso", "miso", "dracut", "openkylin").
+	Name() string
+
+	// Detect verifica la presenza degli hook o degli script di questo framework nel filesystem.
+	Detect(rootDir string) bool
+
+	// Build genera l'immagine initramfs per la versione del kernel specificata nel percorso di destinazione.
+	Build(rootDir string, kernelVersion string, outputPath string) error
+
+	// BootConfig restituisce i percorsi e i parametri del kernel richiesti per il bootloader.
+	BootConfig(volumeLabel string) BootParams
+}
+
+// SystemProfile aggrega i due driver rilevati per il sistema corrente.
+type SystemProfile struct {
+	PkgManager PackageManager
+	Initramfs  InitramfsDriver
+}
+
+// DefaultPackageManagers restituisce i gestori pacchetti supportati nell'ordine canonico.
+func DefaultPackageManagers() []PackageManager {
+	return []PackageManager{
+		&AptManager{},
+		&PacmanManager{},
+		&DnfManager{},
+		&ZypperManager{},
+	}
+}
+
+// DefaultInitramfsDrivers restituisce i driver initramfs nell'ordine di priorità:
+// le varianti derivate vanno valutate prima dei driver generici della stessa famiglia.
+func DefaultInitramfsDrivers() []InitramfsDriver {
+	return []InitramfsDriver{
+		&OpenKylinDriver{},
+		&CasperDriver{},
+		&LiveBootDriver{},
+		&MisoDriver{},
+		&ArchisoDriver{},
+		&DracutDriver{},
+	}
+}
+
+// DetectProfile interroga il filesystem in ordine di priorità e associa i driver compatibili.
+func DetectProfile(rootDir string, pkgDrivers []PackageManager, initDrivers []InitramfsDriver) (*SystemProfile, error) {
+	var selectedPkg PackageManager
+	for _, p := range pkgDrivers {
+		if p.Detect(rootDir) {
+			selectedPkg = p
+			break
+		}
+	}
+	if selectedPkg == nil {
+		return nil, fmt.Errorf("nessun package manager supportato rilevato in %s", rootDir)
+	}
+
+	var selectedInit InitramfsDriver
+	for _, i := range initDrivers {
+		if i.Detect(rootDir) {
+			selectedInit = i
+			break
+		}
+	}
+	if selectedInit == nil {
+		return nil, fmt.Errorf("nessun driver initramfs supportato rilevato in %s", rootDir)
+	}
+
+	return &SystemProfile{
+		PkgManager: selectedPkg,
+		Initramfs:  selectedInit,
+	}, nil
+}

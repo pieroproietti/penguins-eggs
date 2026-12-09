@@ -1,0 +1,3 @@
+NAME="Devuan GNU/Linux"
+ID=devuan
+ID_LIKE=debian

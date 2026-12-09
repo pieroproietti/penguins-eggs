@@ -1,0 +1,67 @@
+package drivers
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type AptManager struct{}
+
+func (a *AptManager) Name() string {
+	return "apt"
+}
+
+func (a *AptManager) Detect(rootDir string) bool {
+	return fileExists(rootDir, "usr/bin/apt-get") || fileExists(rootDir, "usr/bin/dpkg")
+}
+
+func (a *AptManager) CleanCache(rootDir string) error {
+	// Ignora eventuali errori di apt-get se il chroot non ha rete o lock attivi
+	_ = runCmd(rootDir, "apt-get", "clean")
+
+	cacheDirs := []string{
+		"var/cache/apt/archives",
+		"var/lib/apt/lists",
+	}
+
+	for _, rel := range cacheDirs {
+		dir := filepath.Join(rootDir, rel)
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.Name() == "partial" || entry.Name() == "lock" {
+				continue
+			}
+			_ = os.RemoveAll(filepath.Join(dir, entry.Name()))
+		}
+	}
+
+	return nil
+}
+
+func (a *AptManager) IsInstalled(rootDir string, pkgName string) bool {
+	out, err := runCmdOutput(rootDir, "dpkg-query", "-W", "-f=${Status}", pkgName)
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(out)) == "install ok installed"
+}
+
+func (a *AptManager) Install(rootDir string, pkgs ...string) error {
+	if len(pkgs) == 0 {
+		return nil
+	}
+	args := append([]string{"DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y"}, pkgs...)
+	return runCmd(rootDir, "env", args...)
+}
+
+func (a *AptManager) Remove(rootDir string, pkgs ...string) error {
+	if len(pkgs) == 0 {
+		return nil
+	}
+	args := append([]string{"DEBIAN_FRONTEND=noninteractive", "apt-get", "purge", "-y"}, pkgs...)
+	return runCmd(rootDir, "env", args...)
+}
