@@ -307,3 +307,81 @@ func TestDetectSELinuxOrthogonalAcrossDistros(t *testing.T) {
 		t.Fatalf("stato SELinux disabled errato: %+v", stDis)
 	}
 }
+
+func TestDracutPriorityOnGarudaAndDracutArchWithCoexistingMkinitcpio(t *testing.T) {
+	writeTree := func(t *testing.T, root string, files map[string]string) {
+		t.Helper()
+		for rel, body := range files {
+			full := filepath.Join(root, rel)
+			if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(body), 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// 1. Garuda Linux (pacman + dracut) anche con mkinitcpio e archiso installati (es. garuda-tools)
+	garudaWithArchiso := t.TempDir()
+	writeTree(t, garudaWithArchiso, map[string]string{
+		"etc/os-release":                           "ID=garuda\nID_LIKE=arch\n",
+		"usr/bin/pacman":                           "#!/bin/sh\n",
+		"usr/bin/dracut":                           "#!/bin/sh\n",
+		"usr/bin/mkinitcpio":                       "#!/bin/sh\n",
+		"usr/lib/initcpio/hooks/archiso":           "# archiso hook\n",
+		"usr/lib/initcpio/hooks/miso":              "# miso hook\n",
+		"usr/share/libalpm/hooks/90-dracut.hook":   "[Trigger]\n",
+		"usr/lib/dracut/modules.d/90dmsquash-live": "# dmsquash\n",
+	})
+	if !IsDracutSystem(garudaWithArchiso) {
+		t.Fatal("IsDracutSystem(garudaWithArchiso) atteso true")
+	}
+	profGaruda, err := DetectProfile(garudaWithArchiso, DefaultPackageManagers(), DefaultInitramfsDrivers())
+	if err != nil {
+		t.Fatalf("DetectProfile(garudaWithArchiso): %v", err)
+	}
+	if profGaruda.PkgManager.Name() != "pacman" || profGaruda.Initramfs.Name() != "dracut" {
+		t.Fatalf("Garuda con archiso collaterale deve usare pacman+dracut, ottenuto %s+%s",
+			profGaruda.PkgManager.Name(), profGaruda.Initramfs.Name())
+	}
+
+	// 2. Arch generica configurata con dracut-hook / dracut-rebuild anche con archiso presente
+	archWithDracutHook := t.TempDir()
+	writeTree(t, archWithDracutHook, map[string]string{
+		"etc/os-release":                                 "ID=arch\n",
+		"usr/bin/pacman":                                 "#!/bin/sh\n",
+		"usr/bin/dracut":                                 "#!/bin/sh\n",
+		"usr/bin/mkinitcpio":                             "#!/bin/sh\n",
+		"usr/lib/initcpio/hooks/archiso":                 "# archiso hook\n",
+		"usr/share/libalpm/hooks/90-dracut-install.hook": "[Trigger]\n",
+	})
+	profArchDracut, err := DetectProfile(archWithDracutHook, DefaultPackageManagers(), DefaultInitramfsDrivers())
+	if err != nil {
+		t.Fatalf("DetectProfile(archWithDracutHook): %v", err)
+	}
+	if profArchDracut.Initramfs.Name() != "dracut" {
+		t.Fatalf("Arch con 90-dracut-install.hook deve usare dracut, ottenuto %s", profArchDracut.Initramfs.Name())
+	}
+
+	// 3. Arch standard basata su mkinitcpio con dracut solo come dipendenza collaterale -> archiso
+	stdArch := t.TempDir()
+	writeTree(t, stdArch, map[string]string{
+		"etc/os-release":                     "ID=arch\n",
+		"usr/bin/pacman":                     "#!/bin/sh\n",
+		"usr/bin/mkinitcpio":                 "#!/bin/sh\n",
+		"usr/bin/dracut":                     "#!/bin/sh\n",
+		"usr/lib/initcpio/hooks/archiso":     "# archiso hook\n",
+		"etc/mkinitcpio.conf":                "HOOKS=(base udev autodetect)\n",
+	})
+	if IsDracutSystem(stdArch) {
+		t.Fatal("IsDracutSystem(stdArch) atteso false quando mkinitcpio è il generatore primario")
+	}
+	profStdArch, err := DetectProfile(stdArch, DefaultPackageManagers(), DefaultInitramfsDrivers())
+	if err != nil {
+		t.Fatalf("DetectProfile(stdArch): %v", err)
+	}
+	if profStdArch.Initramfs.Name() != "archiso" {
+		t.Fatalf("Arch standard con mkinitcpio deve usare archiso, ottenuto %s", profStdArch.Initramfs.Name())
+	}
+}

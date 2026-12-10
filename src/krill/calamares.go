@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"penguins-eggs/src/detect"
 	"penguins-eggs/src/sys"
 )
 
@@ -520,6 +521,22 @@ geoip:
   selector: ''
 `, region, zone)
 
+	usesDracut := meta.InitramfsDriver == "dracut" ||
+		detect.IsDracutSystem(rootDir) ||
+		strings.Contains(filepath.ToSlash(squashPath), "/run/initramfs/live/")
+
+	crypttabOpts := "luks,keyscript=/bin/cat"
+	if usesDracut || (!hasTargetBin(rootDir, "update-initramfs") && !hasTargetBin(rootDir, "mkinitramfs")) {
+		// Su dracut / systemd-cryptsetup (Garuda, Fedora, openSUSE, Arch) keyscript=/bin/cat
+		// non è supportato (è specifico di Debian initramfs-tools).
+		crypttabOpts = "luks"
+	}
+
+	finalizerCmd := fmt.Sprintf("%s sysinstall --finalize --target-root @@ROOT@@", eggsBin)
+	if usesDracut {
+		finalizerCmd = fmt.Sprintf("%s sysinstall --finalize --initramfs dracut --target-root @@ROOT@@", eggsBin)
+	}
+
 	files := map[string]string{
 		"welcome.conf": `---
 showSupportUrl: true
@@ -546,7 +563,7 @@ requirements:
 		"machineid.conf":  machineIDConf,
 		"users.conf":      usersConf,
 		"removeuser.conf": removeuserConf,
-		"fstab.conf": `---
+		"fstab.conf": fmt.Sprintf(`---
 mountOptions:
   default: defaults,noatime
   btrfs: defaults
@@ -556,8 +573,8 @@ ssdExtraMountOptions:
   xfs: discard
   swap: discard
   btrfs: discard,compress=lzo
-crypttabOptions: luks,keyscript=/bin/cat
-`,
+crypttabOptions: %s
+`, crypttabOpts),
 		"displaymanager.conf": `---
 displaymanagers:
   - gdm
@@ -578,8 +595,8 @@ i18n:
 dontChroot: true
 timeout: 600
 script:
-  - "%s sysinstall --finalize --target-root @@ROOT@@"
-`, eggsBin),
+  - %q
+`, finalizerCmd),
 		"umount.conf": "---\n",
 		"finished.conf": `---
 restartNowEnabled: true

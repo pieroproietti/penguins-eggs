@@ -203,10 +203,10 @@ func missingInitramfsPackages(rootDir, pkgMgrName string) []string {
 		return osID == tok || strings.Contains(" "+osLike+" ", " "+tok+" ")
 	}
 
-	// Su Arch/Manjaro e derivate basate su mkinitcpio (escluse Garuda/EndeavourOS che usano dracut),
-	// verifichiamo esplicitamente la presenza degli hook mkinitcpio live anche se sul sistema fosse
-	// presente il binario 'dracut' come dipendenza collaterale.
-	if pkgMgrName == "pacman" && hasSystemBinary(rootDir, "mkinitcpio") && !hasToken("garuda") && !hasToken("endeavouros") {
+	// Su Arch/Manjaro e derivate basate su mkinitcpio (escluse quelle basate su dracut come
+	// Garuda, EndeavourOS o sistemi Arch con dracut-hook), verifichiamo esplicitamente la presenza
+	// degli hook mkinitcpio live anche se sul sistema fosse presente 'dracut' come dipendenza collaterale.
+	if pkgMgrName == "pacman" && hasSystemBinary(rootDir, "mkinitcpio") && !detect.IsDracutSystem(rootDir) && !hasToken("garuda") && !hasToken("endeavouros") {
 		if hasToken("manjaro") || hasToken("biglinux") || hasToken("bigcommunity") {
 			if !(&detect.MisoDriver{}).Detect(rootDir) {
 				return []string{"manjaro-tools-iso"}

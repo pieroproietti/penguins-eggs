@@ -530,3 +530,176 @@ func TestSELinuxKamikazeLifecycleAndFallback(t *testing.T) {
 		t.Fatalf("fallback /etc/default/grub non ripulito: %q", string(grubAfter))
 	}
 }
+
+func TestGarudaDracutInCalamaresAndKrillFinalizer(t *testing.T) {
+	// Simula un sistema Garuda (pacman + dracut) in cui sono presenti anche mkinitcpio e gli hook archiso
+	// (scenario reale con garuda-tools/archiso), due kernel reali (linux-zen + linux-lts), una directory
+	// DKMS orfana senza kernel, drop-in LUKS stantio dell'host e UUID stantii in /etc/default/grub.
+	target := t.TempDir()
+	files := map[string]string{
+		"etc/os-release":                                  "ID=garuda\nID_LIKE=arch\nPRETTY_NAME=\"Garuda Linux\"\n",
+		"usr/bin/pacman":                                  "#!/bin/sh\n",
+		"usr/bin/dracut":                                  "#!/bin/sh\n",
+		"usr/bin/dracut-rebuild":                          "#!/bin/sh\n",
+		"usr/bin/btrfs":                                   "#!/bin/sh\n",
+		"usr/bin/mkinitcpio":                              "#!/bin/sh\n",
+		"usr/lib/initcpio/hooks/archiso":                  "# archiso\n",
+		"usr/share/libalpm/hooks/90-dracut-install.hook":  "[Trigger]\n",
+		"usr/lib/dracut/modules.d/90btrfs/module-setup.sh": "#!/bin/sh\n",
+		"usr/lib/dracut/modules.d/90crypt/module-setup.sh": "#!/bin/sh\n",
+		// Directory orfana DKMS (nessun vmlinuz/pkgbase/modules.dep) -> deve essere ignorata
+		"usr/lib/modules/6.10.1-zen1-1-zen/updates/dkms/dummy.ko": "dkms",
+		// Kernel 1: linux-lts
+		"usr/lib/modules/6.6.65-1-lts/pkgbase": "linux-lts\n",
+		"usr/lib/modules/6.6.65-1-lts/vmlinuz": "VMLINUZ-LTS",
+		// Kernel 2: linux-zen (default Garuda)
+		"usr/lib/modules/6.12.7-zen1-1-zen/pkgbase": "linux-zen\n",
+		"usr/lib/modules/6.12.7-zen1-1-zen/vmlinuz": "VMLINUZ-ZEN",
+		// Immagini initramfs stantie dell'host sorgente da rimuovere prima della rigenerazione
+		"boot/initramfs-oldhost.img":          "STALE",
+		"boot/initramfs-linux-zen-fallback.img": "STALE-FALLBACK",
+		// SquashFS live montato da dracut dmsquash-live
+		"run/initramfs/live/LiveOS/squashfs.img": "FAKE-SQUASHFS",
+		// Drop-in Calamares LUKS dell'host originale (privo di /crypto_keyfile.bin sul nuovo target)
+		"etc/dracut.conf.d/calamares-luks.conf": "install_items+=\" /crypto_keyfile.bin \"\n",
+		// /etc/fstab Btrfs del nuovo target (senza swap) e /etc/default/grub con UUID stantii dell'host
+		"etc/fstab":        "UUID=9999-8888 / btrfs subvol=/@,defaults 0 1\n",
+		"etc/default/grub": "GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet splash resume=UUID=old-swap-1234 rd.luks.uuid=old-luks-5678 loglevel=3\"\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(target, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := WriteLiveMetadata(target, LiveMetadata{
+		Mode:            sys.ModeStandard,
+		LiveUser:        "live",
+		InitramfsDriver: "dracut",
+	}); err != nil {
+		t.Fatalf("WriteLiveMetadata: %v", err)
+	}
+
+	// 1. Verifica configurazione Calamares generata su Garuda:
+	//    - shellprocess_eggs-finalizer.conf deve forzare `--initramfs dracut`
+	//    - fstab.conf non deve usare `keyscript=/bin/cat` (specifico di Debian initramfs-tools)
+	calCfgDir := filepath.Join(t.TempDir(), "calamares-garuda.d")
+	if err := SetupCalamaresConfig(CalamaresOptions{
+		ConfigDir:  calCfgDir,
+		EggsBinary: "/usr/bin/eggs",
+		AppVersion: "test-garuda",
+		RootDir:    target,
+	}); err != nil {
+		t.Fatalf("SetupCalamaresConfig(garuda): %v", err)
+	}
+
+	calFinalizer, err := os.ReadFile(filepath.Join(calCfgDir, "modules/shellprocess_eggs-finalizer.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(calFinalizer), "/usr/bin/eggs sysinstall --finalize --initramfs dracut --target-root @@ROOT@@") {
+		t.Fatalf("Calamares su Garuda deve invocare il finalizer con --initramfs dracut:\n%s", string(calFinalizer))
+	}
+
+	calFstab, err := os.ReadFile(filepath.Join(calCfgDir, "modules/fstab.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(calFstab), "keyscript=") || !strings.Contains(string(calFstab), "crypttabOptions: luks") {
+		t.Fatalf("fstab.conf su dracut non deve contenere keyscript=/bin/cat:\n%s", string(calFstab))
+	}
+
+	// 2. Verifica rilevamento target e pulizia drop-in stantio in Krill / Finalizer
+	prof, err := DetectInstalledTarget(target, "/dev/nvme0n1p2", "")
+	if err != nil {
+		t.Fatalf("DetectInstalledTarget(garuda): %v", err)
+	}
+	if prof.PkgManagerName != "pacman" || prof.InitramfsDriverName != "dracut" {
+		t.Fatalf("DetectInstalledTarget su Garuda con mkinitcpio/archiso deve rilevare pacman+dracut, ottenuto %s+%s",
+			prof.PkgManagerName, prof.InitramfsDriverName)
+	}
+
+	if err := CleanLiveArtifacts(target, io.Discard); err != nil {
+		t.Fatalf("CleanLiveArtifacts: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "etc/dracut.conf.d/calamares-luks.conf")); !os.IsNotExist(err) {
+		t.Fatal("calamares-luks.conf stantio doveva essere rimosso da CleanLiveArtifacts")
+	}
+
+	// Anche dopo CleanLiveArtifacts (che ha rimosso live.conf), DetectInstalledTarget deve continuare a rilevare dracut
+	profAfterClean, err := DetectInstalledTarget(target, "/dev/nvme0n1p2", "")
+	if err != nil {
+		t.Fatalf("DetectInstalledTarget post-clean: %v", err)
+	}
+	if profAfterClean.InitramfsDriverName != "dracut" {
+		t.Fatalf("InitramfsDriverName post-clean atteso dracut, ottenuto %q", profAfterClean.InitramfsDriverName)
+	}
+
+	// 3. Verifica esecuzione di regenerateTargetInitramfs: deve invocare SEMPRE dracut (mai mkinitcpio)
+	//    per entrambi i kernel reali (linux-lts e linux-zen), ignorando la directory DKMS orfana.
+	origChrootExec := chrootExec
+	defer func() { chrootExec = origChrootExec }()
+
+	var calls []string
+	chrootExec = func(tRoot string, _ io.Writer, name string, args ...string) error {
+		if name == "mkinitcpio" {
+			t.Fatalf("ERRORE: mkinitcpio invocato su Garuda al posto di dracut (%v)", args)
+		}
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		if name == "dracut" && len(args) > 0 {
+			outImg := args[len(args)-1]
+			fullImg := filepath.Join(tRoot, strings.TrimPrefix(outImg, "/"))
+			return os.WriteFile(fullImg, []byte("DRACUT-IMG"), 0644)
+		}
+		return nil
+	}
+
+	if err := regenerateTargetInitramfs(profAfterClean, io.Discard); err != nil {
+		t.Fatalf("regenerateTargetInitramfs(garuda): %v", err)
+	}
+
+	if len(calls) != 2 {
+		t.Fatalf("attese 2 invocazioni dracut (linux-lts + linux-zen), ottenute %d: %v", len(calls), calls)
+	}
+	wantZen := "dracut -N --no-hostonly-cmdline -f --omit dmsquash-live --add btrfs --kver 6.12.7-zen1-1-zen /boot/initramfs-linux-zen.img"
+	wantLts := "dracut -N --no-hostonly-cmdline -f --omit dmsquash-live --add btrfs --kver 6.6.65-1-lts /boot/initramfs-linux-lts.img"
+	if calls[0] != wantZen || calls[1] != wantLts {
+		t.Fatalf("invocazioni dracut inattese:\ngot[0]:  %s\nwant[0]: %s\ngot[1]:  %s\nwant[1]: %s",
+			calls[0], wantZen, calls[1], wantLts)
+	}
+
+	// Verifica copia vmlinuz-<pkgbase> e rimozione initramfs stantii
+	for _, mustExist := range []string{
+		"boot/vmlinuz-linux-lts",
+		"boot/vmlinuz-linux-zen",
+		"boot/initramfs-linux-lts.img",
+		"boot/initramfs-linux-zen.img",
+	} {
+		if !pathExists(filepath.Join(target, mustExist)) {
+			t.Errorf("file atteso in /boot mancante: %s", mustExist)
+		}
+	}
+	for _, mustGone := range []string{
+		"boot/initramfs-oldhost.img",
+		"boot/initramfs-linux-zen-fallback.img",
+	} {
+		if pathExists(filepath.Join(target, mustGone)) {
+			t.Errorf("initramfs stantio non rimosso: %s", mustGone)
+		}
+	}
+
+	// 4. Verifica pulizia UUID stantii (resume= e rd.luks.uuid=) da /etc/default/grub
+	grubPath := filepath.Join(target, "etc/default/grub")
+	sanitizeTargetGrubCmdline(grubPath, "", false)
+	cleanedGrub, _ := os.ReadFile(grubPath)
+	if strings.Contains(string(cleanedGrub), "old-swap-1234") || strings.Contains(string(cleanedGrub), "old-luks-5678") {
+		t.Fatalf("UUID stantii dell'host non rimossi da /etc/default/grub:\n%s", string(cleanedGrub))
+	}
+	if !strings.Contains(string(cleanedGrub), `GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=3"`) {
+		t.Fatalf("parametri GRUB validi alterati:\n%s", string(cleanedGrub))
+	}
+}

@@ -54,6 +54,7 @@ func runSysinstall(args []string) int {
 	noCountdown := fs.Bool("no-countdown", false, "Salta il conto alla rovescia iniziale di 3 secondi in --unattended")
 	finalize := fs.Bool("finalize", false, "Finalizza un sistema già estratto (Detect-first: pulizia live, initramfs e bootloader)")
 	targetRoot := fs.String("target-root", "", "Percorso mount root del sistema installato per --finalize (default: $ROOT o /tmp/calamares-root-*)")
+	initramfsFlag := fs.String("initramfs", "", "Driver initramfs per --finalize (es. dracut; default: auto-rilevato)")
 	dryRun := fs.Bool("dry-run", false, "Valida ambiente, motore e piano senza modificare dischi né richiedere root")
 
 	if err := fs.Parse(args); err != nil {
@@ -70,10 +71,11 @@ func runSysinstall(args []string) int {
 			return 1
 		}
 		if err := krill.FinalizeInstalledSystem(krill.FinalizeOptions{
-			TargetRoot:   strings.TrimSpace(*targetRoot),
-			TargetDevice: strings.TrimSpace(*device),
-			DryRun:       *dryRun,
-			Output:       os.Stdout,
+			TargetRoot:      strings.TrimSpace(*targetRoot),
+			TargetDevice:    strings.TrimSpace(*device),
+			InitramfsDriver: strings.TrimSpace(*initramfsFlag),
+			DryRun:          *dryRun,
+			Output:          os.Stdout,
 		}); err != nil {
 			fmt.Fprintf(os.Stderr, "Errore finalizzazione sistema installato: %v\n", err)
 			return 1

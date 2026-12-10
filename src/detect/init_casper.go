@@ -14,6 +14,9 @@ func (c *CasperDriver) Name() string {
 }
 
 func (c *CasperDriver) Detect(rootDir string) bool {
+	if IsDracutSystem(rootDir) {
+		return false
+	}
 	return sys.FileExists(rootDir, "usr/share/initramfs-tools/scripts/casper") ||
 		sys.FileExists(rootDir, "usr/lib/initramfs-tools/scripts/casper")
 }

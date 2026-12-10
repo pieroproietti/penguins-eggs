@@ -147,9 +147,16 @@ func RunInstall(plan *InstallPlan, onProgress func(ProgressEvent)) error {
 	}
 	if plan.PkgManagerName == "" || plan.InitramfsDriverName == "" {
 		if prof, err := detect.DetectProfile("/", detect.DefaultPackageManagers(), detect.DefaultInitramfsDrivers()); err == nil {
-			plan.PkgManagerName = prof.PkgManager.Name()
-			plan.InitramfsDriverName = prof.Initramfs.Name()
+			if plan.PkgManagerName == "" {
+				plan.PkgManagerName = prof.PkgManager.Name()
+			}
+			if plan.InitramfsDriverName == "" {
+				plan.InitramfsDriverName = prof.Initramfs.Name()
+			}
 		}
+	}
+	if plan.LiveMeta.InitramfsDriver == "dracut" || detect.IsDracutSystem("/") {
+		plan.InitramfsDriverName = "dracut"
 	}
 	if plan.DistroID == "" {
 		plan.DistroID = DetectSystemDefaults("").DistroID
@@ -1123,10 +1130,11 @@ func stepFinalizer(c *engineCtx) error {
 		return err
 	}
 	return FinalizeInstalledSystem(FinalizeOptions{
-		TargetRoot:   c.plan.TargetRoot,
-		TargetDevice: c.plan.Device,
-		DistroID:     c.plan.DistroID,
-		Output:       c.log,
+		TargetRoot:      c.plan.TargetRoot,
+		TargetDevice:    c.plan.Device,
+		DistroID:        c.plan.DistroID,
+		InitramfsDriver: c.plan.InitramfsDriverName,
+		Output:          c.log,
 	})
 }
 

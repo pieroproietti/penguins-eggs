@@ -15,6 +15,9 @@ func (a *ArchisoDriver) Name() string {
 }
 
 func (a *ArchisoDriver) Detect(rootDir string) bool {
+	if IsDracutSystem(rootDir) {
+		return false
+	}
 	return sys.FileExists(rootDir, "usr/lib/initcpio/hooks/archiso") ||
 		sys.FileExists(rootDir, "etc/initcpio/hooks/archiso")
 }

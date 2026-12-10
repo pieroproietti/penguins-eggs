@@ -128,12 +128,13 @@ func TestDispatchSysinstallFinalizeDryRun(t *testing.T) {
 	args := []string{
 		"sysinstall",
 		"--finalize",
+		"--initramfs", "dracut",
 		"--dry-run",
 		"--target-root", garudaRoot,
 		"--device", "/dev/vda2",
 	}
 	if code := dispatch(args); code != 0 {
-		t.Fatalf("dispatch(sysinstall --finalize --dry-run) = %d, atteso 0", code)
+		t.Fatalf("dispatch(sysinstall --finalize --initramfs dracut --dry-run) = %d, atteso 0", code)
 	}
 }
 

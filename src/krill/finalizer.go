@@ -18,12 +18,15 @@ import (
 // FinalizeOptions configura la finalizzazione Go-nativa (Detect-first) di un sistema
 // appena estratto su disco, sia da Krill (chiamata diretta) sia da Calamares (`eggs sysinstall --finalize`).
 type FinalizeOptions struct {
-	TargetRoot   string    // Mount point del sistema installato (se vuoto o "@@ROOT@@", auto-rilevato)
-	TargetDevice string    // Disco fisico opzionale (es. /dev/vda o $KRILL_TARGET_DEVICE)
-	DistroID     string    // Bootloader ID opzionale (se vuoto, letto da <TargetRoot>/etc/os-release)
-	DryRun       bool      // Esegue solo la risoluzione e il Detect-first senza modificare il chroot
-	Output       io.Writer // Destinazione log (default: os.Stdout)
+	TargetRoot      string    // Mount point del sistema installato (se vuoto o "@@ROOT@@", auto-rilevato)
+	TargetDevice    string    // Disco fisico opzionale (es. /dev/vda o $KRILL_TARGET_DEVICE)
+	DistroID        string    // Bootloader ID opzionale (se vuoto, letto da <TargetRoot>/etc/os-release)
+	InitramfsDriver string    // Driver initramfs esplicito opzionale (es. "dracut")
+	DryRun          bool      // Esegue solo la risoluzione e il Detect-first senza modificare il chroot
+	Output          io.Writer // Destinazione log (default: os.Stdout)
 }
+
+var chrootExec = chrootRun
 
 // TargetProfile descrive il profilo rilevato (Detect-first) sul filesystem installato.
 type TargetProfile struct {
@@ -104,6 +107,10 @@ func ResolveTargetRoot(explicit string) (string, error) {
 // DetectInstalledTarget ispeziona il filesystem target appena estratto applicando
 // l'approccio Detect-first sui due assi PackageManager e InitramfsDriver.
 func DetectInstalledTarget(targetRoot string, explicitDevice string, explicitDistroID string) (*TargetProfile, error) {
+	return detectInstalledTarget(targetRoot, explicitDevice, explicitDistroID, "")
+}
+
+func detectInstalledTarget(targetRoot string, explicitDevice string, explicitDistroID string, explicitInitramfs string) (*TargetProfile, error) {
 	cleanRoot, err := ResolveTargetRoot(targetRoot)
 	if err != nil {
 		return nil, err
@@ -113,19 +120,34 @@ func DetectInstalledTarget(targetRoot string, explicitDevice string, explicitDis
 	if pm, pmErr := detect.DetectPackageManager(cleanRoot, detect.DefaultPackageManagers()); pmErr == nil {
 		pkgName = pm.Name()
 	}
-	if idrv, iErr := detect.DetectInitramfsDriver(cleanRoot, detect.DefaultInitramfsDrivers()); iErr == nil {
-		initName = idrv.Name()
+
+	initName = strings.ToLower(strings.TrimSpace(explicitInitramfs))
+	if initName == "" {
+		// Prima che CleanLiveArtifacts rimuova live.conf, leggiamo eventuale initramfs salvato da `eggs produce`
+		if liveMeta := ReadLiveMetadata(cleanRoot, ""); liveMeta.InitramfsDriver != "" {
+			initName = strings.ToLower(strings.TrimSpace(liveMeta.InitramfsDriver))
+		}
+	}
+	if initName == "" && detect.IsDracutSystem(cleanRoot) {
+		initName = "dracut"
+	}
+	if initName == "" {
+		if idrv, iErr := detect.DetectInitramfsDriver(cleanRoot, detect.DefaultInitramfsDrivers()); iErr == nil {
+			initName = idrv.Name()
+		}
 	}
 
 	// Fallback basato sui binari effettivamente presenti nel target se gli hook live sono già stati rimossi
 	if initName == "" {
 		switch {
-		case hasTargetBin(cleanRoot, "dracut") && !hasTargetBin(cleanRoot, "mkinitcpio") && !hasTargetBin(cleanRoot, "update-initramfs"):
+		case detect.IsDracutSystem(cleanRoot) || (hasTargetBin(cleanRoot, "dracut") && !hasTargetBin(cleanRoot, "mkinitcpio") && !hasTargetBin(cleanRoot, "update-initramfs")):
 			initName = "dracut"
 		case hasTargetBin(cleanRoot, "mkinitcpio"):
 			initName = "archiso"
 		case hasTargetBin(cleanRoot, "update-initramfs") || hasTargetBin(cleanRoot, "mkinitramfs"):
 			initName = "live-boot"
+		case hasTargetBin(cleanRoot, "dracut"):
+			initName = "dracut"
 		}
 	}
 
@@ -178,7 +200,7 @@ func FinalizeInstalledSystem(opts FinalizeOptions) error {
 		out = os.Stdout
 	}
 
-	prof, err := DetectInstalledTarget(opts.TargetRoot, opts.TargetDevice, opts.DistroID)
+	prof, err := detectInstalledTarget(opts.TargetRoot, opts.TargetDevice, opts.DistroID, opts.InitramfsDriver)
 	if err != nil {
 		return err
 	}
@@ -302,6 +324,16 @@ func CleanLiveArtifacts(targetRoot string, out io.Writer) error {
 		break
 	}
 
+	// Rimuove eventuale drop-in LUKS stantio di Calamares/Garuda dell'host originale
+	// quando il nuovo target non utilizza /crypto_keyfile.bin o non ha volumi LUKS attivi.
+	calLuksDropin := tpath("etc/dracut.conf.d/calamares-luks.conf")
+	if raw, err := os.ReadFile(calLuksDropin); err == nil {
+		if !hasActiveTargetCrypttab(targetRoot) ||
+			(strings.Contains(string(raw), "/crypto_keyfile.bin") && !pathExists(tpath("crypto_keyfile.bin"))) {
+			_ = os.Remove(calLuksDropin)
+		}
+	}
+
 	return nil
 }
 
@@ -353,6 +385,24 @@ func configureTargetSSHAndNetwork(targetRoot string, out io.Writer) {
 func regenerateTargetInitramfs(prof *TargetProfile, out io.Writer) error {
 	root := prof.TargetRoot
 
+	// Se il sistema usa dracut (es. Garuda, EndeavourOS, Fedora, openSUSE o sistemi Arch/Debian
+	// configurati con dracut), sia Krill sia Calamares devono usare sempre dracut indipendentemente
+	// dal package manager o dalla presenza collaterale di mkinitcpio / initramfs-tools.
+	usesDracut := prof.InitramfsDriverName == "dracut" ||
+		detect.IsDracutSystem(root) ||
+		(hasTargetBin(root, "dracut") && !hasTargetBin(root, "mkinitcpio") && !hasTargetBin(root, "update-initramfs") && !hasTargetBin(root, "mkinitramfs"))
+
+	if usesDracut {
+		if !hasTargetBin(root, "dracut") {
+			return fmt.Errorf("sistema configurato per dracut ma eseguibile 'dracut' non trovato in %s", root)
+		}
+		ensureTargetMachineID(root, out)
+		if prof.PkgManagerName == "pacman" {
+			return regeneratePacmanDracut(prof, out)
+		}
+		return chrootExec(root, out, "dracut", "-f", "--omit", "dmsquash-live", "--regenerate-all")
+	}
+
 	switch prof.PkgManagerName {
 	case "apt":
 		confDir := filepath.Join(root, "etc/initramfs-tools/conf.d")
@@ -377,13 +427,13 @@ func regenerateTargetInitramfs(prof *TargetProfile, out io.Writer) error {
 		}
 
 		if pathExists(filepath.Join(root, "usr/sbin/update-initramfs.orig.initramfs-tools")) {
-			return chrootRun(root, out, "/usr/sbin/update-initramfs.orig.initramfs-tools", "-u", "-k", "all")
+			return chrootExec(root, out, "/usr/sbin/update-initramfs.orig.initramfs-tools", "-u", "-k", "all")
 		}
 		if hasTargetBin(root, "mkinitramfs") {
 			kvers := listTargetKernelModules(root)
 			if len(kvers) > 0 {
 				for _, kver := range kvers {
-					if err := chrootRun(root, out, "mkinitramfs", "-o", "/boot/initrd.img-"+kver, kver); err != nil {
+					if err := chrootExec(root, out, "mkinitramfs", "-o", "/boot/initrd.img-"+kver, kver); err != nil {
 						return err
 					}
 				}
@@ -394,92 +444,177 @@ func regenerateTargetInitramfs(prof *TargetProfile, out io.Writer) error {
 			marker := filepath.Join(root, ".live-build")
 			_ = os.WriteFile(marker, []byte{}, 0644)
 			defer os.Remove(marker)
-			return chrootRun(root, out, "update-initramfs", "-u", "-k", "all")
+			return chrootExec(root, out, "update-initramfs", "-u", "-k", "all")
 		}
 
 	case "dnf":
-		mid := filepath.Join(root, "etc/machine-id")
-		if st, err := os.Stat(mid); (err != nil || st.Size() == 0) && hasTargetBin(root, "systemd-machine-id-setup") {
-			_ = chrootRun(root, out, "systemd-machine-id-setup")
-		}
-		return chrootRun(root, out, "dracut", "-f", "--regenerate-all")
+		ensureTargetMachineID(root, out)
+		return chrootExec(root, out, "dracut", "-f", "--omit", "dmsquash-live", "--regenerate-all")
 
 	case "zypper":
-		return chrootRun(root, out, "dracut", "-f", "--regenerate-all")
+		ensureTargetMachineID(root, out)
+		return chrootExec(root, out, "dracut", "-f", "--omit", "dmsquash-live", "--regenerate-all")
 
 	case "pacman":
-		if prof.InitramfsDriverName == "dracut" || (!hasTargetBin(root, "mkinitcpio") && hasTargetBin(root, "dracut")) {
-			return regeneratePacmanDracut(root, out)
-		}
+		ensurePacmanBootVmlinuz(root)
 		if prof.RootFsType == "btrfs" {
 			ensureMkinitcpioBtrfsHook(filepath.Join(root, "etc/mkinitcpio.conf"))
 		}
-		return chrootRun(root, out, "mkinitcpio", "-P")
+		return chrootExec(root, out, "mkinitcpio", "-P")
 	}
 
 	// Fallback puramente guidato dai binari rilevati nel target
 	switch {
 	case hasTargetBin(root, "update-initramfs"):
-		return chrootRun(root, out, "update-initramfs", "-u", "-k", "all")
+		return chrootExec(root, out, "update-initramfs", "-u", "-k", "all")
 	case hasTargetBin(root, "dracut"):
-		return chrootRun(root, out, "dracut", "-f", "--regenerate-all")
+		ensureTargetMachineID(root, out)
+		return chrootExec(root, out, "dracut", "-f", "--omit", "dmsquash-live", "--regenerate-all")
 	case hasTargetBin(root, "mkinitcpio"):
-		return chrootRun(root, out, "mkinitcpio", "-P")
+		return chrootExec(root, out, "mkinitcpio", "-P")
 	default:
 		return fmt.Errorf("nessun generatore initramfs supportato rilevato in %s", root)
 	}
 }
 
-func regeneratePacmanDracut(targetRoot string, out io.Writer) error {
+func ensureTargetMachineID(targetRoot string, out io.Writer) {
+	mid := filepath.Join(targetRoot, "etc/machine-id")
+	if st, err := os.Stat(mid); (err != nil || st.Size() == 0) && hasTargetBin(targetRoot, "systemd-machine-id-setup") {
+		_ = chrootExec(targetRoot, out, "systemd-machine-id-setup")
+	}
+}
+
+type pacmanKernelTarget struct {
+	Kver    string
+	PkgBase string
+	Suffix  string
+}
+
+func resolvePacmanKernels(targetRoot string) ([]pacmanKernelTarget, error) {
 	kvers := listTargetKernelModules(targetRoot)
 	if len(kvers) == 0 {
-		return fmt.Errorf("nessuna directory moduli kernel trovata in %s/lib/modules", targetRoot)
+		return nil, fmt.Errorf("nessuna directory moduli kernel trovata in %s/lib/modules", targetRoot)
 	}
-	kver := kvers[0]
-	targetRel := fmt.Sprintf("initramfs-%s.img", kver)
-	bootDir := filepath.Join(targetRoot, "boot")
 
+	var kernels []pacmanKernelTarget
+	for _, kver := range kvers {
+		pkgBase := readKernelPkgBase(targetRoot, kver)
+		suffix := pkgBase
+		if suffix == "" {
+			suffix = kver
+		}
+		kernels = append(kernels, pacmanKernelTarget{
+			Kver:    kver,
+			PkgBase: pkgBase,
+			Suffix:  suffix,
+		})
+	}
+	return kernels, nil
+}
+
+func readKernelPkgBase(targetRoot, kver string) string {
+	for _, relPkgBase := range []string{
+		filepath.Join("usr/lib/modules", kver, "pkgbase"),
+		filepath.Join("lib/modules", kver, "pkgbase"),
+	} {
+		if raw, err := os.ReadFile(filepath.Join(targetRoot, relPkgBase)); err == nil {
+			if pkgName := strings.TrimSpace(string(raw)); pkgName != "" {
+				return pkgName
+			}
+		}
+	}
+	return ""
+}
+
+func regeneratePacmanDracut(prof *TargetProfile, out io.Writer) error {
+	targetRoot := prof.TargetRoot
+	kernels, err := resolvePacmanKernels(targetRoot)
+	if err != nil {
+		return err
+	}
+
+	bootDir := filepath.Join(targetRoot, "boot")
+	if err := os.MkdirAll(bootDir, 0755); err != nil {
+		return err
+	}
+
+	// Assicura che /boot/vmlinuz-<pkgbase> (o vmlinuz-<kver>) sia presente per ogni kernel
+	// prima della generazione initramfs e di grub-mkconfig / systemd-boot.
+	ensurePacmanBootVmlinuz(targetRoot)
+
+	// Rimuove eventuali vecchie immagini initramfs-* stantie dell'host/live prima di rigenerarle.
 	if entries, err := os.ReadDir(bootDir); err == nil {
 		for _, e := range entries {
 			name := e.Name()
-			if strings.HasPrefix(name, "initramfs-") && strings.HasSuffix(name, ".img") &&
-				!strings.Contains(name, "fallback") && name != targetRel {
+			if strings.HasPrefix(name, "initramfs-") && strings.HasSuffix(name, ".img") {
 				_ = os.Remove(filepath.Join(bootDir, name))
 			}
 		}
 	}
 
-	if err := chrootRun(targetRoot, out, "dracut", "-N", "-f", "--add", "btrfs", "--kver", kver, "/boot/"+targetRel); err != nil {
-		return err
-	}
+	hasModulesDir := pathExists(filepath.Join(targetRoot, "usr/lib/dracut/modules.d")) ||
+		pathExists(filepath.Join(targetRoot, "lib/dracut/modules.d"))
+	wantBtrfs := prof.RootFsType == "btrfs" &&
+		(!hasModulesDir || (hasDracutModule(targetRoot, "btrfs") && hasTargetBin(targetRoot, "btrfs")))
+	wantCrypt := hasActiveTargetCrypttab(targetRoot) &&
+		(!hasModulesDir || hasDracutModule(targetRoot, "crypt"))
 
-	for _, relPkgBase := range []string{
-		filepath.Join("lib/modules", kver, "pkgbase"),
-		filepath.Join("usr/lib/modules", kver, "pkgbase"),
-	} {
-		if raw, err := os.ReadFile(filepath.Join(targetRoot, relPkgBase)); err == nil {
-			pkgName := strings.TrimSpace(string(raw))
-			if pkgName != "" {
-				linkPath := filepath.Join(bootDir, fmt.Sprintf("initramfs-%s.img", pkgName))
-				_ = os.Remove(linkPath)
-				_ = os.Symlink(targetRel, linkPath)
-				break
-			}
+	for _, kt := range kernels {
+		targetRel := fmt.Sprintf("initramfs-%s.img", kt.Suffix)
+		args := []string{
+			"-N",
+			"--no-hostonly-cmdline",
+			"-f",
+			"--omit", "dmsquash-live",
 		}
-	}
+		if wantBtrfs {
+			args = append(args, "--add", "btrfs")
+		}
+		if wantCrypt {
+			args = append(args, "--add", "crypt", "-I", "/etc/crypttab")
+		}
+		args = append(args, "--kver", kt.Kver, "/boot/"+targetRel)
 
-	if entries, err := os.ReadDir(bootDir); err == nil {
-		for _, e := range entries {
-			if strings.HasPrefix(e.Name(), "vmlinuz-") {
-				suffix := strings.TrimPrefix(e.Name(), "vmlinuz-")
-				linkPath := filepath.Join(bootDir, fmt.Sprintf("initramfs-%s.img", suffix))
-				if suffix != "" && !pathExists(linkPath) {
-					_ = os.Symlink(targetRel, linkPath)
+		if err := chrootExec(targetRoot, out, "dracut", args...); err != nil {
+			return err
+		}
+
+		// Se in /boot esiste anche vmlinuz-<kver> distinto da vmlinuz-<pkgbase>, allinea
+		// l'initramfs corrispondente allo stesso identico kernel (mai incrociando kernel diversi).
+		if kt.PkgBase != "" && kt.PkgBase != kt.Kver && pathExists(filepath.Join(bootDir, "vmlinuz-"+kt.Kver)) {
+			kverInitPath := filepath.Join(bootDir, fmt.Sprintf("initramfs-%s.img", kt.Kver))
+			if !pathExists(kverInitPath) {
+				if err := os.Symlink(targetRel, kverInitPath); err != nil {
+					_ = sys.CopyFileStreaming(filepath.Join(bootDir, targetRel), kverInitPath)
 				}
 			}
 		}
 	}
 	return nil
+}
+
+func hasDracutModule(targetRoot, modName string) bool {
+	for _, base := range []string{"usr/lib/dracut/modules.d", "lib/dracut/modules.d"} {
+		matches, err := filepath.Glob(filepath.Join(targetRoot, base, "[0-9][0-9]"+modName))
+		if err == nil && len(matches) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func hasActiveTargetCrypttab(targetRoot string) bool {
+	raw, err := os.ReadFile(filepath.Join(targetRoot, "etc/crypttab"))
+	if err != nil {
+		return false
+	}
+	for _, ln := range strings.Split(string(raw), "\n") {
+		trimmed := strings.TrimSpace(ln)
+		if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+			return true
+		}
+	}
+	return false
 }
 
 func ensureMkinitcpioBtrfsHook(confPath string) {
@@ -508,7 +643,9 @@ func installTargetBootloader(prof *TargetProfile, out io.Writer) error {
 	// Disabilita BLS su sistemi DNF o con relabel SELinux, così grub2-mkconfig
 	// applica sempre i parametri di /etc/default/grub (incluso Kamikaze enforcing=0).
 	disableBLS := prof.PkgManagerName == "dnf" || prof.SELinux.NeedsTargetRelabel()
-	enableGrubOSProber(filepath.Join(root, "etc/default/grub"), disableBLS)
+	grubDefaultPath := filepath.Join(root, "etc/default/grub")
+	enableGrubOSProber(grubDefaultPath, disableBLS)
+	sanitizeTargetGrubCmdline(grubDefaultPath, prof.SwapUUID, hasActiveTargetCrypttab(root))
 
 	switch prof.PkgManagerName {
 	case "zypper":
@@ -899,7 +1036,10 @@ func ensureBtrfsRootBootSymlink(prof *TargetProfile, out io.Writer) {
 	}
 	defer os.RemoveAll(tmpMnt)
 
-	if err := hostRun(out, "mount", rootDev, tmpMnt); err == nil {
+	if err := hostRun(out, "mount", "-o", "subvolid=5", rootDev, tmpMnt); err == nil {
+		_ = os.Symlink("@/boot", filepath.Join(tmpMnt, "boot"))
+		_ = hostRun(out, "umount", tmpMnt)
+	} else if err := hostRun(out, "mount", rootDev, tmpMnt); err == nil {
 		_ = os.Symlink("@/boot", filepath.Join(tmpMnt, "boot"))
 		_ = hostRun(out, "umount", tmpMnt)
 	}
@@ -907,21 +1047,96 @@ func ensureBtrfsRootBootSymlink(prof *TargetProfile, out io.Writer) {
 
 func ensurePacmanBootVmlinuz(targetRoot string) {
 	bootDir := filepath.Join(targetRoot, "boot")
-	if entries, err := os.ReadDir(bootDir); err == nil {
-		for _, e := range entries {
-			if strings.HasPrefix(e.Name(), "vmlinuz-") {
-				return
+	kernels, err := resolvePacmanKernels(targetRoot)
+	if err != nil {
+		return
+	}
+	for _, kt := range kernels {
+		dest := filepath.Join(bootDir, "vmlinuz-"+kt.Suffix)
+		if pathExists(dest) {
+			continue
+		}
+		for _, candRel := range []string{
+			filepath.Join("usr/lib/modules", kt.Kver, "vmlinuz"),
+			filepath.Join("lib/modules", kt.Kver, "vmlinuz"),
+		} {
+			cand := filepath.Join(targetRoot, candRel)
+			if pathExists(cand) {
+				_ = os.MkdirAll(bootDir, 0755)
+				_ = sys.CopyFileStreaming(cand, dest)
+				break
 			}
 		}
 	}
-	for _, kver := range listTargetKernelModules(targetRoot) {
-		cand := filepath.Join(targetRoot, "usr/lib/modules", kver, "vmlinuz")
-		if pathExists(cand) {
-			_ = os.MkdirAll(bootDir, 0755)
-			_ = sys.CopyFileStreaming(cand, filepath.Join(bootDir, "vmlinuz-"+kver))
-			return
+}
+
+// sanitizeTargetGrubCmdline rimuove o aggiorna da /etc/default/grub eventuali UUID stantii
+// dell'host originale (es. resume=UUID=..., rd.luks.uuid=..., cryptdevice=...) che su sistemi
+// dracut/systemd bloccherebbero il boot del nuovo sistema in attesa di partizioni inesistenti.
+func sanitizeTargetGrubCmdline(grubDefaultPath string, swapUUID string, hasActiveCrypt bool) {
+	raw, err := os.ReadFile(grubDefaultPath)
+	if err != nil {
+		return
+	}
+	lines := strings.Split(string(raw), "\n")
+	changed := false
+	for i, ln := range lines {
+		trimmed := strings.TrimSpace(ln)
+		var key string
+		switch {
+		case strings.HasPrefix(trimmed, "GRUB_CMDLINE_LINUX_DEFAULT="):
+			key = "GRUB_CMDLINE_LINUX_DEFAULT"
+		case strings.HasPrefix(trimmed, "GRUB_CMDLINE_LINUX="):
+			key = "GRUB_CMDLINE_LINUX"
+		default:
+			continue
+		}
+		updated := rewriteStaleGrubLine(ln, key, swapUUID, hasActiveCrypt)
+		if updated != ln {
+			lines[i] = updated
+			changed = true
 		}
 	}
+	if changed {
+		_ = os.WriteFile(grubDefaultPath, []byte(strings.Join(lines, "\n")), 0644)
+	}
+}
+
+func rewriteStaleGrubLine(line, key, swapUUID string, hasActiveCrypt bool) string {
+	_, rawVal, ok := strings.Cut(line, "=")
+	if !ok {
+		return line
+	}
+	trimmedVal := strings.TrimSpace(rawVal)
+	quote := `"`
+	if strings.HasPrefix(trimmedVal, `'`) && strings.HasSuffix(trimmedVal, `'`) && len(trimmedVal) >= 2 {
+		quote = `'`
+		trimmedVal = trimmedVal[1 : len(trimmedVal)-1]
+	} else if strings.HasPrefix(trimmedVal, `"`) && strings.HasSuffix(trimmedVal, `"`) && len(trimmedVal) >= 2 {
+		trimmedVal = trimmedVal[1 : len(trimmedVal)-1]
+	}
+
+	tokens := strings.Fields(trimmedVal)
+	var out []string
+	for _, tok := range tokens {
+		switch {
+		case strings.HasPrefix(tok, "resume="):
+			if swapUUID != "" {
+				out = append(out, "resume=UUID="+swapUUID)
+			}
+		case strings.HasPrefix(tok, "resumeflags="):
+			if swapUUID != "" {
+				out = append(out, tok)
+			}
+		case !hasActiveCrypt && (strings.HasPrefix(tok, "rd.luks.") ||
+			strings.HasPrefix(tok, "cryptdevice=") ||
+			strings.HasPrefix(tok, "cryptkey=")):
+			continue
+		default:
+			out = append(out, tok)
+		}
+	}
+	return fmt.Sprintf("%s=%s%s%s", key, quote, strings.Join(out, " "), quote)
 }
 
 func enableGrubOSProber(grubDefaultPath string, disableBLS bool) {
@@ -1013,7 +1228,7 @@ func detectInstalledTargetDisk(targetRoot string, explicitDevice string, fstabRo
 			for _, ln := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 				pk := strings.TrimSpace(ln)
 				if pk != "" {
-					return "/dev/" + pk
+					return parentDiskFromDevice("/dev/" + pk)
 				}
 			}
 		}
@@ -1073,24 +1288,34 @@ func resolveBlockSpec(spec string) string {
 
 func listTargetKernelModules(targetRoot string) []string {
 	seen := make(map[string]bool)
-	var vers []string
+	var validVers, allVers []string
 	for _, rel := range []string{"lib/modules", "usr/lib/modules"} {
-		entries, err := os.ReadDir(filepath.Join(targetRoot, rel))
+		baseDir := filepath.Join(targetRoot, rel)
+		entries, err := os.ReadDir(baseDir)
 		if err != nil {
 			continue
 		}
 		for _, e := range entries {
-			if !e.IsDir() || strings.Contains(e.Name(), "extramodules") {
+			name := e.Name()
+			if !e.IsDir() || strings.Contains(name, "extramodules") || seen[name] {
 				continue
 			}
-			if !seen[e.Name()] {
-				seen[e.Name()] = true
-				vers = append(vers, e.Name())
+			seen[name] = true
+			allVers = append(allVers, name)
+
+			modDir := filepath.Join(baseDir, name)
+			if hasAnyTargetFile(modDir, "vmlinuz", "pkgbase", "modules.dep", "modules.order", "modules.builtin") ||
+				pathExists(filepath.Join(modDir, "kernel")) {
+				validVers = append(validVers, name)
 			}
 		}
 	}
-	sort.Strings(vers)
-	return vers
+	if len(validVers) > 0 {
+		sort.Strings(validVers)
+		return validVers
+	}
+	sort.Strings(allVers)
+	return allVers
 }
 
 func currentEFIArchSpec() efiArchSpec {

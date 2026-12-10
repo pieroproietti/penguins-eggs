@@ -15,6 +15,9 @@ func (m *MisoDriver) Name() string {
 }
 
 func (m *MisoDriver) Detect(rootDir string) bool {
+	if IsDracutSystem(rootDir) {
+		return false
+	}
 	return sys.FileExists(rootDir, "usr/lib/initcpio/hooks/miso") ||
 		sys.FileExists(rootDir, "etc/initcpio/hooks/miso")
 }

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"penguins-eggs/src/detect"
 	"penguins-eggs/src/sys"
 )
 
@@ -25,8 +26,9 @@ const LiveMarkerRelPath = "etc/penguins-eggs.d/live.conf"
 
 // LiveMetadata descrive l'origine dell'immagine SquashFS che si sta installando.
 type LiveMetadata struct {
-	Mode     sys.RemasterMode // standard (default) o clone
-	LiveUser string           // Utente temporaneo della live (es. "live"), vuoto in clone
+	Mode            sys.RemasterMode // standard (default) o clone
+	LiveUser        string           // Utente temporaneo della live (es. "live"), vuoto in clone
+	InitramfsDriver string           // Driver initramfs del sistema (es. "dracut", "archiso", "live-boot")
 }
 
 // WriteLiveMetadata registra i metadati della sessione live dentro liveroot prima di mksquashfs.
@@ -44,6 +46,9 @@ func WriteLiveMetadata(liveRoot string, meta LiveMetadata) error {
 	sb.WriteString(fmt.Sprintf("mode=%s\n", mode))
 	if mode == sys.ModeStandard && meta.LiveUser != "" {
 		sb.WriteString(fmt.Sprintf("live_user=%s\n", meta.LiveUser))
+	}
+	if initDrv := strings.TrimSpace(meta.InitramfsDriver); initDrv != "" {
+		sb.WriteString(fmt.Sprintf("initramfs=%s\n", initDrv))
 	}
 	return os.WriteFile(filepath.Join(liveRoot, LiveMarkerRelPath), []byte(sb.String()), 0644)
 }
@@ -79,6 +84,10 @@ func ParseLiveMetadata(raw []byte) LiveMetadata {
 		case "live_user", "user":
 			if v != "" {
 				meta.LiveUser = v
+			}
+		case "initramfs", "initramfs_driver":
+			if v != "" {
+				meta.InitramfsDriver = v
 			}
 		}
 	}
@@ -116,6 +125,11 @@ func ReadLiveMetadata(rootDir string, squashPath string) LiveMetadata {
 	meta := LiveMetadata{
 		Mode:     sys.ModeStandard,
 		LiveUser: detectFallbackLiveUser(rootDir),
+	}
+	if detect.IsDracutSystem(rootDir) {
+		meta.InitramfsDriver = "dracut"
+	} else if st, err := os.Stat(filepath.Join(rootDir, "run/initramfs/live")); err == nil && st.IsDir() {
+		meta.InitramfsDriver = "dracut"
 	}
 	return meta
 }

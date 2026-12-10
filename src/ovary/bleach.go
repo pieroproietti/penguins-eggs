@@ -72,6 +72,8 @@ func WriteSquashfsExcludeFile(workDir string, mode sys.RemasterMode) (string, er
 		"var/lib/NetworkManager/secret_key",
 		"etc/ssh/ssh_host_*",
 		"etc/rc*.d/*cryptdisks*",
+		"etc/dracut.conf.d/calamares-luks.conf",
+		"crypto_keyfile.bin",
 		"etc/grub.d/42_openkylin_multiboot",
 		"etc/openkylin-installer",
 		"etc/openkylin-installer/*",
@@ -188,9 +190,10 @@ func SanitizeLiveSystem(liveRoot string, hostname string) error {
 		return err
 	}
 
-	// Rimuove hook OEM installer di openKylin dal filesystem live
+	// Rimuove hook OEM installer di openKylin e drop-in LUKS host-specifico di Calamares/Garuda
 	_ = os.Remove(filepath.Join(etcDir, "grub.d", "42_openkylin_multiboot"))
 	_ = os.RemoveAll(filepath.Join(etcDir, "openkylin-installer"))
+	_ = os.Remove(filepath.Join(etcDir, "dracut.conf.d", "calamares-luks.conf"))
 
 	// Evita prompt interattivi di systemd-firstboot su sistemi minimali (naked)
 	localtime := filepath.Join(etcDir, "localtime")

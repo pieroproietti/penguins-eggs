@@ -242,8 +242,9 @@ func Produce(opts ProduceOptions) error {
 		}
 	}
 	if err := krill.ProvisionLiveInstaller(liveRoot, krill.LiveMetadata{
-		Mode:     opts.Mode,
-		LiveUser: opts.LiveUser,
+		Mode:            opts.Mode,
+		LiveUser:        opts.LiveUser,
+		InitramfsDriver: report.Profile.Initramfs.Name(),
 	}); err != nil {
 		return fmt.Errorf("allestimento krill in liveroot: %w", err)
 	}

@@ -16,6 +16,9 @@ func (l *LiveBootDriver) Name() string {
 }
 
 func (l *LiveBootDriver) Detect(rootDir string) bool {
+	if IsDracutSystem(rootDir) {
+		return false
+	}
 	return sys.FileExists(rootDir, "usr/share/initramfs-tools/scripts/live") ||
 		sys.FileExists(rootDir, "usr/lib/initramfs-tools/scripts/live") ||
 		sys.FileExists(rootDir, "sbin/live-boot") ||
