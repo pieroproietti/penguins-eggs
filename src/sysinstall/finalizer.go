@@ -275,13 +275,25 @@ func CleanLiveArtifacts(targetRoot string, out io.Writer) error {
 		})
 	}
 
-	// Ripristina eventuale diversione openKylin su grub-install
-	origGrub := tpath("usr/sbin/grub-install.openkylin-original")
-	if pathExists(origGrub) {
+	// Ripristina eventuale diversione OEM (es. wrapper Python di openKylin con blocco UUID ESP 2C9D-17A5) su grub-install.
+	// Nota: NON passare --local a dpkg-divert --remove, altrimenti fallisce con "mismatch on package"
+	// quando la diversione è registrata da un pacchetto .deb OEM.
+	for _, divertedRel := range []string{
+		"usr/sbin/grub-install.openkylin-original",
+		"usr/sbin/grub-install.distrib",
+		"usr/sbin/grub-install.orig",
+		"usr/sbin/grub-install.real",
+	} {
+		origGrub := tpath(divertedRel)
+		if !pathExists(origGrub) {
+			continue
+		}
 		_ = os.Remove(tpath("usr/sbin/grub-install"))
-		if err := chrootRun(targetRoot, out, "dpkg-divert", "--local", "--rename", "--remove", "/usr/sbin/grub-install"); err != nil {
+		_ = chrootRun(targetRoot, out, "dpkg-divert", "--rename", "--remove", "/usr/sbin/grub-install")
+		if pathExists(origGrub) {
 			_ = os.Rename(origGrub, tpath("usr/sbin/grub-install"))
 		}
+		break
 	}
 
 	return nil
@@ -578,6 +590,11 @@ func installUEFIBootloader(prof *TargetProfile, out io.Writer) error {
 		populateFallbackESPBoot(espIDDir, espBootDir, arch)
 	}
 
+	// Se il binario GRUB EFI firmato incorpora un prefisso vendor diverso da prof.DistroID
+	// (es. /EFI/kylin o /EFI/ubuntu su openKylin), replica lo stub grub.cfg anche lì
+	// per evitare che al riavvio si fermi sul prompt "grub>".
+	mirrorVendorESPGrubCfg(root, espIDDir, prof.DistroID, arch)
+
 	if prof.PkgManagerName == "apt" && hasTargetBin(root, "update-grub") {
 		return chrootRun(root, out, "update-grub")
 	}
@@ -620,6 +637,31 @@ func populateFallbackESPBoot(espIDDir, espBootDir string, arch efiArchSpec) {
 
 	if pathExists(filepath.Join(espIDDir, "grub.cfg")) {
 		_ = system.CopyFileStreaming(filepath.Join(espIDDir, "grub.cfg"), filepath.Join(espBootDir, "grub.cfg"))
+	}
+}
+
+func mirrorVendorESPGrubCfg(targetRoot, espIDDir, distroID string, arch efiArchSpec) {
+	stubCfg := filepath.Join(espIDDir, "grub.cfg")
+	if !pathExists(stubCfg) {
+		return
+	}
+	for _, cand := range []string{
+		filepath.Join(espIDDir, arch.GrubBin),
+		filepath.Join(espIDDir, "grub.efi"),
+		filepath.Join(targetRoot, "boot/efi/EFI/BOOT", arch.GrubBin),
+		filepath.Join(targetRoot, "boot/efi/EFI/BOOT", arch.BootBin),
+	} {
+		vendor := system.DetectEmbeddedEFIVendorFile(cand)
+		if vendor == "" || strings.EqualFold(vendor, distroID) || strings.EqualFold(vendor, "BOOT") {
+			continue
+		}
+		vendorDir := filepath.Join(targetRoot, "boot/efi/EFI", vendor)
+		vendorCfg := filepath.Join(vendorDir, "grub.cfg")
+		if !pathExists(vendorCfg) {
+			if err := os.MkdirAll(vendorDir, 0755); err == nil {
+				_ = system.CopyFileStreaming(stubCfg, vendorCfg)
+			}
+		}
 	}
 }
 

@@ -35,6 +35,10 @@ func SanitizeLiveSystem(liveRoot string, hostname string) error {
 		return err
 	}
 
+	// Rimuove hook OEM installer di openKylin dal filesystem live
+	_ = os.Remove(filepath.Join(etcDir, "grub.d", "42_openkylin_multiboot"))
+	_ = os.RemoveAll(filepath.Join(etcDir, "openkylin-installer"))
+
 	// Evita prompt interattivi di systemd-firstboot su sistemi minimali (naked)
 	localtime := filepath.Join(etcDir, "localtime")
 	if _, err := os.Lstat(localtime); os.IsNotExist(err) {

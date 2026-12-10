@@ -90,6 +90,24 @@ func TestCheckPrerequisitesVirginDistros(t *testing.T) {
 			mustHave: []string{"squashfs-tools", "xorriso", "dracut-live", "grub2-efi-x64", "grub2-tools-extra"},
 		},
 		{
+			name: "openkylin-with-host-esp-and-casper-still-requires-liveboot-busybox-and-grub-efi",
+			files: map[string]string{
+				"etc/os-release":                                  "ID=openkylin\n",
+				"usr/bin/apt-get":                                 "#!/bin/sh\n",
+				"usr/share/initramfs-tools/scripts/casper":        "# casper only\n",
+				"boot/efi/EFI/BOOT/BOOTX64.EFI":                   "host-shim-or-core",
+				"usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed": "signed-vendor-only",
+			},
+			wantMgr: "apt",
+			mustHave: []string{
+				"live-boot",
+				"live-boot-initramfs-tools",
+				"busybox-initramfs",
+				"grub-efi-amd64-bin",
+				"grub-common",
+			},
+		},
+		{
 			name: "virgin-opensuse",
 			files: map[string]string{
 				"etc/os-release": "ID=opensuse-tumbleweed\n",

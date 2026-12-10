@@ -290,8 +290,36 @@ func TestWriteBootMenus(t *testing.T) {
 		t.Errorf("grub.cfg incompleto:\n%s", string(grubCfg))
 	}
 	trampoline, _ := os.ReadFile(filepath.Join(isoDir, "EFI/BOOT/grub.cfg"))
-	if !strings.Contains(string(trampoline), "configfile $prefix/grub.cfg") {
-		t.Errorf("trampolino EFI errato:\n%s", string(trampoline))
+	if !strings.Contains(string(trampoline), "configfile ($root)/boot/grub/grub.cfg") ||
+		strings.Contains(string(trampoline), "set prefix=($root)/boot/grub") ||
+		!strings.Contains(string(trampoline), "--file /live/vmlinuz") {
+		t.Errorf("trampolino EFI errato (non deve sovrascrivere $prefix di memdisk e deve avere fallback --file):\n%s", string(trampoline))
+	}
+}
+
+func TestDetectEmbeddedEFIVendorAndOpenKylinExcludes(t *testing.T) {
+	sample := append([]byte("random\x00unicode.pf2\x00fonts\x00/EFI/openkylin\x00sbat,1,"), 0)
+	if got := DetectEmbeddedEFIVendor(sample); got != "openkylin" {
+		t.Fatalf("DetectEmbeddedEFIVendor = %q, atteso %q", got, "openkylin")
+	}
+	bootOnly := []byte("header\x00/EFI/BOOT\x00/EFI/kylin/grub.cfg\x00")
+	if got := DetectEmbeddedEFIVendor(bootOnly); got != "kylin" {
+		t.Fatalf("DetectEmbeddedEFIVendor fallback = %q, atteso %q", got, "kylin")
+	}
+
+	work := filepath.Join(t.TempDir(), "eggs")
+	if err := os.MkdirAll(work, 0755); err != nil {
+		t.Fatal(err)
+	}
+	exclFile, err := WriteSquashfsExcludeFile(work, ModeStandard)
+	if err != nil {
+		t.Fatalf("WriteSquashfsExcludeFile: %v", err)
+	}
+	raw, _ := os.ReadFile(exclFile)
+	for _, entry := range []string{"etc/grub.d/42_openkylin_multiboot", "etc/openkylin-installer", "etc/rc*.d/*cryptdisks*"} {
+		if !strings.Contains(string(raw), entry) {
+			t.Errorf("excludes.list privo di %q", entry)
+		}
 	}
 }
 

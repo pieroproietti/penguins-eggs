@@ -54,6 +54,10 @@ func WriteSquashfsExcludeFile(workDir string, mode RemasterMode) (string, error)
 		"etc/NetworkManager/system-connections/*",
 		"var/lib/NetworkManager/secret_key",
 		"etc/ssh/ssh_host_*",
+		"etc/rc*.d/*cryptdisks*",
+		"etc/grub.d/42_openkylin_multiboot",
+		"etc/openkylin-installer",
+		"etc/openkylin-installer/*",
 		"swapfile",
 
 		// 4. Cache gestori pacchetti e log volatili

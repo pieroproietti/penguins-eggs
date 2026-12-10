@@ -342,4 +342,30 @@ func TestDetectFirstFinalizerAndCleanLiveArtifacts(t *testing.T) {
 	if strings.Contains(string(inittabRaw), "--autologin") {
 		t.Fatalf("--autologin non rimosso da /etc/inittab: %q", string(inittabRaw))
 	}
+
+	// Verifica ripristino diversione openKylin su /usr/sbin/grub-install e mirror /EFI/<vendor>/grub.cfg
+	if err := os.MkdirAll(filepath.Join(target, "usr/sbin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(target, "usr/sbin/grub-install"), []byte("#!/usr/bin/python3\n# ESP lock 2C9D-17A5\n"), 0755)
+	_ = os.WriteFile(filepath.Join(target, "usr/sbin/grub-install.openkylin-original"), []byte("GNU-GRUB-ORIGINAL"), 0755)
+	if err := CleanLiveArtifacts(target, io.Discard); err != nil {
+		t.Fatalf("CleanLiveArtifacts openKylin: %v", err)
+	}
+	restoredGrub, err := os.ReadFile(filepath.Join(target, "usr/sbin/grub-install"))
+	if err != nil || string(restoredGrub) != "GNU-GRUB-ORIGINAL" {
+		t.Fatalf("grub-install originale non ripristinato: %q (%v)", string(restoredGrub), err)
+	}
+
+	espOpenKylin := filepath.Join(target, "boot/efi/EFI/openkylin")
+	if err := os.MkdirAll(espOpenKylin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(espOpenKylin, "grub.cfg"), []byte("search.fs_uuid 1234 root\n"), 0644)
+	_ = os.WriteFile(filepath.Join(espOpenKylin, "grubx64.efi"), []byte("PE32\x00/EFI/kylin\x00sbat"), 0644)
+	mirrorVendorESPGrubCfg(target, espOpenKylin, "openkylin", currentEFIArchSpec())
+	mirrored, err := os.ReadFile(filepath.Join(target, "boot/efi/EFI/kylin/grub.cfg"))
+	if err != nil || !strings.Contains(string(mirrored), "search.fs_uuid 1234 root") {
+		t.Fatalf("mirror /EFI/kylin/grub.cfg mancante o errato: %q (%v)", string(mirrored), err)
+	}
 }

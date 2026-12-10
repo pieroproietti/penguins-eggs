@@ -229,9 +229,17 @@ func missingInitramfsPackages(rootDir, pkgMgrName string) []string {
 			}
 			return []string{"dracut"}
 		}
-		// Su openKylin Detect scatta via /etc/os-release: verifichiamo che live-boot/casper ci sia davvero
-		if initDrv.Name() == "openkylin" && !hasInitramfsToolsLiveScript(rootDir) {
-			return []string{"live-boot", "live-boot-initramfs-tools"}
+		// Su openKylin Detect scatta via /etc/os-release: OpenKylinDriver usa boot=live (/live),
+		// quindi servono esplicitamente live-boot + live-boot-initramfs-tools (non basta casper) e busybox-initramfs.
+		if initDrv.Name() == "openkylin" {
+			var kylinMissing []string
+			if !hasLiveBootScript(rootDir) {
+				kylinMissing = append(kylinMissing, "live-boot", "live-boot-initramfs-tools")
+			}
+			if !hasInitramfsBusybox(rootDir) {
+				kylinMissing = append(kylinMissing, "busybox-initramfs")
+			}
+			return kylinMissing
 		}
 		return nil
 	}
@@ -327,7 +335,12 @@ func hasUsableBIOS(rootDir string) bool {
 }
 
 func hasUsableUEFI(rootDir, goarch string) bool {
-	// Verifica presenza almeno di un bootloader UEFI (monolitico o moduli + mkstandalone)
+	// Verifica presenza di un vero bootloader UEFI per ISO live:
+	//   1. moduli GRUB (/usr/lib/grub/<arch>-efi o /usr/share/grub2/<arch>-efi) + grub[2]-mkstandalone, oppure
+	//   2. immagine monolitica/CD di pacchetto (/usr/lib/grub/<arch>-efi/monolithic/*).
+	// NON accetta MAI /boot/efi/EFI/* né grubx64.efi.signed isolato: i file sulla ESP dell'host sono
+	// shim o immagini core.efi legate all'UUID ext4 dell'host (prive di iso9660/search_label) che
+	// farebbero piantare la ISO al prompt "grub>".
 	grubFormat := "x86_64-efi"
 	switch goarch {
 	case "arm64":
@@ -336,27 +349,27 @@ func hasUsableUEFI(rootDir, goarch string) bool {
 		grubFormat = "riscv64-efi"
 	}
 
-	efiCandidates := []string{
-		filepath.Join(rootDir, "usr/lib/grub", grubFormat, "monolithic/grubx64.efi"),
-		filepath.Join(rootDir, "usr/lib/grub", grubFormat, "monolithic/grubaa64.efi"),
-		filepath.Join(rootDir, "usr/lib/grub", grubFormat, "monolithic/grubriscv64.efi"),
-		filepath.Join(rootDir, "usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed"),
-		filepath.Join(rootDir, "boot/efi/EFI/debian/grubx64.efi"),
-		filepath.Join(rootDir, "boot/efi/EFI/ubuntu/grubx64.efi"),
-		filepath.Join(rootDir, "boot/efi/EFI/fedora/grubx64.efi"),
-		filepath.Join(rootDir, "boot/efi/EFI/opensuse/grubx64.efi"),
-		filepath.Join(rootDir, "boot/efi/EFI/BOOT/BOOTX64.EFI"),
+	hasModules := dirExists(filepath.Join(rootDir, "usr/lib/grub", grubFormat)) ||
+		dirExists(filepath.Join(rootDir, "usr/share/grub2", grubFormat))
+	hasMkstandalone := hasSystemBinary(rootDir, "grub-mkstandalone") || hasSystemBinary(rootDir, "grub2-mkstandalone")
+	if hasModules && hasMkstandalone {
+		return true
 	}
-	for _, c := range efiCandidates {
+
+	monolithicCandidates := []string{
+		filepath.Join(rootDir, "usr/lib/grub", grubFormat, "monolithic/gcdx64.efi"),
+		filepath.Join(rootDir, "usr/lib/grub", grubFormat, "monolithic/grubx64.efi"),
+		filepath.Join(rootDir, "usr/lib/grub", grubFormat, "monolithic/gcdaa64.efi"),
+		filepath.Join(rootDir, "usr/lib/grub", grubFormat, "monolithic/grubaa64.efi"),
+		filepath.Join(rootDir, "usr/lib/grub", grubFormat, "monolithic/gcdriscv64.efi"),
+		filepath.Join(rootDir, "usr/lib/grub", grubFormat, "monolithic/grubriscv64.efi"),
+	}
+	for _, c := range monolithicCandidates {
 		if fileExistsIn(c) {
 			return true
 		}
 	}
-
-	hasModules := dirExists(filepath.Join(rootDir, "usr/lib/grub", grubFormat)) ||
-		dirExists(filepath.Join(rootDir, "usr/share/grub2", grubFormat))
-	hasMkstandalone := hasSystemBinary(rootDir, "grub-mkstandalone") || hasSystemBinary(rootDir, "grub2-mkstandalone")
-	return hasModules && hasMkstandalone
+	return false
 }
 
 func hasDracutLiveModule(rootDir string) bool {
@@ -369,18 +382,31 @@ func hasDracutLiveModule(rootDir string) bool {
 	return false
 }
 
-func hasInitramfsToolsLiveScript(rootDir string) bool {
+func hasLiveBootScript(rootDir string) bool {
 	for _, rel := range []string{
 		"usr/share/initramfs-tools/scripts/live",
 		"usr/lib/initramfs-tools/scripts/live",
-		"usr/share/initramfs-tools/scripts/casper",
-		"usr/lib/initramfs-tools/scripts/casper",
+		"sbin/live-boot",
+		"usr/sbin/live-boot",
 	} {
 		if fileExistsIn(filepath.Join(rootDir, rel)) {
 			return true
 		}
 	}
 	return false
+}
+
+func hasInitramfsBusybox(rootDir string) bool {
+	for _, rel := range []string{
+		"usr/lib/initramfs-tools/bin/busybox",
+		"usr/share/initramfs-tools/hooks/zz-busybox",
+		"usr/share/initramfs-tools/hooks/busybox",
+	} {
+		if fileExistsIn(filepath.Join(rootDir, rel)) {
+			return true
+		}
+	}
+	return hasSystemBinary(rootDir, "busybox")
 }
 
 func hasSystemBinary(rootDir, name string) bool {

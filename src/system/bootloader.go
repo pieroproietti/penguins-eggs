@@ -114,62 +114,84 @@ func StageBootloaders(p BootMenuParams) (*StagedBootloaders, error) {
 		res.Isohdpfx = isohdpfxSrc
 	}
 
-	// 2. UEFI (x86_64, arm64, riscv64, ia32)
+	// 2. UEFI (x86_64, arm64, riscv64)
+	// Ordine di priorità per evitare blocchi in 'grub>' sulle derivate (es. openKylin/Ubuntu):
+	//   a) binario monolitico da penguins-bootloaders (se presente);
+	//   b) generazione deterministica via grub-mkstandalone dai moduli host (/usr/lib/grub/<arch>-efi),
+	//      con tutti i moduli in (memdisk) e ricerca label + file fallback;
+	//   c) immagini monolitiche/CD di pacchetto (gcd*.efi / monolithic / signed), MAI i binari
+	//      host-specifici in /boot/efi/EFI/* (che sono shim o core.efi legati all'UUID dell'host).
 	efiMap := []struct {
-		destName   string
-		candidates []string
-		grubFormat string
+		destName          string
+		bundledCandidate  string
+		fallbackMonoliths []string
+		grubFormat        string
 	}{
 		{
-			destName: "BOOTX64.EFI",
-			candidates: []string{
-				filepath.Join(bootDir, "grub/x86_64-efi/monolithic/grubx64.efi"),
+			destName:         "BOOTX64.EFI",
+			bundledCandidate: joinIfBase(bootDir, "grub/x86_64-efi/monolithic/grubx64.efi"),
+			fallbackMonoliths: []string{
+				"/usr/lib/grub/x86_64-efi/monolithic/gcdx64.efi",
+				"/usr/lib/grub/x86_64-efi-signed/gcdx64.efi.signed",
 				"/usr/lib/grub/x86_64-efi/monolithic/grubx64.efi",
 				"/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed",
-				"/boot/efi/EFI/debian/grubx64.efi",
-				"/boot/efi/EFI/ubuntu/grubx64.efi",
-				"/boot/efi/EFI/fedora/grubx64.efi",
-				"/boot/efi/EFI/opensuse/grubx64.efi",
-				"/boot/efi/EFI/BOOT/BOOTX64.EFI",
 			},
 			grubFormat: "x86_64-efi",
 		},
 		{
-			destName: "BOOTAA64.EFI",
-			candidates: []string{
-				filepath.Join(bootDir, "grub/arm64-efi/monolithic/grubaa64.efi"),
+			destName:         "BOOTAA64.EFI",
+			bundledCandidate: joinIfBase(bootDir, "grub/arm64-efi/monolithic/grubaa64.efi"),
+			fallbackMonoliths: []string{
+				"/usr/lib/grub/arm64-efi/monolithic/gcdaa64.efi",
+				"/usr/lib/grub/arm64-efi-signed/gcdaa64.efi.signed",
 				"/usr/lib/grub/arm64-efi/monolithic/grubaa64.efi",
 				"/usr/lib/grub/arm64-efi-signed/grubaa64.efi.signed",
-				"/boot/efi/EFI/BOOT/BOOTAA64.EFI",
 			},
 			grubFormat: "arm64-efi",
 		},
 		{
-			destName: "BOOTRISCV64.EFI",
-			candidates: []string{
-				filepath.Join(bootDir, "grub/riscv64-efi/monolithic/grubriscv64.efi"),
+			destName:         "BOOTRISCV64.EFI",
+			bundledCandidate: joinIfBase(bootDir, "grub/riscv64-efi/monolithic/grubriscv64.efi"),
+			fallbackMonoliths: []string{
+				"/usr/lib/grub/riscv64-efi/monolithic/gcdriscv64.efi",
 				"/usr/lib/grub/riscv64-efi/monolithic/grubriscv64.efi",
-				"/boot/efi/EFI/BOOT/BOOTRISCV64.EFI",
 			},
 			grubFormat: "riscv64-efi",
 		},
 	}
 
 	var stagedEfiFiles []string
+	vendorSet := make(map[string]bool)
 	for _, target := range efiMap {
-		src := firstExistingFile(target.candidates...)
 		dst := filepath.Join(p.IsoDir, "EFI/BOOT", target.destName)
-		if src != "" {
-			if err := CopyFileStreaming(src, dst); err != nil {
+		staged := false
+
+		if target.bundledCandidate != "" && regularFileExists(target.bundledCandidate) {
+			if err := CopyFileStreaming(target.bundledCandidate, dst); err != nil {
 				return nil, fmt.Errorf("copia %s: %w", target.destName, err)
 			}
-			stagedEfiFiles = append(stagedEfiFiles, dst)
-			continue
+			staged = true
 		}
-		// Fallback dinamico: se è presente /usr/lib/grub/<arch>-efi (o /usr/share/grub2/<arch>-efi) e grub[2]-mkstandalone, genera il binario EFI al volo
-		if hasGrubModulesDir(target.grubFormat) {
-			if err := buildStandaloneGrubEFI(target.grubFormat, dst, p.VolumeLabel); err == nil {
-				stagedEfiFiles = append(stagedEfiFiles, dst)
+
+		if !staged && hasGrubModulesDir(target.grubFormat) && hasGrubMkstandalone() {
+			if err := buildStandaloneGrubEFI(target.grubFormat, dst, p.VolumeLabel, p.LiveDir); err == nil {
+				staged = true
+			}
+		}
+
+		if !staged {
+			if src := firstExistingFile(target.fallbackMonoliths...); src != "" {
+				if err := CopyFileStreaming(src, dst); err != nil {
+					return nil, fmt.Errorf("copia fallback %s: %w", target.destName, err)
+				}
+				staged = true
+			}
+		}
+
+		if staged {
+			stagedEfiFiles = append(stagedEfiFiles, dst)
+			if vendor := DetectEmbeddedEFIVendorFile(dst); vendor != "" {
+				vendorSet[vendor] = true
 			}
 		}
 	}
@@ -189,11 +211,24 @@ func StageBootloaders(p BootMenuParams) (*StagedBootloaders, error) {
 		return nil, err
 	}
 
+	// Replica il trampolino grub.cfg anche negli eventuali percorsi /EFI/<vendor>/grub.cfg
+	// incorporati nei binari monolitici firmati (es. /EFI/openkylin, /EFI/kylin, /EFI/ubuntu, /EFI/debian).
+	efiGrubCfg := filepath.Join(p.IsoDir, "EFI/BOOT/grub.cfg")
+	var extraVendors []string
+	if trampRaw, rErr := os.ReadFile(efiGrubCfg); rErr == nil {
+		for vendor := range vendorSet {
+			vendorDir := filepath.Join(p.IsoDir, "EFI", vendor)
+			if err := os.MkdirAll(vendorDir, 0755); err == nil {
+				_ = os.WriteFile(filepath.Join(vendorDir, "grub.cfg"), trampRaw, 0644)
+				extraVendors = append(extraVendors, vendor)
+			}
+		}
+	}
+
 	// 4. Costruzione immagine FAT EFI/BOOT/efi.img (12 MiB) con mtools
 	if len(stagedEfiFiles) > 0 {
 		efiImgAbs := filepath.Join(p.IsoDir, "EFI/BOOT/efi.img")
-		efiGrubCfg := filepath.Join(p.IsoDir, "EFI/BOOT/grub.cfg")
-		if err := buildFatEfiImage(efiImgAbs, stagedEfiFiles, efiGrubCfg); err != nil {
+		if err := buildFatEfiImage(efiImgAbs, stagedEfiFiles, efiGrubCfg, extraVendors); err != nil {
 			return nil, fmt.Errorf("costruzione efi.img: %w", err)
 		}
 		res.HasUEFI = true
@@ -243,9 +278,13 @@ insmod part_gpt
 insmod part_msdos
 insmod fat
 insmod iso9660
+insmod search
 insmod search_label
+insmod search_fs_file
 
-search --no-floppy --set=root --label %s
+if ! search --no-floppy --set=root --label %s; then
+    search --no-floppy --set=root --file %s
+fi
 
 if loadfont /boot/grub/font.pf2; then
     set gfxmode=auto
@@ -261,7 +300,7 @@ menuentry "%s (Live)" {
     linux %s %s
     initrd %s
 }
-%s`, p.VolumeLabel, prettyName, vmlinuzRel, fullArgs, initrdRel, grubRam)
+%s`, p.VolumeLabel, vmlinuzRel, prettyName, vmlinuzRel, fullArgs, initrdRel, grubRam)
 
 	if err := os.WriteFile(filepath.Join(p.IsoDir, "boot/grub/grub.cfg"), []byte(grubCfg), 0644); err != nil {
 		return err
@@ -287,16 +326,35 @@ LABEL live
 		return err
 	}
 
-	// Trampolino EFI: cerca la partizione ISO tramite label e carica /boot/grub/grub.cfg
-	trampoline := fmt.Sprintf(`search --no-floppy --set=root --label %s
-set prefix=($root)/boot/grub
-configfile $prefix/grub.cfg
-`, p.VolumeLabel)
+	// Trampolino EFI: cerca la partizione ISO tramite label (con fallback sul file kernel)
+	// e carica /boot/grub/grub.cfg senza sovrascrivere $prefix se proviene da (memdisk).
+	trampoline := buildGrubTrampolineConfig(p.VolumeLabel, p.LiveDir)
 
 	return os.WriteFile(filepath.Join(p.IsoDir, "EFI/BOOT/grub.cfg"), []byte(trampoline), 0644)
 }
 
-func buildFatEfiImage(efiImgPath string, efiBinaries []string, grubCfgPath string) error {
+func buildGrubTrampolineConfig(volumeLabel, liveDir string) string {
+	if liveDir == "" {
+		liveDir = "live"
+	}
+	vmlinuzRel := fmt.Sprintf("/%s/vmlinuz", strings.Trim(liveDir, "/"))
+	return fmt.Sprintf(`insmod part_gpt
+insmod part_msdos
+insmod fat
+insmod iso9660
+insmod search
+insmod search_label
+insmod search_fs_file
+
+if ! search --no-floppy --set=root --label %s; then
+    search --no-floppy --set=root --file %s
+fi
+export root
+configfile ($root)/boot/grub/grub.cfg
+`, volumeLabel, vmlinuzRel)
+}
+
+func buildFatEfiImage(efiImgPath string, efiBinaries []string, grubCfgPath string, extraVendors []string) error {
 	_ = os.Remove(efiImgPath)
 
 	// Calcola dimensione FAT (minimo 12 MiB, o somma binari + 4 MiB di margine)
@@ -344,6 +402,15 @@ func buildFatEfiImage(efiImgPath string, efiBinaries []string, grubCfgPath strin
 		if err := runHostBootTool("mcopy", "-i", efiImgPath, "-o", grubCfgPath, "::/EFI/BOOT/grub.cfg"); err != nil {
 			return fmt.Errorf("mcopy grub.cfg: %w", err)
 		}
+		for _, vendor := range extraVendors {
+			if vendor == "" || strings.EqualFold(vendor, "BOOT") {
+				continue
+			}
+			_ = runHostBootTool("mmd", "-i", efiImgPath, "::/EFI/"+vendor)
+			if err := runHostBootTool("mcopy", "-i", efiImgPath, "-o", grubCfgPath, "::/EFI/"+vendor+"/grub.cfg"); err != nil {
+				return fmt.Errorf("mcopy EFI/%s/grub.cfg: %w", vendor, err)
+			}
+		}
 	}
 
 	return nil
@@ -358,9 +425,21 @@ func hasGrubModulesDir(format string) bool {
 	return false
 }
 
-func buildStandaloneGrubEFI(format, outFile, volumeLabel string) error {
+func hasGrubMkstandalone() bool {
+	return firstExistingFile(
+		"/usr/bin/grub-mkstandalone",
+		"/usr/sbin/grub-mkstandalone",
+		"/usr/bin/grub2-mkstandalone",
+		"/usr/sbin/grub2-mkstandalone",
+	) != ""
+}
+
+func buildStandaloneGrubEFI(format, outFile, volumeLabel, liveDir string) error {
 	tmpCfg := outFile + ".embed.cfg"
-	embed := fmt.Sprintf("search --no-floppy --set=root --label %s\nset prefix=($root)/boot/grub\nconfigfile $prefix/grub.cfg\n", volumeLabel)
+	// IMPORTANTE: in grub-mkstandalone tutti i moduli *.mod risiedono in (memdisk)/boot/grub/<format>.
+	// Non dobbiamo sovrascrivere $prefix con ($root)/boot/grub (dove i *.mod non sono copiati),
+	// altrimenti GRUB non riesce a caricare linux.mod / gfxterm.mod e si blocca al prompt grub>.
+	embed := buildGrubTrampolineConfig(volumeLabel, liveDir)
 	if err := os.WriteFile(tmpCfg, []byte(embed), 0644); err != nil {
 		return err
 	}
@@ -377,8 +456,58 @@ func buildStandaloneGrubEFI(format, outFile, volumeLabel string) error {
 		"-o", outFile,
 		"--locales=",
 		"--fonts=",
+		"--modules=part_gpt part_msdos fat iso9660 search search_label search_fs_file configfile normal linux loopback",
 		"boot/grub/grub.cfg="+tmpCfg,
 	)
+}
+
+func joinIfBase(base, rel string) string {
+	if base == "" {
+		return ""
+	}
+	return filepath.Join(base, rel)
+}
+
+// DetectEmbeddedEFIVendorFile ispeziona un binario GRUB EFI firmato/monolitico alla ricerca
+// del prefisso hardcoded "/EFI/<vendor>" (es. "debian", "ubuntu", "openkylin", "kylin").
+// Restituisce "" se non trova alcun prefisso vendor specifico o se è "BOOT".
+func DetectEmbeddedEFIVendorFile(efiPath string) string {
+	raw, err := os.ReadFile(efiPath)
+	if err != nil {
+		return ""
+	}
+	return DetectEmbeddedEFIVendor(raw)
+}
+
+// DetectEmbeddedEFIVendor estrae il nome della directory vendor da stringhe C-terminata "/EFI/<vendor>\x00".
+func DetectEmbeddedEFIVendor(raw []byte) string {
+	const needle = "/EFI/"
+	data := string(raw)
+	offset := 0
+	for offset < len(data) {
+		idx := strings.Index(data[offset:], needle)
+		if idx < 0 {
+			break
+		}
+		start := offset + idx + len(needle)
+		end := start
+		for end < len(data) && (end-start) <= 32 {
+			ch := data[end]
+			if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.' {
+				end++
+				continue
+			}
+			break
+		}
+		vendor := data[start:end]
+		if len(vendor) > 0 && end < len(data) && (data[end] == 0 || strings.HasPrefix(data[end:], "/grub.cfg\x00")) {
+			if !strings.EqualFold(vendor, "BOOT") {
+				return vendor
+			}
+		}
+		offset = start
+	}
+	return ""
 }
 
 func runHostBootTool(name string, args ...string) error {
