@@ -1,19 +1,23 @@
 package krill
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
-	"unsafe"
 
 	"penguins-eggs/src/detect"
 	"penguins-eggs/src/sys"
+
+	"github.com/charmbracelet/bubbles/progress"
+	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/mattn/go-isatty"
 )
 
 const (
@@ -46,13 +50,15 @@ var (
 	krillLanguages = []string{
 		"en_US.UTF-8", "it_IT.UTF-8", "de_DE.UTF-8", "fr_FR.UTF-8", "es_ES.UTF-8",
 		"pt_PT.UTF-8", "pt_BR.UTF-8", "nl_NL.UTF-8", "pl_PL.UTF-8", "ru_RU.UTF-8",
-		"sv_SE.UTF-8", "cs_CZ.UTF-8", "ro_RO.UTF-8", "tr_TR.UTF-8", "uk_UA.UTF-8",
-		"ja_JP.UTF-8", "zh_CN.UTF-8",
+		"sv_SE.UTF-8", "nb_NO.UTF-8", "fi_FI.UTF-8", "da_DK.UTF-8", "cs_CZ.UTF-8",
+		"sk_SK.UTF-8", "hu_HU.UTF-8", "ro_RO.UTF-8", "tr_TR.UTF-8", "el_GR.UTF-8",
+		"uk_UA.UTF-8", "ja_JP.UTF-8", "zh_CN.UTF-8",
 	}
 
 	krillKbdLayouts = []string{
-		"us", "it", "de", "fr", "es", "gb", "pt", "br", "latam", "ch",
-		"be", "nl", "pl", "cz", "se", "no", "fi", "dk", "ru", "ua", "tr", "jp",
+		"us", "it", "de", "fr", "es", "gb", "pt", "br", "latam", "ru",
+		"pl", "nl", "be", "ch", "at", "se", "no", "fi", "dk", "cz",
+		"sk", "hu", "ro", "tr", "gr", "ua", "jp",
 	}
 
 	krillTimezones = []struct {
@@ -237,40 +243,52 @@ func RunKrillUnattended(opts KrillOptions) error {
 	return nil
 }
 
-// --- TUI INTERATTIVA ZERO-DIPENDENZE ---
+// --- TUI INTERATTIVA BUBBLE TEA / LIPGLOSS / BUBBLES ---
 
-type tuiKey int
-
-const (
-	keyUnknown tuiKey = iota
-	keyUp
-	keyDown
-	keyLeft
-	keyRight
-	keyEnter
-	keyEsc
-	keyTab
-	keyBackspace
-	keySpace
-	keyCtrlC
-	keyRune
-)
-
-type keyEvent struct {
-	kind tuiKey
-	ch   rune
+func isBasicTTY() bool {
+	term := os.Getenv("TERM")
+	return term == "linux" || term == "dumb" || term == ""
 }
 
+type krillPage int
+
 const (
-	pageWelcome = iota
-	pageLocation
-	pageNetwork
-	pageStorage
-	pageUsers
-	pageSummary
+	stateWelcome krillPage = iota
+	stateLocation
+	stateKeyboard
+	stateNetwork
+	stateDisk
+	stateUsers
+	stateSummary
+	stateInstall
 )
 
-type krillTUIState struct {
+const (
+	userFieldFullname = iota
+	userFieldLogin
+	userFieldUserPass
+	userFieldRootPass
+	userFieldHostname
+	userFieldAutologin
+	userFieldCount
+)
+
+var (
+	krillTitleStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#C59B27")).Bold(true).MarginBottom(1)
+	krillCyan       = lipgloss.NewStyle().Foreground(lipgloss.Color("#00FFFF"))
+	krillGreen      = lipgloss.NewStyle().Foreground(lipgloss.Color("#00FF00"))
+	krillOrangeWarn = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFA550")).Bold(true)
+	krillRedBanner  = lipgloss.NewStyle().Background(lipgloss.Color("#FF0000")).Foreground(lipgloss.Color("#FFFFFF")).Bold(true)
+	krillRedText    = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555")).Bold(true)
+	krillDim        = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
+
+	krillMinWindowWidth = 76
+)
+
+type krillInstallProgressMsg ProgressEvent
+type krillInstallDoneMsg struct{ err error }
+
+type krillModel struct {
 	opts       KrillOptions
 	defaults   SystemDefaults
 	meta       LiveMetadata
@@ -278,62 +296,83 @@ type krillTUIState struct {
 	pkgMgr     string
 	initDrv    string
 
-	page  int
-	focus int
-	err   string
+	state      krillPage
+	termWidth  int
+	termHeight int
+	errMsg     string
+	cancelled  bool
 
+	// Welcome
 	langList []string
 	langIdx  int
 
+	// Location
+	locFocus  int // 0=Region, 1=Zone
 	regionIdx int
 	zoneIdx   int
-	kbdList   []string
-	kbdIdx    int
 
-	netStatic  bool
-	netIface   string
-	netAddr    string
-	netMask    string
-	netGateway string
-	netDNS     string
+	// Keyboard
+	kbdList []string
+	kbdIdx  int
 
+	// Network
+	netStatic bool
+	netFocus  int               // 0=type, 1..5=iface,addr,mask,gw,dns
+	netInputs []textinput.Model // 0=iface, 1=addr, 2=mask, 3=gw, 4=dns
+
+	// Disk
+	diskFocus      int
 	storageModes   []string
-	storageModeIdx int // 0 = erase, 1 = replace
+	storageModeIdx int
 	disks          []DiskInfo
 	diskIdx        int
+	allParts       []PartitionInfo
 	rootParts      []PartitionInfo
 	rootPartIdx    int
 	efiParts       []PartitionInfo
 	efiPartIdx     int
-	homeChoices    []string // ["(nessuna)"] + paths
+	homeChoices    []string
 	homeIdx        int
 	fsList         []string
 	fsIdx          int
 	swapIdx        int
 
-	fullname  string
-	login     string
-	userPass  string
-	rootPass  string
-	hostname  string
-	autologin bool
+	// Users
+	userFocus  int
+	userInputs []textinput.Model // 0=fullname, 1=login, 2=userPass, 3=rootPass, 4=hostname
+	autologin  bool
 
-	confirmYes bool
+	// Summary
+	confirmChoice int // 0=No, 1=Yes
+
+	// Install
+	installCh      chan tea.Msg
+	installMsg     string
+	installStep    int
+	installTotal   int
+	percent        float64
+	installDone    bool
+	installErr     error
+	spinner        spinner.Model
+	progress       progress.Model
+	restartEnabled bool
+	restartChecked bool
+	restartNow     bool
 }
 
-// RunKrillTUI avvia l'interfaccia testuale interattiva di Krill nel terminale corrente.
+// RunKrillTUI avvia l'interfaccia testuale interattiva di Krill basata su Bubble Tea e Lipgloss.
 func RunKrillTUI(opts KrillOptions) error {
 	if opts.Unattended {
 		return RunKrillUnattended(opts)
 	}
 
-	st, err := initKrillTUIState(opts)
+	m, err := newKrillModel(opts)
 	if err != nil {
 		return err
 	}
 
 	if opts.DryRun {
-		plan, pErr := st.buildPlan()
+		plan, pErr := m.buildPlan()
 		if pErr != nil {
 			return pErr
 		}
@@ -342,78 +381,33 @@ func RunKrillTUI(opts KrillOptions) error {
 		return nil
 	}
 
-	fd := int(os.Stdin.Fd())
-	origTermios, isTTY := enableRawMode(fd)
-	if !isTTY {
+	if !isatty.IsTerminal(os.Stdin.Fd()) && !isatty.IsCygwinTerminal(os.Stdin.Fd()) {
 		return fmt.Errorf("krill TUI richiede un terminale interattivo (oppure usa --unattended)")
 	}
-	restored := false
-	restoreTTY := func() {
-		if !restored {
-			restoreRawMode(fd, origTermios)
-			fmt.Print("\033[?25h") // Mostra cursore
-			restored = true
-		}
-	}
-	defer restoreTTY()
 
-	fmt.Print("\033[?25l") // Nasconde cursore durante la navigazione TUI
-
-	var finalPlan *InstallPlan
-	for {
-		st.render()
-		ev, readErr := readKeyEvent(os.Stdin)
-		if readErr != nil {
-			restoreTTY()
-			return readErr
-		}
-		if ev.kind == keyCtrlC {
-			restoreTTY()
-			fmt.Println("\nInstallazione annullata dall'utente.")
-			return nil
-		}
-
-		done, cancelled, plan := st.handleKey(ev)
-		if cancelled {
-			restoreTTY()
-			fmt.Println("\nUscita da Krill senza modificare i dischi.")
-			return nil
-		}
-		if done && plan != nil {
-			finalPlan = plan
-			break
-		}
+	p := tea.NewProgram(m, tea.WithAltScreen())
+	finalModel, err := p.Run()
+	if err != nil {
+		return fmt.Errorf("errore fatale TUI Krill: %w", err)
 	}
 
-	// Ripristina il terminale canonico prima di eseguire l'installazione reale
-	restoreTTY()
-	fmt.Print("\033[2J\033[H")
-	fmt.Printf("\033[1;33m==> Avvio installazione di %s tramite Krill...\033[0m\n\n", st.defaults.ProductName)
-
-	if err := RunInstall(finalPlan, printTUIProgressBar); err != nil {
-		fmt.Println()
-		return err
+	fm, ok := finalModel.(krillModel)
+	if !ok || fm.cancelled {
+		fmt.Println("Uscita da Krill senza modificare i dischi.")
+		return nil
 	}
-
-	fmt.Println("\n\033[1;32m==> Installazione completata con successo!\033[0m")
-	fmt.Printf("    Rimuovi il supporto live prima del riavvio (log salvato in %s).\n", finalPlan.LogPath)
-
-	if !opts.NoPoweroff {
-		fmt.Print("\nRiavviare il sistema adesso? [s/N]: ")
-		sc := bufio.NewScanner(os.Stdin)
-		if sc.Scan() {
-			ans := strings.ToLower(strings.TrimSpace(sc.Text()))
-			if ans == "s" || ans == "si" || ans == "sì" || ans == "y" || ans == "yes" {
-				if rebootBin, rErr := lookupSystemBin("reboot"); rErr == nil {
-					return exec.Command(rebootBin).Run()
-				}
-			}
+	if fm.installErr != nil {
+		return fm.installErr
+	}
+	if fm.installDone && fm.restartNow {
+		if rebootBin, rErr := lookupSystemBin("reboot"); rErr == nil {
+			return exec.Command(rebootBin).Run()
 		}
 	}
 	return nil
 }
 
-func initKrillTUIState(opts KrillOptions) (*krillTUIState, error) {
+func newKrillModel(opts KrillOptions) (krillModel, error) {
 	rootDir := opts.RootDir
 	if rootDir == "" {
 		rootDir = "/"
@@ -423,7 +417,7 @@ func initKrillTUIState(opts KrillOptions) (*krillTUIState, error) {
 	if squashPath == "" {
 		found, err := FindSquashfsPathAt(rootDir)
 		if err != nil {
-			return nil, err
+			return krillModel{}, err
 		}
 		squashPath = found
 	}
@@ -436,24 +430,23 @@ func initKrillTUIState(opts KrillOptions) (*krillTUIState, error) {
 	efiParts := CandidateEFIPartitions(allParts)
 
 	if len(disks) == 0 && len(rootParts) == 0 {
-		return nil, fmt.Errorf("nessun disco o partizione disponibile per l'installazione")
+		return krillModel{}, fmt.Errorf("nessun disco o partizione disponibile per l'installazione")
 	}
 
 	var storageModes []string
 	if len(disks) > 0 {
-		storageModes = append(storageModes, "Cancella intero disco (Erase Disk)")
+		storageModes = append(storageModes, "Erase disk")
 	}
 	if len(rootParts) > 0 && (!IsUEFI() || runtime.GOARCH == "riscv64" || len(efiParts) > 0) {
-		storageModes = append(storageModes, "Sostituisci partizione (Replace Partition)")
+		storageModes = append(storageModes, "Replace partition (pre-partitioned)")
 	}
 	if len(storageModes) == 0 {
-		return nil, fmt.Errorf("nessuna modalità di partizionamento valida disponibile (verifica dischi o partizione ESP)")
+		return krillModel{}, fmt.Errorf("nessuna modalità di partizionamento valida disponibile (verifica dischi o partizione ESP)")
 	}
 
 	langList := ensureInSlice(krillLanguages, defaults.Language)
 	kbdList := ensureInSlice(krillKbdLayouts, defaults.KbdLayout)
 
-	// Assicura che la regione/zona rilevata sia selezionata
 	regIdx, znIdx := 0, 0
 	foundTZ := false
 	for rI, rg := range krillTimezones {
@@ -466,7 +459,7 @@ func initKrillTUIState(opts KrillOptions) (*krillTUIState, error) {
 					break
 				}
 			}
-			if !foundTZ {
+			if !foundTZ && defaults.Zone != "" {
 				krillTimezones[rI].Zones = append([]string{defaults.Zone}, krillTimezones[rI].Zones...)
 				znIdx = 0
 			}
@@ -499,17 +492,6 @@ func initKrillTUIState(opts KrillOptions) (*krillTUIState, error) {
 		}
 	}
 
-	homeChoices := []string{"(nessuna)"}
-	if len(rootParts) > 0 {
-		espPath := ""
-		if len(efiParts) > 0 {
-			espPath = efiParts[0].Path
-		}
-		for _, hp := range CandidateHomePartitions(allParts, rootParts[0].Path, espPath) {
-			homeChoices = append(homeChoices, hp.Path)
-		}
-	}
-
 	var pkgMgrName, initDrvName string
 	if prof, err := detect.DetectProfile(rootDir, detect.DefaultPackageManagers(), detect.DefaultInitramfsDrivers()); err == nil {
 		pkgMgrName = prof.PkgManager.Name()
@@ -524,344 +506,572 @@ func initKrillTUIState(opts KrillOptions) (*krillTUIState, error) {
 	userPass := orStr(opts.UserPass, DefaultKrillPass)
 	hostname := orStr(opts.Hostname, defaults.Hostname)
 
-	return &krillTUIState{
+	userInputs := make([]textinput.Model, 5)
+	for i := range userInputs {
+		userInputs[i] = textinput.New()
+		userInputs[i].Prompt = ""
+		userInputs[i].CharLimit = 64
+		userInputs[i].Width = 32
+	}
+	userInputs[userFieldFullname].SetValue(fullname)
+	userInputs[userFieldLogin].SetValue(login)
+	userInputs[userFieldUserPass].EchoMode = textinput.EchoPassword
+	userInputs[userFieldUserPass].EchoCharacter = '*'
+	userInputs[userFieldUserPass].SetValue(userPass)
+	userInputs[userFieldRootPass].EchoMode = textinput.EchoPassword
+	userInputs[userFieldRootPass].EchoCharacter = '*'
+	userInputs[userFieldRootPass].Placeholder = "empty = same as user"
+	userInputs[userFieldRootPass].SetValue(opts.RootPass)
+	userInputs[userFieldHostname].SetValue(hostname)
+
+	netInputs := make([]textinput.Model, 5)
+	for i := range netInputs {
+		netInputs[i] = textinput.New()
+		netInputs[i].Prompt = ""
+		netInputs[i].CharLimit = 42
+		netInputs[i].Width = 26
+	}
+	netInputs[0].SetValue(orStr(defaults.NetIface, "eth0"))
+	netInputs[1].SetValue(defaults.NetAddress)
+	netInputs[2].SetValue(orStr(defaults.NetNetmask, "255.255.255.0"))
+	netInputs[3].SetValue(defaults.NetGateway)
+	netInputs[4].SetValue(orStr(defaults.NetDNS, "1.1.1.1"))
+
+	sp := spinner.New()
+	if isBasicTTY() {
+		sp.Spinner = spinner.Line
+	} else {
+		sp.Spinner = spinner.Dot
+	}
+	sp.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("205"))
+
+	progOpts := []progress.Option{
+		progress.WithSolidFill("#C59B27"),
+		progress.WithWidth(56),
+	}
+	if isBasicTTY() {
+		progOpts = append(progOpts, progress.WithFillCharacters('#', '-'))
+	}
+	prog := progress.New(progOpts...)
+
+	m := krillModel{
 		opts:           opts,
 		defaults:       defaults,
 		meta:           meta,
 		squashPath:     squashPath,
 		pkgMgr:         pkgMgrName,
 		initDrv:        initDrvName,
-		page:           pageWelcome,
+		state:          stateWelcome,
 		langList:       langList,
 		langIdx:        indexOfStr(langList, defaults.Language),
 		regionIdx:      regIdx,
 		zoneIdx:        znIdx,
 		kbdList:        kbdList,
 		kbdIdx:         indexOfStr(kbdList, defaults.KbdLayout),
-		netIface:       orStr(defaults.NetIface, "eth0"),
-		netAddr:        defaults.NetAddress,
-		netMask:        orStr(defaults.NetNetmask, "255.255.255.0"),
-		netGateway:     defaults.NetGateway,
-		netDNS:         orStr(defaults.NetDNS, "1.1.1.1"),
+		netInputs:      netInputs,
 		storageModes:   storageModes,
 		storageModeIdx: 0,
 		disks:          disks,
 		diskIdx:        diskIdx,
+		allParts:       allParts,
 		rootParts:      rootParts,
 		efiParts:       efiParts,
-		homeChoices:    homeChoices,
 		fsList:         fsList,
 		fsIdx:          fsIdx,
 		swapIdx:        indexOfStr(krillSwapChoices, orStr(opts.Swap, "none")),
-		fullname:       fullname,
-		login:          login,
-		userPass:       userPass,
-		rootPass:       opts.RootPass,
-		hostname:       hostname,
+		userInputs:     userInputs,
 		autologin:      true,
-	}, nil
-}
-
-func (s *krillTUIState) isEraseMode() bool {
-	return strings.Contains(s.storageModes[s.storageModeIdx], "Erase")
-}
-
-func (s *krillTUIState) maxFocus() int {
-	switch s.page {
-	case pageWelcome:
-		return 0
-	case pageLocation:
-		return 2 // Region, Zone, Tastiera
-	case pageNetwork:
-		if s.netStatic {
-			return 5 // Metodo, Interfaccia, IP, Netmask, Gateway, DNS
-		}
-		return 0
-	case pageStorage:
-		if s.isEraseMode() {
-			return 3 // Modalità, Disco, Filesystem, Swap
-		}
-		if IsUEFI() && runtime.GOARCH != "riscv64" {
-			return 4 // Modalità, RootPart, EFI, Home, Filesystem
-		}
-		return 3 // Modalità, RootPart, Home, Filesystem
-	case pageUsers:
-		if s.meta.Mode != sys.ModeStandard {
-			return 0 // Solo Hostname in modalità clone
-		}
-		return 5 // Fullname, Login, UserPass, RootPass, Hostname, Autologin
-	case pageSummary:
-		return 0
+		installMsg:     "Preparing installation...",
+		spinner:        sp,
+		progress:       prog,
+		restartEnabled: !opts.NoPoweroff,
+		restartChecked: false,
 	}
-	return 0
+	m.refreshHomeChoices()
+	return m, nil
 }
 
-func (s *krillTUIState) handleKey(ev keyEvent) (done bool, cancelled bool, plan *InstallPlan) {
-	s.err = ""
-
-	switch ev.kind {
-	case keyEsc:
-		if s.page > pageWelcome {
-			s.page--
-			s.focus = 0
-			s.confirmYes = false
-			return false, false, nil
+func (m *krillModel) refreshHomeChoices() {
+	choices := []string{"(none — inside root partition)"}
+	if len(m.rootParts) > 0 && m.rootPartIdx < len(m.rootParts) {
+		espPath := ""
+		if len(m.efiParts) > 0 && m.efiPartIdx < len(m.efiParts) {
+			espPath = m.efiParts[m.efiPartIdx].Path
 		}
-		return false, true, nil
-
-	case keyUp:
-		if s.focus > 0 {
-			s.focus--
+		for _, hp := range CandidateHomePartitions(m.allParts, m.rootParts[m.rootPartIdx].Path, espPath) {
+			choices = append(choices, hp.Path)
 		}
-		return false, false, nil
-
-	case keyDown, keyTab:
-		if s.focus < s.maxFocus() {
-			s.focus++
-		} else if ev.kind == keyTab {
-			s.focus = 0
-		}
-		return false, false, nil
-
-	case keyLeft:
-		s.cycleField(-1)
-		return false, false, nil
-
-	case keyRight:
-		s.cycleField(+1)
-		return false, false, nil
-
-	case keySpace:
-		if s.page == pageUsers && s.meta.Mode == sys.ModeStandard && s.focus == 5 {
-			s.autologin = !s.autologin
-			return false, false, nil
-		}
-		if s.page == pageSummary {
-			s.confirmYes = !s.confirmYes
-			return false, false, nil
-		}
-		s.editTextRune(' ')
-		return false, false, nil
-
-	case keyBackspace:
-		s.editBackspace()
-		return false, false, nil
-
-	case keyRune:
-		s.editTextRune(ev.ch)
-		return false, false, nil
-
-	case keyEnter:
-		if s.page < pageSummary {
-			if s.focus < s.maxFocus() {
-				s.focus++
-				return false, false, nil
-			}
-			if s.page == pageUsers {
-				if p, err := s.buildPlan(); err != nil {
-					s.err = err.Error()
-					return false, false, nil
-				} else {
-					_ = p
-				}
-			}
-			s.page++
-			s.focus = 0
-			s.confirmYes = false
-			return false, false, nil
-		}
-
-		// Pagina Riepilogo
-		if !s.confirmYes {
-			return false, true, nil
-		}
-		p, err := s.buildPlan()
-		if err != nil {
-			s.err = err.Error()
-			return false, false, nil
-		}
-		return true, false, p
 	}
-
-	return false, false, nil
+	m.homeChoices = choices
+	if m.homeIdx >= len(m.homeChoices) {
+		m.homeIdx = 0
+	}
 }
 
-func (s *krillTUIState) cycleField(delta int) {
-	switch s.page {
-	case pageWelcome:
-		s.langIdx = wrapIdx(s.langIdx+delta, len(s.langList))
+func (m krillModel) isEraseMode() bool {
+	return strings.HasPrefix(m.storageModes[m.storageModeIdx], "Erase")
+}
 
-	case pageLocation:
-		switch s.focus {
-		case 0:
-			s.regionIdx = wrapIdx(s.regionIdx+delta, len(krillTimezones))
-			s.zoneIdx = 0
-		case 1:
-			s.zoneIdx = wrapIdx(s.zoneIdx+delta, len(krillTimezones[s.regionIdx].Zones))
-		case 2:
-			s.kbdIdx = wrapIdx(s.kbdIdx+delta, len(s.kbdList))
-		}
+func (m krillModel) Init() tea.Cmd {
+	return textinput.Blink
+}
 
-	case pageNetwork:
-		if s.focus == 0 {
-			s.netStatic = !s.netStatic
+func (m krillModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.termWidth = msg.Width
+		m.termHeight = msg.Height
+		pw := m.windowWidth() - 8
+		if pw < 28 {
+			pw = 28
 		}
+		if pw > 68 {
+			pw = 68
+		}
+		m.progress.Width = pw
+		return m, nil
 
-	case pageStorage:
-		if s.focus == 0 {
-			s.storageModeIdx = wrapIdx(s.storageModeIdx+delta, len(s.storageModes))
-			return
+	case spinner.TickMsg:
+		if m.state == stateInstall && !m.installDone {
+			var cmd tea.Cmd
+			m.spinner, cmd = m.spinner.Update(msg)
+			return m, cmd
 		}
-		if s.isEraseMode() {
-			switch s.focus {
-			case 1:
-				s.diskIdx = wrapIdx(s.diskIdx+delta, len(s.disks))
-			case 2:
-				s.fsIdx = wrapIdx(s.fsIdx+delta, len(s.fsList))
-			case 3:
-				s.swapIdx = wrapIdx(s.swapIdx+delta, len(krillSwapChoices))
+		return m, nil
+
+	case krillInstallProgressMsg:
+		m.installStep = msg.Step
+		m.installTotal = msg.Total
+		m.installMsg = msg.Message
+		if msg.Total > 0 {
+			m.percent = float64(msg.Step) / float64(msg.Total)
+			if m.percent > 1.0 {
+				m.percent = 1.0
 			}
+		}
+		return m, waitKrillInstall(m.installCh)
+
+	case krillInstallDoneMsg:
+		m.installDone = true
+		m.installErr = msg.err
+		if msg.err != nil {
+			m.installMsg = msg.err.Error()
 		} else {
-			if IsUEFI() && runtime.GOARCH != "riscv64" {
-				switch s.focus {
-				case 1:
-					s.rootPartIdx = wrapIdx(s.rootPartIdx+delta, len(s.rootParts))
-				case 2:
-					s.efiPartIdx = wrapIdx(s.efiPartIdx+delta, len(s.efiParts))
-				case 3:
-					s.homeIdx = wrapIdx(s.homeIdx+delta, len(s.homeChoices))
-				case 4:
-					s.fsIdx = wrapIdx(s.fsIdx+delta, len(s.fsList))
-				}
-			} else {
-				switch s.focus {
-				case 1:
-					s.rootPartIdx = wrapIdx(s.rootPartIdx+delta, len(s.rootParts))
-				case 2:
-					s.homeIdx = wrapIdx(s.homeIdx+delta, len(s.homeChoices))
-				case 3:
-					s.fsIdx = wrapIdx(s.fsIdx+delta, len(s.fsList))
-				}
+			m.percent = 1.0
+			m.installMsg = "Installation completed successfully!"
+		}
+		return m, nil
+
+	case tea.KeyMsg:
+		key := msg.String()
+		if key == "ctrl+c" {
+			if m.state == stateInstall && !m.installDone {
+				// Evita interruzione accidentale a metà partizionamento/scrittura
+				return m, nil
 			}
+			m.cancelled = !m.installDone
+			return m, tea.Quit
 		}
 
-	case pageUsers:
-		if s.meta.Mode == sys.ModeStandard && s.focus == 5 {
-			s.autologin = !s.autologin
-		}
+		m.errMsg = ""
 
-	case pageSummary:
-		s.confirmYes = !s.confirmYes
+		switch m.state {
+		case stateWelcome:
+			return m.updateWelcome(key)
+		case stateLocation:
+			return m.updateLocation(key)
+		case stateKeyboard:
+			return m.updateKeyboard(key)
+		case stateNetwork:
+			return m.updateNetwork(msg)
+		case stateDisk:
+			return m.updateDisk(key)
+		case stateUsers:
+			return m.updateUsers(msg)
+		case stateSummary:
+			return m.updateSummary(key)
+		case stateInstall:
+			return m.updateInstall(key)
+		}
+	}
+	return m, nil
+}
+
+func (m krillModel) updateWelcome(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "esc":
+		m.cancelled = true
+		return m, tea.Quit
+	case "left", "h":
+		m.langIdx = wrapIdx(m.langIdx-1, len(m.langList))
+	case "right", "l":
+		m.langIdx = wrapIdx(m.langIdx+1, len(m.langList))
+	case "enter":
+		m.state = stateLocation
+		m.locFocus = 0
+	}
+	return m, nil
+}
+
+func (m krillModel) updateLocation(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "esc":
+		m.state = stateWelcome
+	case "up", "shift+tab":
+		m.locFocus = wrapIdx(m.locFocus-1, 2)
+	case "down", "tab":
+		m.locFocus = wrapIdx(m.locFocus+1, 2)
+	case "left":
+		if m.locFocus == 0 {
+			m.regionIdx = wrapIdx(m.regionIdx-1, len(krillTimezones))
+			m.zoneIdx = 0
+		} else {
+			m.zoneIdx = wrapIdx(m.zoneIdx-1, len(krillTimezones[m.regionIdx].Zones))
+		}
+	case "right":
+		if m.locFocus == 0 {
+			m.regionIdx = wrapIdx(m.regionIdx+1, len(krillTimezones))
+			m.zoneIdx = 0
+		} else {
+			m.zoneIdx = wrapIdx(m.zoneIdx+1, len(krillTimezones[m.regionIdx].Zones))
+		}
+	case "enter":
+		m.state = stateKeyboard
+	}
+	return m, nil
+}
+
+func (m krillModel) updateKeyboard(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "esc":
+		m.state = stateLocation
+	case "left", "h":
+		m.kbdIdx = wrapIdx(m.kbdIdx-1, len(m.kbdList))
+	case "right", "l":
+		m.kbdIdx = wrapIdx(m.kbdIdx+1, len(m.kbdList))
+	case "enter":
+		m.state = stateNetwork
+		m.netFocus = 0
+		m.blurNetInputs()
+	}
+	return m, nil
+}
+
+func (m *krillModel) blurNetInputs() {
+	for i := range m.netInputs {
+		m.netInputs[i].Blur()
 	}
 }
 
-func (s *krillTUIState) activeTextPtr() *string {
-	switch s.page {
-	case pageNetwork:
-		if !s.netStatic {
-			return nil
-		}
-		switch s.focus {
-		case 1:
-			return &s.netIface
-		case 2:
-			return &s.netAddr
-		case 3:
-			return &s.netMask
-		case 4:
-			return &s.netGateway
-		case 5:
-			return &s.netDNS
-		}
-	case pageUsers:
-		if s.meta.Mode != sys.ModeStandard {
-			return &s.hostname
-		}
-		switch s.focus {
-		case 0:
-			return &s.fullname
-		case 1:
-			return &s.login
-		case 2:
-			return &s.userPass
-		case 3:
-			return &s.rootPass
-		case 4:
-			return &s.hostname
-		}
+func (m *krillModel) focusNetField(idx int) tea.Cmd {
+	maxFields := 1
+	if m.netStatic {
+		maxFields = 6
+	}
+	m.netFocus = wrapIdx(idx, maxFields)
+	m.blurNetInputs()
+	if m.netFocus >= 1 && m.netFocus-1 < len(m.netInputs) {
+		return m.netInputs[m.netFocus-1].Focus()
 	}
 	return nil
 }
 
-func (s *krillTUIState) editTextRune(ch rune) {
-	ptr := s.activeTextPtr()
-	if ptr == nil || ch < 32 {
+func (m krillModel) updateNetwork(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	switch key {
+	case "esc":
+		m.blurNetInputs()
+		m.state = stateKeyboard
+		return m, nil
+	case "up", "shift+tab":
+		return m, m.focusNetField(m.netFocus - 1)
+	case "down", "tab":
+		return m, m.focusNetField(m.netFocus + 1)
+	case "left", "right":
+		if m.netFocus == 0 {
+			m.netStatic = !m.netStatic
+			return m, nil
+		}
+	case "enter":
+		if m.netStatic && m.netFocus < 5 {
+			return m, m.focusNetField(m.netFocus + 1)
+		}
+		m.blurNetInputs()
+		m.state = stateDisk
+		m.diskFocus = 0
+		return m, nil
+	}
+
+	if m.netStatic && m.netFocus >= 1 && m.netFocus-1 < len(m.netInputs) {
+		var cmd tea.Cmd
+		m.netInputs[m.netFocus-1], cmd = m.netInputs[m.netFocus-1].Update(msg)
+		return m, cmd
+	}
+	return m, nil
+}
+
+func (m krillModel) diskFieldCount() int {
+	if m.isEraseMode() {
+		return 4 // Mode, Device, Filesystem, Swap
+	}
+	if IsUEFI() && runtime.GOARCH != "riscv64" {
+		return 5 // Mode, RootPart, EFI, Home, Filesystem
+	}
+	return 4 // Mode, RootPart, Home, Filesystem
+}
+
+func (m krillModel) updateDisk(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "esc":
+		m.state = stateNetwork
+		m.netFocus = 0
+		return m, nil
+	case "up", "shift+tab":
+		m.diskFocus = wrapIdx(m.diskFocus-1, m.diskFieldCount())
+	case "down", "tab":
+		m.diskFocus = wrapIdx(m.diskFocus+1, m.diskFieldCount())
+	case "left", "right":
+		delta := 1
+		if key == "left" {
+			delta = -1
+		}
+		m.cycleDiskValue(delta)
+	case "enter":
+		m.state = stateUsers
+		return m, m.enterUsersScreen()
+	}
+	return m, nil
+}
+
+func (m *krillModel) cycleDiskValue(delta int) {
+	if m.diskFocus == 0 {
+		m.storageModeIdx = wrapIdx(m.storageModeIdx+delta, len(m.storageModes))
 		return
 	}
-	if len(*ptr) < 64 {
-		*ptr += string(ch)
+	if m.isEraseMode() {
+		switch m.diskFocus {
+		case 1:
+			m.diskIdx = wrapIdx(m.diskIdx+delta, len(m.disks))
+		case 2:
+			m.fsIdx = wrapIdx(m.fsIdx+delta, len(m.fsList))
+		case 3:
+			m.swapIdx = wrapIdx(m.swapIdx+delta, len(krillSwapChoices))
+		}
+		return
+	}
+
+	if IsUEFI() && runtime.GOARCH != "riscv64" {
+		switch m.diskFocus {
+		case 1:
+			m.rootPartIdx = wrapIdx(m.rootPartIdx+delta, len(m.rootParts))
+			m.refreshHomeChoices()
+		case 2:
+			m.efiPartIdx = wrapIdx(m.efiPartIdx+delta, len(m.efiParts))
+			m.refreshHomeChoices()
+		case 3:
+			m.homeIdx = wrapIdx(m.homeIdx+delta, len(m.homeChoices))
+		case 4:
+			m.fsIdx = wrapIdx(m.fsIdx+delta, len(m.fsList))
+		}
+	} else {
+		switch m.diskFocus {
+		case 1:
+			m.rootPartIdx = wrapIdx(m.rootPartIdx+delta, len(m.rootParts))
+			m.refreshHomeChoices()
+		case 2:
+			m.homeIdx = wrapIdx(m.homeIdx+delta, len(m.homeChoices))
+		case 3:
+			m.fsIdx = wrapIdx(m.fsIdx+delta, len(m.fsList))
+		}
 	}
 }
 
-func (s *krillTUIState) editBackspace() {
-	ptr := s.activeTextPtr()
-	if ptr == nil || len(*ptr) == 0 {
-		return
+func (m *krillModel) enterUsersScreen() tea.Cmd {
+	for i := range m.userInputs {
+		m.userInputs[i].Blur()
 	}
-	_, sz := utf8.DecodeLastRuneInString(*ptr)
-	*ptr = (*ptr)[:len(*ptr)-sz]
+	if m.meta.Mode != sys.ModeStandard {
+		m.userFocus = userFieldHostname
+		return m.userInputs[userFieldHostname].Focus()
+	}
+	m.userFocus = userFieldFullname
+	return m.userInputs[userFieldFullname].Focus()
 }
 
-func (s *krillTUIState) buildPlan() (*InstallPlan, error) {
+func (m *krillModel) focusUserField(idx int) tea.Cmd {
+	for i := range m.userInputs {
+		m.userInputs[i].Blur()
+	}
+	if m.meta.Mode != sys.ModeStandard {
+		m.userFocus = userFieldHostname
+		return m.userInputs[userFieldHostname].Focus()
+	}
+	m.userFocus = wrapIdx(idx, userFieldCount)
+	if m.userFocus < len(m.userInputs) {
+		return m.userInputs[m.userFocus].Focus()
+	}
+	return nil
+}
+
+func (m krillModel) updateUsers(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	switch key {
+	case "esc":
+		for i := range m.userInputs {
+			m.userInputs[i].Blur()
+		}
+		m.state = stateDisk
+		return m, nil
+	case "up", "shift+tab":
+		return m, m.focusUserField(m.userFocus - 1)
+	case "down", "tab":
+		return m, m.focusUserField(m.userFocus + 1)
+	case " ", "left", "right":
+		if m.meta.Mode == sys.ModeStandard && m.userFocus == userFieldAutologin {
+			m.autologin = !m.autologin
+			return m, nil
+		}
+	case "enter":
+		if m.meta.Mode == sys.ModeStandard && m.userFocus < userFieldAutologin {
+			return m, m.focusUserField(m.userFocus + 1)
+		}
+		if _, err := m.buildPlan(); err != nil {
+			m.errMsg = err.Error()
+			return m, nil
+		}
+		for i := range m.userInputs {
+			m.userInputs[i].Blur()
+		}
+		m.state = stateSummary
+		m.confirmChoice = 0
+		return m, nil
+	}
+
+	if m.userFocus < len(m.userInputs) {
+		var cmd tea.Cmd
+		m.userInputs[m.userFocus], cmd = m.userInputs[m.userFocus].Update(msg)
+		return m, cmd
+	}
+	return m, nil
+}
+
+func (m krillModel) updateSummary(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "esc":
+		m.state = stateUsers
+		return m, m.enterUsersScreen()
+	case "left", "right", "up", "down", "tab", "shift+tab":
+		m.confirmChoice = 1 - m.confirmChoice
+	case "enter":
+		if m.confirmChoice == 0 {
+			m.state = stateWelcome
+			return m, nil
+		}
+		plan, err := m.buildPlan()
+		if err != nil {
+			m.errMsg = err.Error()
+			return m, nil
+		}
+		m.state = stateInstall
+		return m, tea.Batch(m.spinner.Tick, m.startInstall(plan))
+	}
+	return m, nil
+}
+
+func (m krillModel) updateInstall(key string) (tea.Model, tea.Cmd) {
+	if !m.installDone {
+		return m, nil
+	}
+	switch key {
+	case " ", "left", "right":
+		if m.installErr == nil && m.restartEnabled {
+			m.restartChecked = !m.restartChecked
+		}
+	case "enter", "esc", "q":
+		if m.installErr == nil && m.restartEnabled && m.restartChecked {
+			m.restartNow = true
+		}
+		return m, tea.Quit
+	}
+	return m, nil
+}
+
+func (m *krillModel) startInstall(plan *InstallPlan) tea.Cmd {
+	m.installCh = make(chan tea.Msg, 16)
+	ch := m.installCh
+	go func() {
+		err := RunInstall(plan, func(ev ProgressEvent) {
+			ch <- krillInstallProgressMsg(ev)
+		})
+		ch <- krillInstallDoneMsg{err: err}
+		close(ch)
+	}()
+	return waitKrillInstall(ch)
+}
+
+func waitKrillInstall(ch chan tea.Msg) tea.Cmd {
+	return func() tea.Msg {
+		msg, ok := <-ch
+		if !ok {
+			return nil
+		}
+		return msg
+	}
+}
+
+func (m krillModel) buildPlan() (*InstallPlan, error) {
 	netType := "dhcp"
-	if s.netStatic {
+	if m.netStatic {
 		netType = "static"
 	}
 
 	plan := &InstallPlan{
 		TableType:           DefaultTableType(),
-		FsType:              s.fsList[s.fsIdx],
-		Swap:                krillSwapChoices[s.swapIdx],
-		UnpackSource:        s.squashPath,
-		LiveMeta:            s.meta,
-		Fullname:            strings.TrimSpace(s.fullname),
-		Login:               strings.TrimSpace(s.login),
-		UserPass:            s.userPass,
-		RootPass:            s.rootPass,
-		Hostname:            strings.TrimSpace(s.hostname),
-		Autologin:           s.autologin,
-		Groups:              s.defaults.UserGroups,
-		Language:            s.langList[s.langIdx],
-		Region:              krillTimezones[s.regionIdx].Region,
-		Zone:                krillTimezones[s.regionIdx].Zones[s.zoneIdx],
-		KbdModel:            s.defaults.KbdModel,
-		KbdLayout:           s.kbdList[s.kbdIdx],
+		FsType:              m.fsList[m.fsIdx],
+		Swap:                krillSwapChoices[m.swapIdx],
+		UnpackSource:        m.squashPath,
+		LiveMeta:            m.meta,
+		Fullname:            strings.TrimSpace(m.userInputs[userFieldFullname].Value()),
+		Login:               strings.TrimSpace(m.userInputs[userFieldLogin].Value()),
+		UserPass:            m.userInputs[userFieldUserPass].Value(),
+		RootPass:            m.userInputs[userFieldRootPass].Value(),
+		Hostname:            strings.TrimSpace(m.userInputs[userFieldHostname].Value()),
+		Autologin:           m.autologin,
+		Groups:              m.defaults.UserGroups,
+		Language:            m.langList[m.langIdx],
+		Region:              krillTimezones[m.regionIdx].Region,
+		Zone:                krillTimezones[m.regionIdx].Zones[m.zoneIdx],
+		KbdModel:            m.defaults.KbdModel,
+		KbdLayout:           m.kbdList[m.kbdIdx],
 		NetType:             netType,
-		NetIface:            strings.TrimSpace(s.netIface),
-		NetAddress:          strings.TrimSpace(s.netAddr),
-		NetNetmask:          strings.TrimSpace(s.netMask),
-		NetGateway:          strings.TrimSpace(s.netGateway),
-		NetDNS:              strings.TrimSpace(s.netDNS),
-		DistroID:            s.defaults.DistroID,
-		PkgManagerName:      s.pkgMgr,
-		InitramfsDriverName: s.initDrv,
+		NetIface:            strings.TrimSpace(m.netInputs[0].Value()),
+		NetAddress:          strings.TrimSpace(m.netInputs[1].Value()),
+		NetNetmask:          strings.TrimSpace(m.netInputs[2].Value()),
+		NetGateway:          strings.TrimSpace(m.netInputs[3].Value()),
+		NetDNS:              strings.TrimSpace(m.netInputs[4].Value()),
+		DistroID:            m.defaults.DistroID,
+		PkgManagerName:      m.pkgMgr,
+		InitramfsDriverName: m.initDrv,
 		TargetRoot:          DefaultKrillTarget,
 		LogPath:             DefaultKrillLog,
 	}
+	if plan.RootPass == "" {
+		plan.RootPass = plan.UserPass
+	}
 
-	if s.isEraseMode() {
+	if m.isEraseMode() {
 		plan.Mode = "erase"
-		plan.Device = s.disks[s.diskIdx].Path
+		plan.Device = m.disks[m.diskIdx].Path
 	} else {
 		plan.Mode = "replace"
-		rp := s.rootParts[s.rootPartIdx]
+		rp := m.rootParts[m.rootPartIdx]
 		plan.TargetPartition = rp.Path
 		plan.Device = rp.Disk
-		if IsUEFI() && runtime.GOARCH != "riscv64" && len(s.efiParts) > 0 {
-			plan.EspPartition = s.efiParts[s.efiPartIdx].Path
+		if IsUEFI() && runtime.GOARCH != "riscv64" && len(m.efiParts) > 0 {
+			plan.EspPartition = m.efiParts[m.efiPartIdx].Path
 		}
-		if s.homeIdx > 0 && s.homeIdx < len(s.homeChoices) {
-			plan.HomePartition = s.homeChoices[s.homeIdx]
+		if m.homeIdx > 0 && m.homeIdx < len(m.homeChoices) {
+			plan.HomePartition = m.homeChoices[m.homeIdx]
 		}
 	}
 
@@ -871,272 +1081,400 @@ func (s *krillTUIState) buildPlan() (*InstallPlan, error) {
 	return plan, nil
 }
 
-func (s *krillTUIState) render() {
-	var b strings.Builder
-	b.WriteString("\033[2J\033[H")
+// --- RENDERING LIPGLOSS (STILE CLASSICO KRILL CON CORNICE ARROTONDATA) ---
 
-	ver := s.opts.AppVersion
-	if ver == "" {
-		ver = "devel"
+func (m krillModel) windowWidth() int {
+	w := m.termWidth - 2
+	if w < krillMinWindowWidth {
+		w = krillMinWindowWidth
 	}
-	stepNames := []string{"1.Benvenuto", "2.Localizzazione", "3.Rete", "4.Disco", "5.Utente", "6.Riepilogo"}
-	var nav []string
-	for i, name := range stepNames {
-		if i == s.page {
-			nav = append(nav, "\033[1;33m["+name+"]\033[0m")
-		} else {
-			nav = append(nav, "\033[90m"+name+"\033[0m")
-		}
-	}
-
-	b.WriteString(fmt.Sprintf("\033[1;36mpenguins-eggs %s — Krill System Installer\033[0m  (%s | %s)\r\n",
-		ver, s.defaults.ProductName, firmwareLabel()))
-	b.WriteString(strings.Join(nav, "  ") + "\r\n")
-	b.WriteString(strings.Repeat("─", 76) + "\r\n\r\n")
-
-	row := func(idx int, label, val string) {
-		cursor := "  "
-		styleOn, styleOff := "", ""
-		if s.focus == idx {
-			cursor = "\033[1;33m▶ \033[0m"
-			styleOn = "\033[1;37m"
-			styleOff = "\033[0m"
-		}
-		b.WriteString(fmt.Sprintf("%s%-24s %s%s%s\r\n", cursor, label+":", styleOn, val, styleOff))
-	}
-
-	switch s.page {
-	case pageWelcome:
-		b.WriteString("Benvenuto nell'installatore di sistema \033[1mKrill\033[0m.\r\n\r\n")
-		b.WriteString(fmt.Sprintf("  Distribuzione:          %s (%s)\r\n", s.defaults.ProductName, runtime.GOARCH))
-		b.WriteString(fmt.Sprintf("  Modalità immagine:      %s\r\n", s.meta.Mode))
-		b.WriteString(fmt.Sprintf("  Immagine SquashFS:      %s\r\n", s.squashPath))
-		b.WriteString(fmt.Sprintf("  Firmware rilevato:      %s (tabella %s)\r\n\r\n", firmwareLabel(), DefaultTableType()))
-		row(0, "Lingua di sistema", "◀ "+s.langList[s.langIdx]+" ▶")
-
-	case pageLocation:
-		b.WriteString("Seleziona fuso orario e layout della tastiera:\r\n\r\n")
-		row(0, "Regione", "◀ "+krillTimezones[s.regionIdx].Region+" ▶")
-		row(1, "Fuso orario", "◀ "+krillTimezones[s.regionIdx].Zones[s.zoneIdx]+" ▶")
-		row(2, "Layout tastiera", "◀ "+s.kbdList[s.kbdIdx]+" ▶")
-
-	case pageNetwork:
-		b.WriteString("Configurazione di rete del sistema installato:\r\n\r\n")
-		netModeLabel := "DHCP (automatico)"
-		if s.netStatic {
-			netModeLabel = "IPv4 Statico"
-		}
-		row(0, "Metodo IPv4", "◀ "+netModeLabel+" ▶")
-		if s.netStatic {
-			row(1, "Interfaccia", "["+s.netIface+"]")
-			row(2, "Indirizzo IP", "["+s.netAddr+"]")
-			row(3, "Netmask", "["+s.netMask+"]")
-			row(4, "Gateway", "["+s.netGateway+"]")
-			row(5, "DNS", "["+s.netDNS+"]")
-		}
-
-	case pageStorage:
-		b.WriteString("Seleziona destinazione e filesystem per l'installazione:\r\n\r\n")
-		row(0, "Modalità disco", "◀ "+s.storageModes[s.storageModeIdx]+" ▶")
-		if s.isEraseMode() {
-			d := s.disks[s.diskIdx]
-			row(1, "Disco di destinazione", "◀ "+d.Label()+" ▶")
-			row(2, "Filesystem root", "◀ "+s.fsList[s.fsIdx]+" ▶")
-			row(3, "Swap", "◀ "+krillSwapChoices[s.swapIdx]+" ▶")
-			b.WriteString(fmt.Sprintf("\r\n  \033[1;31mATTENZIONE:\033[0m L'intero disco %s verrà riformattato (%s).\r\n", d.Path, DefaultTableType()))
-		} else {
-			rp := s.rootParts[s.rootPartIdx]
-			row(1, "Partizione Root (/)", "◀ "+rp.DisplayString()+" ▶")
-			nextIdx := 2
-			if IsUEFI() && runtime.GOARCH != "riscv64" {
-				ep := s.efiParts[s.efiPartIdx]
-				row(nextIdx, "Partizione EFI (ESP)", "◀ "+ep.DisplayString()+" ▶")
-				nextIdx++
-			}
-			row(nextIdx, "Partizione /home", "◀ "+s.homeChoices[s.homeIdx]+" ▶")
-			row(nextIdx+1, "Filesystem Root", "◀ "+s.fsList[s.fsIdx]+" ▶")
-		}
-
-	case pageUsers:
-		if s.meta.Mode != sys.ModeStandard {
-			b.WriteString("Immagine in modalità \033[1mclone\033[0m: gli account utente e /home verranno preservati.\r\n\r\n")
-			row(0, "Hostname", "["+s.hostname+"]")
-		} else {
-			b.WriteString("Configura l'account amministratore principale e il nome host:\r\n\r\n")
-			autoBox := "[ ] No"
-			if s.autologin {
-				autoBox = "[x] Sì"
-			}
-			rootMask := maskPassword(s.rootPass)
-			if s.rootPass == "" {
-				rootMask = "(uguale alla password utente)"
-			}
-			row(0, "Nome completo", "["+s.fullname+"]")
-			row(1, "Nome utente (login)", "["+s.login+"]")
-			row(2, "Password utente", "["+maskPassword(s.userPass)+"]")
-			row(3, "Password root", "["+rootMask+"]")
-			row(4, "Hostname", "["+s.hostname+"]")
-			row(5, "Login automatico", "◀ "+autoBox+" ▶")
-		}
-
-	case pageSummary:
-		b.WriteString("\033[1mRiepilogo del piano di installazione:\033[0m\r\n\r\n")
-		if s.isEraseMode() {
-			d := s.disks[s.diskIdx]
-			b.WriteString(fmt.Sprintf("  \033[41;97m CANCELLA DISCO: %s (%s) — TUTTI I DATI SARANNO ELIMINATI \033[0m\r\n", d.Path, d.Size))
-			b.WriteString(fmt.Sprintf("  Layout:         %s | Filesystem: %s | Swap: %s\r\n",
-				DefaultTableType(), s.fsList[s.fsIdx], krillSwapChoices[s.swapIdx]))
-		} else {
-			rp := s.rootParts[s.rootPartIdx]
-			b.WriteString(fmt.Sprintf("  \033[41;97m FORMATTA PARTIZIONE ROOT: %s (%s) \033[0m\r\n", rp.Path, s.fsList[s.fsIdx]))
-			if IsUEFI() && runtime.GOARCH != "riscv64" && len(s.efiParts) > 0 {
-				b.WriteString(fmt.Sprintf("  ESP UEFI:       %s\r\n", s.efiParts[s.efiPartIdx].Path))
-			}
-		}
-		b.WriteString(fmt.Sprintf("  Localizzazione: %s | %s/%s | tastiera %s\r\n",
-			s.langList[s.langIdx],
-			krillTimezones[s.regionIdx].Region,
-			krillTimezones[s.regionIdx].Zones[s.zoneIdx],
-			s.kbdList[s.kbdIdx]))
-		if s.meta.Mode == sys.ModeStandard {
-			b.WriteString(fmt.Sprintf("  Account:        %s (hostname: %s, autologin: %v)\r\n", s.login, s.hostname, s.autologin))
-		} else {
-			b.WriteString(fmt.Sprintf("  Account:        preservati da clone (hostname: %s)\r\n", s.hostname))
-		}
-		b.WriteString("\r\n")
-
-		noBtn := "  [ Annulla ]  "
-		yesBtn := "  [ CONFERMA E INSTALLA ]  "
-		if !s.confirmYes {
-			noBtn = "\033[7;1m" + noBtn + "\033[0m"
-		} else {
-			yesBtn = "\033[41;97;1m" + yesBtn + "\033[0m"
-		}
-		b.WriteString("  Procedere con l'installazione?   " + noBtn + "   " + yesBtn + "\r\n")
-	}
-
-	if s.err != "" {
-		b.WriteString(fmt.Sprintf("\r\n\033[1;31mErrore: %s\033[0m\r\n", s.err))
-	}
-
-	b.WriteString("\r\n" + strings.Repeat("─", 76) + "\r\n")
-	b.WriteString("\033[90m↑/↓: Campo | ←/→: Valore | Invio: Avanti | Esc: Indietro | Ctrl+C: Esci\033[0m")
-	os.Stdout.WriteString(b.String())
+	return w
 }
 
-// --- RAW TERMINAL IOCTL (PURA STDLIB LINUX, CGO_ENABLED=0) ---
+func (m krillModel) View() string {
+	title := krillTitleStyle.Render("KRILL TUI SYSTEM INSTALLER")
 
-func enableRawMode(fd int) (syscall.Termios, bool) {
-	var orig syscall.Termios
-	_, _, errno := syscall.Syscall6(
-		syscall.SYS_IOCTL,
-		uintptr(fd),
-		uintptr(syscall.TCGETS),
-		uintptr(unsafe.Pointer(&orig)),
-		0, 0, 0,
+	var inside string
+	switch m.state {
+	case stateWelcome:
+		inside = m.viewWelcome()
+	case stateLocation:
+		inside = m.viewLocation()
+	case stateKeyboard:
+		inside = m.viewKeyboard()
+	case stateNetwork:
+		inside = m.viewNetwork()
+	case stateDisk:
+		inside = m.viewDisk()
+	case stateUsers:
+		inside = m.viewUsers()
+	case stateSummary:
+		inside = m.viewSummary()
+	case stateInstall:
+		inside = m.viewInstall()
+	}
+
+	if m.errMsg != "" {
+		inside = lipgloss.JoinVertical(lipgloss.Left, inside, "", krillRedText.Render("Error: "+m.errMsg))
+	}
+
+	border := lipgloss.RoundedBorder()
+	if isBasicTTY() {
+		border = lipgloss.ASCIIBorder()
+	}
+	winStyle := lipgloss.NewStyle().
+		Border(border).
+		Height(13).
+		Padding(0, 1).
+		Width(m.windowWidth())
+
+	mainWindow := winStyle.Render(inside)
+	finalView := lipgloss.JoinVertical(lipgloss.Center, title, mainWindow)
+
+	var footer string
+	switch {
+	case m.state == stateSummary:
+		footer = "←/→ select option | Enter: confirm | Esc: back | Ctrl+C: quit"
+	case m.state != stateInstall:
+		footer = "Enter: continue | Esc: back | Ctrl+C: quit"
+	case !m.installDone:
+		footer = "Installation in progress — please wait and do not power off."
+	case m.installErr == nil && m.restartEnabled:
+		footer = "Space: toggle restart now | Enter: finish"
+	default:
+		footer = "Press Enter to finish."
+	}
+
+	return "\n" + finalView + "\n\n" + krillDim.Render(footer) + "\n"
+}
+
+func (m krillModel) renderSteps(current int) string {
+	steps := []string{"Welcome", "Location", "Keyboard", "Network", "Disk", "Users", "Summary", "Install"}
+	var rendered []string
+	for i, step := range steps {
+		if i == current {
+			rendered = append(rendered, krillCyan.Bold(true).Render(step))
+		} else {
+			rendered = append(rendered, krillDim.Render(step))
+		}
+	}
+	tabs := strings.Join(rendered, "  ")
+	ruleChar := "─"
+	if isBasicTTY() {
+		ruleChar = "-"
+	}
+	rule := krillDim.Render(strings.Repeat(ruleChar, lipgloss.Width(tabs)))
+	return lipgloss.JoinVertical(lipgloss.Left, tabs, rule)
+}
+
+func (m krillModel) selectorRow(active bool, width int, label, value string) string {
+	marker := "  "
+	if active {
+		if isBasicTTY() {
+			marker = krillCyan.Render("> ")
+		} else {
+			marker = krillCyan.Render("→ ")
+		}
+	}
+	lBrace, rBrace := "‹ ", " ›"
+	if isBasicTTY() {
+		lBrace, rBrace = "< ", " >"
+	}
+	return fmt.Sprintf("%s%-*s: %s", marker, width, label, krillCyan.Render(lBrace+value+rBrace))
+}
+
+func (m krillModel) viewWelcome() string {
+	stepsView := m.renderSteps(0)
+	ver := orStr(m.opts.AppVersion, "devel")
+
+	welcomeText := "Welcome to krill system installer\n"
+	installingText := fmt.Sprintf(
+		"We are installing %s (%s mode)\n Penguins-eggs %s on %s — Firmware: %s (%s)\n",
+		krillCyan.Render(m.defaults.ProductName),
+		krillGreen.Render(string(m.meta.Mode)),
+		krillCyan.Render(ver),
+		krillCyan.Render(runtime.GOARCH),
+		krillCyan.Render(firmwareLabel()),
+		DefaultTableType(),
 	)
-	if errno != 0 {
-		return orig, false
-	}
+	langRow := m.selectorRow(true, 10, "Language", m.langList[m.langIdx])
+	help := krillDim.Render("\n←/→ change language")
 
-	raw := orig
-	raw.Iflag &^= syscall.BRKINT | syscall.ICRNL | syscall.INPCK | syscall.ISTRIP | syscall.IXON
-	raw.Oflag &^= syscall.OPOST
-	raw.Cflag |= syscall.CS8
-	raw.Lflag &^= syscall.ECHO | syscall.ICANON | syscall.IEXTEN | syscall.ISIG
-	raw.Cc[syscall.VMIN] = 1
-	raw.Cc[syscall.VTIME] = 0
-
-	_, _, errno = syscall.Syscall6(
-		syscall.SYS_IOCTL,
-		uintptr(fd),
-		uintptr(syscall.TCSETS),
-		uintptr(unsafe.Pointer(&raw)),
-		0, 0, 0,
-	)
-	return orig, errno == 0
+	mainContent := lipgloss.JoinVertical(lipgloss.Left, welcomeText, installingText, langRow, help)
+	return lipgloss.JoinVertical(lipgloss.Left, stepsView, "", mainContent)
 }
 
-func restoreRawMode(fd int, orig syscall.Termios) {
-	_, _, _ = syscall.Syscall6(
-		syscall.SYS_IOCTL,
-		uintptr(fd),
-		uintptr(syscall.TCSETS),
-		uintptr(unsafe.Pointer(&orig)),
-		0, 0, 0,
-	)
+func (m krillModel) viewLocation() string {
+	stepsView := m.renderSteps(1)
+	region := krillTimezones[m.regionIdx].Region
+	zone := krillTimezones[m.regionIdx].Zones[m.zoneIdx]
+
+	row1 := m.selectorRow(m.locFocus == 0, 10, "Region", region)
+	row2 := m.selectorRow(m.locFocus == 1, 10, "Zone", zone)
+	help := krillDim.Render("\n↑/↓ select field | ←/→ change value")
+
+	mainContent := lipgloss.JoinVertical(lipgloss.Left, row1, row2, help)
+	return lipgloss.JoinVertical(lipgloss.Left, stepsView, "", mainContent)
 }
 
-func readKeyEvent(f *os.File) (keyEvent, error) {
-	var buf [8]byte
-	n, err := f.Read(buf[:])
-	if err != nil {
-		return keyEvent{}, err
-	}
-	if n == 0 {
-		return keyEvent{kind: keyUnknown}, nil
+func (m krillModel) viewKeyboard() string {
+	stepsView := m.renderSteps(2)
+	modelTxt := fmt.Sprintf("  %-10s: %s", "Model", krillCyan.Render(orStr(m.defaults.KbdModel, "pc105")))
+	layoutRow := m.selectorRow(true, 10, "Layout", m.kbdList[m.kbdIdx])
+	help := krillDim.Render("\n←/→ change layout ('us' is the safe default)")
+
+	mainContent := lipgloss.JoinVertical(lipgloss.Left, modelTxt, layoutRow, help)
+	return lipgloss.JoinVertical(lipgloss.Left, stepsView, "", mainContent)
+}
+
+func (m krillModel) viewNetwork() string {
+	stepsView := m.renderSteps(3)
+
+	typeVal := "dhcp"
+	if m.netStatic {
+		typeVal = "static"
 	}
 
-	switch buf[0] {
-	case 3: // Ctrl+C
-		return keyEvent{kind: keyCtrlC}, nil
-	case '\r', '\n':
-		return keyEvent{kind: keyEnter}, nil
-	case '\t':
-		return keyEvent{kind: keyTab}, nil
-	case 127, 8:
-		return keyEvent{kind: keyBackspace}, nil
-	case ' ':
-		return keyEvent{kind: keySpace, ch: ' '}, nil
-	case 0x1b:
-		if n == 1 {
-			return keyEvent{kind: keyEsc}, nil
-		}
-		if n >= 3 && (buf[1] == '[' || buf[1] == 'O') {
-			switch buf[2] {
-			case 'A':
-				return keyEvent{kind: keyUp}, nil
-			case 'B':
-				return keyEvent{kind: keyDown}, nil
-			case 'C':
-				return keyEvent{kind: keyRight}, nil
-			case 'D':
-				return keyEvent{kind: keyLeft}, nil
-			case 'Z': // Shift+Tab
-				return keyEvent{kind: keyUp}, nil
+	var rows []string
+	rows = append(rows, m.selectorRow(m.netFocus == 0, 12, "IPv4 method", typeVal))
+
+	if m.netStatic {
+		labels := []string{"Interface", "IP address", "Netmask", "Gateway", "DNS"}
+		for i, lbl := range labels {
+			marker := "  "
+			if m.netFocus == i+1 {
+				if isBasicTTY() {
+					marker = krillCyan.Render("> ")
+				} else {
+					marker = krillCyan.Render("→ ")
+				}
 			}
+			rows = append(rows, fmt.Sprintf("%s%-12s: %s", marker, lbl, m.netInputs[i].View()))
 		}
-		return keyEvent{kind: keyEsc}, nil
+		rows = append(rows, krillDim.Render("\n↑/↓ move between fields | type to edit"))
+	} else {
+		rows = append(rows,
+			fmt.Sprintf("  %-12s: %s", "Interface", krillGreen.Render(orStr(m.defaults.NetIface, "eth0"))),
+			fmt.Sprintf("  %-12s: %s", "Live IP", krillGreen.Render(orStr(m.defaults.NetAddress, "dhcp (auto)"))),
+			fmt.Sprintf("  %-12s: %s", "DNS", krillGreen.Render(orStr(m.defaults.NetDNS, "auto"))),
+			krillDim.Render("\nDetected from the live system: the installed system will use DHCP."),
+			krillDim.Render("←/→ on 'IPv4 method' to configure a static IPv4 address."),
+		)
 	}
 
-	r, _ := utf8.DecodeRune(buf[:n])
-	if r != utf8.RuneError {
-		return keyEvent{kind: keyRune, ch: r}, nil
-	}
-	return keyEvent{kind: keyUnknown}, nil
+	mainContent := lipgloss.JoinVertical(lipgloss.Left, rows...)
+	return lipgloss.JoinVertical(lipgloss.Left, stepsView, "", mainContent)
 }
 
-// --- PROGRESS & HELPERS ---
+func (m krillModel) viewDisk() string {
+	stepsView := m.renderSteps(4)
+
+	var rows []string
+	rows = append(rows, fmt.Sprintf("  Firmware: %s (partition table: %s)", krillCyan.Render(firmwareLabel()), krillCyan.Render(DefaultTableType())), "")
+	rows = append(rows, m.selectorRow(m.diskFocus == 0, 22, "Installation mode", m.storageModes[m.storageModeIdx]))
+
+	if m.isEraseMode() {
+		d := m.disks[m.diskIdx]
+		rows = append(rows,
+			m.selectorRow(m.diskFocus == 1, 22, "Installation device", d.Label()),
+			m.selectorRow(m.diskFocus == 2, 22, "Filesystem", m.fsList[m.fsIdx]),
+			m.selectorRow(m.diskFocus == 3, 22, "User swap choice", krillSwapChoices[m.swapIdx]),
+			krillDim.Render("\n↑/↓ select field | ←/→ change value"),
+			krillRedBanner.Render(fmt.Sprintf(" (*) WARNING: ALL DATA ON %s (%s) WILL BE ERASED! ", d.Path, d.Size)),
+		)
+	} else {
+		rp := m.rootParts[m.rootPartIdx]
+		rows = append(rows, m.selectorRow(m.diskFocus == 1, 22, "Target partition (/)", rp.DisplayString()))
+		nextIdx := 2
+		if IsUEFI() && runtime.GOARCH != "riscv64" {
+			ep := m.efiParts[m.efiPartIdx]
+			rows = append(rows, m.selectorRow(m.diskFocus == nextIdx, 22, "ESP (/boot/efi)", ep.DisplayString()))
+			nextIdx++
+		}
+		rows = append(rows,
+			m.selectorRow(m.diskFocus == nextIdx, 22, "Home partition (/home)", m.homeChoices[m.homeIdx]),
+			m.selectorRow(m.diskFocus == nextIdx+1, 22, "Root filesystem", m.fsList[m.fsIdx]),
+			krillDim.Render("\n↑/↓ select field | ←/→ change value"),
+			krillOrangeWarn.Render(fmt.Sprintf("(*) Only Root partition %s will be FORMATTED (%s); other partitions are preserved.", rp.Path, m.fsList[m.fsIdx])),
+		)
+	}
+
+	mainContent := lipgloss.JoinVertical(lipgloss.Left, rows...)
+	return lipgloss.JoinVertical(lipgloss.Left, stepsView, "", mainContent)
+}
+
+func (m krillModel) viewUsers() string {
+	stepsView := m.renderSteps(5)
+
+	arrow := "→ "
+	if isBasicTTY() {
+		arrow = "> "
+	}
+
+	if m.meta.Mode != sys.ModeStandard {
+		rows := []string{
+			fmt.Sprintf("Live image in %s mode: existing user accounts and /home will be preserved.", krillGreen.Render(string(m.meta.Mode))),
+			"",
+			fmt.Sprintf("%s%-14s: %s", krillCyan.Render(arrow), "Hostname", m.userInputs[userFieldHostname].View()),
+			krillDim.Render("\nType to edit hostname | Enter: continue to Summary"),
+		}
+		mainContent := lipgloss.JoinVertical(lipgloss.Left, rows...)
+		return lipgloss.JoinVertical(lipgloss.Left, stepsView, "", mainContent)
+	}
+
+	labels := []string{"Full name", "Login", "User password", "Root password", "Hostname"}
+	var rows []string
+	for i, label := range labels {
+		marker := "  "
+		if m.userFocus == i {
+			marker = krillCyan.Render(arrow)
+		}
+		rows = append(rows, fmt.Sprintf("%s%-14s: %s", marker, label, m.userInputs[i].View()))
+	}
+
+	checkbox := "[ ]"
+	if m.autologin {
+		checkbox = "[x]"
+	}
+	autoMarker := "  "
+	if m.userFocus == userFieldAutologin {
+		autoMarker = krillCyan.Render(arrow)
+	}
+	rows = append(rows, fmt.Sprintf("%s%s autologin (space to toggle)", autoMarker, krillCyan.Render(checkbox)))
+	rows = append(rows, krillDim.Render("\n↑/↓ move between fields | type to edit"))
+
+	mainContent := lipgloss.JoinVertical(lipgloss.Left, rows...)
+	return lipgloss.JoinVertical(lipgloss.Left, stepsView, "", mainContent)
+}
+
+func (m krillModel) viewSummary() string {
+	stepsView := m.renderSteps(6)
+
+	login := strings.TrimSpace(m.userInputs[userFieldLogin].Value())
+	hostname := strings.TrimSpace(m.userInputs[userFieldHostname].Value())
+	userMask := maskPassword(m.userInputs[userFieldUserPass].Value())
+	rootVal := m.userInputs[userFieldRootPass].Value()
+	if rootVal == "" {
+		rootVal = m.userInputs[userFieldUserPass].Value()
+	}
+	rootMask := maskPassword(rootVal)
+
+	row1 := fmt.Sprintf("Installing %s (%s)", krillGreen.Render(m.defaults.ProductName), krillCyan.Render(firmwareLabel()))
+	row2 := fmt.Sprintf("Account: user %s (pwd %s) · root (pwd %s) · hostname %s",
+		krillGreen.Render(login),
+		krillGreen.Render(userMask),
+		krillGreen.Render(rootMask),
+		krillGreen.Render(hostname))
+	if m.meta.Mode != sys.ModeStandard {
+		row2 = fmt.Sprintf("Accounts: preserved from %s · hostname %s",
+			krillGreen.Render(string(m.meta.Mode)),
+			krillGreen.Render(hostname))
+	}
+	row3 := fmt.Sprintf("Locale:  %s · timezone %s/%s · keyboard %s",
+		krillGreen.Render(m.langList[m.langIdx]),
+		krillGreen.Render(krillTimezones[m.regionIdx].Region),
+		krillGreen.Render(krillTimezones[m.regionIdx].Zones[m.zoneIdx]),
+		krillGreen.Render(m.kbdList[m.kbdIdx]))
+
+	netDesc := "dhcp"
+	if m.netStatic {
+		netDesc = "static " + strings.TrimSpace(m.netInputs[1].Value())
+	}
+	row4 := fmt.Sprintf("Storage: %s · fs %s · swap %s · network %s",
+		krillGreen.Render(m.storageModes[m.storageModeIdx]),
+		krillGreen.Render(m.fsList[m.fsIdx]),
+		krillGreen.Render(krillSwapChoices[m.swapIdx]),
+		krillGreen.Render(netDesc))
+
+	var warnBox string
+	yesText := "[ YES, erase disk and install ]"
+	if m.isEraseMode() {
+		d := m.disks[m.diskIdx]
+		warnBox = krillRedBanner.Render(fmt.Sprintf(" WARNING: ALL DATA ON %s (%s) WILL BE PERMANENTLY ERASED! ", d.Path, d.Size))
+	} else {
+		rp := m.rootParts[m.rootPartIdx]
+		yesText = "[ YES, format root partition and install ]"
+		homeNote := ""
+		if m.homeIdx > 0 && m.homeIdx < len(m.homeChoices) {
+			homeNote = fmt.Sprintf(" (/home on %s preserved)", m.homeChoices[m.homeIdx])
+		}
+		warnBox = krillRedBanner.Render(fmt.Sprintf(" WARNING: PARTITION %s WILL BE FORMATTED (%s)!%s ", rp.Path, m.fsList[m.fsIdx], homeNote))
+	}
+
+	arrow := "→ "
+	if isBasicTTY() {
+		arrow = "> "
+	}
+
+	var noOpt, yesOpt string
+	if m.confirmChoice == 0 {
+		noOpt = krillCyan.Bold(true).Render(arrow + "[ No, cancel and go back ]")
+		yesOpt = krillDim.Render("  " + yesText)
+	} else {
+		noOpt = krillDim.Render("  [ No, cancel and go back ]")
+		yesOpt = krillRedBanner.Render(" " + arrow + yesText + " ")
+	}
+	optsRow := fmt.Sprintf("%s    %s", noOpt, yesOpt)
+
+	mainContent := lipgloss.JoinVertical(lipgloss.Left, row1, row2, row3, row4, "", warnBox, "", optsRow)
+	return lipgloss.JoinVertical(lipgloss.Left, stepsView, "", mainContent)
+}
+
+func (m krillModel) viewInstall() string {
+	stepsView := m.renderSteps(7)
+	header := fmt.Sprintf("Installing: %s\n", krillCyan.Render(m.defaults.ProductName))
+
+	spin := m.spinner.View()
+	stepMsg := krillCyan.Render(m.installMsg)
+	if m.installTotal > 0 && !m.installDone {
+		stepMsg = krillCyan.Render(fmt.Sprintf("[%d/%d] %s", m.installStep, m.installTotal, m.installMsg))
+	}
+
+	if m.installDone {
+		if m.installErr != nil {
+			if isBasicTTY() {
+				spin = "X"
+			} else {
+				spin = "✗"
+			}
+			stepMsg = krillRedBanner.Render(" " + m.installMsg + " ")
+		} else {
+			if isBasicTTY() {
+				spin = "*"
+			} else {
+				spin = "✓"
+			}
+			stepMsg = krillGreen.Bold(true).Render(m.installMsg)
+		}
+	}
+
+	stepInfo := fmt.Sprintf("Step: %s %s\n", stepMsg, spin)
+	progBar := m.progress.ViewAs(m.percent)
+
+	extra := ""
+	if m.installDone && m.installErr != nil {
+		extra = "\n" + krillDim.Render(fmt.Sprintf("See %s for full installation logs.", DefaultKrillLog))
+	} else if m.installDone && m.installErr == nil {
+		note := krillDim.Render(fmt.Sprintf("Remove the live medium before rebooting (log saved to %s).", DefaultKrillLog))
+		if m.restartEnabled {
+			checkbox := "[ ]"
+			if m.restartChecked {
+				checkbox = "[x]"
+			}
+			extra = fmt.Sprintf("\n%s\n\n%s Restart system now", note, krillCyan.Render(checkbox))
+		} else {
+			extra = "\n" + note
+		}
+	}
+
+	mainContent := lipgloss.JoinVertical(lipgloss.Left, header, stepInfo, progBar, extra)
+	return lipgloss.JoinVertical(lipgloss.Left, stepsView, "", mainContent)
+}
+
+// --- PROGRESS CONSOLE (--unattended) & HELPERS ---
 
 func printConsoleProgress(ev ProgressEvent) {
 	fmt.Printf("[Krill %2d/%2d] %s\n", ev.Step, ev.Total, ev.Message)
-}
-
-func printTUIProgressBar(ev ProgressEvent) {
-	const width = 28
-	filled := 0
-	if ev.Total > 0 {
-		filled = (ev.Step * width) / ev.Total
-	}
-	if filled > width {
-		filled = width
-	}
-	bar := strings.Repeat("#", filled) + strings.Repeat("-", width-filled)
-	pct := 0
-	if ev.Total > 0 {
-		pct = (ev.Step * 100) / ev.Total
-	}
-	fmt.Printf("  [%s] %3d%% (%d/%d) %s\n", bar, pct, ev.Step, ev.Total, ev.Message)
 }
 
 func firmwareLabel() string {
@@ -1149,7 +1487,7 @@ func firmwareLabel() string {
 func maskPassword(s string) string {
 	n := utf8.RuneCountInString(s)
 	if n == 0 {
-		return ""
+		return "(empty)"
 	}
 	return strings.Repeat("*", n)
 }

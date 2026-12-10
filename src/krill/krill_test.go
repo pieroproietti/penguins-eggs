@@ -703,3 +703,49 @@ func TestGarudaDracutInCalamaresAndKrillFinalizer(t *testing.T) {
 		t.Fatalf("parametri GRUB validi alterati:\n%s", string(cleanedGrub))
 	}
 }
+
+func TestKrillBubbleTeaModelScreensAndInstallFlow(t *testing.T) {
+	squash := filepath.Join(t.TempDir(), "filesystem.squashfs")
+	if err := os.WriteFile(squash, []byte("fake-squashfs"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := newKrillModel(KrillOptions{
+		SquashPath: squash,
+		AppVersion: "26.12.10",
+		Hostname:   "garuda-test",
+	})
+	if err != nil {
+		// Su runner CI containerizzati senza block device installabili saltiamo il test TUI
+		if strings.Contains(err.Error(), "nessun disco") {
+			t.Skipf("nessun disco rilevato nell'ambiente di test: %v", err)
+		}
+		t.Fatalf("newKrillModel: %v", err)
+	}
+
+	// Verifica rendering di tutte le schermate Lipgloss
+	for _, st := range []krillPage{
+		stateWelcome, stateLocation, stateKeyboard, stateNetwork,
+		stateDisk, stateUsers, stateSummary, stateInstall,
+	} {
+		m.state = st
+		out := m.View()
+		if !strings.Contains(out, "KRILL TUI SYSTEM INSTALLER") {
+			t.Fatalf("titolo mancante nello stato %d:\n%s", st, out)
+		}
+	}
+
+	// Verifica avanzamento barra e completamento nello step Install
+	m.state = stateInstall
+	updated, _ := m.Update(krillInstallProgressMsg{Step: 3, Total: 6, Message: "Extracting SquashFS..."})
+	m = updated.(krillModel)
+	if m.percent != 0.5 || !strings.Contains(m.View(), "Extracting SquashFS...") {
+		t.Fatalf("aggiornamento progresso TUI errato: percent=%v", m.percent)
+	}
+
+	updated, _ = m.Update(krillInstallDoneMsg{err: nil})
+	m = updated.(krillModel)
+	if !m.installDone || m.percent != 1.0 || !strings.Contains(m.View(), "Restart system now") {
+		t.Fatalf("schermata finale Install inattesa:\n%s", m.View())
+	}
+}

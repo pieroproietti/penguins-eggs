@@ -7,12 +7,66 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"syscall"
-	"unicode/utf8"
 
 	"penguins-eggs/src/config"
 	"penguins-eggs/src/krill"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
+
+const (
+	cfgTabSettings = iota
+	cfgTabExcludes
+	cfgTabSave
+	cfgTabCount
+)
+
+const (
+	cfgFieldUser = iota
+	cfgFieldPassword
+	cfgFieldAlgorithm
+	cfgFieldLevel
+	cfgFieldISOPrefix
+	cfgFieldRamMode
+	cfgFieldInstaller
+	cfgFieldCount
+)
+
+var (
+	cfgTitleStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#C59B27")).Bold(true).MarginBottom(1)
+	cfgCyan       = lipgloss.NewStyle().Foreground(lipgloss.Color("#00FFFF"))
+	cfgRed        = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555")).Bold(true)
+	cfgDim        = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
+	cfgWindow     = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			Height(13).
+			Padding(0, 1)
+
+	cfgAlgorithms = []string{"zstd", "xz", "gzip"}
+	cfgInstallers = []string{"krill", "calamares"}
+)
+
+type cfgEditorDoneMsg struct{}
+
+type configModel struct {
+	base      config.Settings
+	tab       int
+	termWidth int
+
+	focus        int
+	inputs       []textinput.Model // 0=User, 1=Password, 2=Level, 3=ISOPrefix
+	algoIdx      int
+	ramMode      bool
+	installerIdx int
+
+	saveFocus int
+	saveErr   string
+
+	saved    bool
+	quitting bool
+}
 
 func runConfig(args []string) int {
 	fs := flag.NewFlagSet("config", flag.ContinueOnError)
@@ -43,22 +97,22 @@ func runConfig(args []string) int {
 		return 1
 	}
 
-	fd := int(os.Stdin.Fd())
-	orig, ok := enableCmdRawMode(fd)
-	if !ok {
+	if !isStdinTTY() {
 		printConfigSummary(cfg)
 		fmt.Fprintln(os.Stderr, "Terminale non interattivo: modifica direttamente "+config.CustomYAMLPath)
 		return 1
 	}
-	defer restoreCmdRawMode(fd, orig)
 
-	saved, err := runInteractiveConfigTUI(fd, orig, cfg)
-	fmt.Print("\x1b[2J\x1b[H")
+	m := newConfigModel(cfg)
+	p := tea.NewProgram(m, tea.WithAltScreen())
+	final, err := p.Run()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Errore config: %v\n", err)
 		return 1
 	}
-	if saved {
+
+	fm := final.(configModel)
+	if fm.saved {
 		fmt.Printf("==> Configurazione salvata in %s\n", config.CustomYAMLPath)
 	} else {
 		fmt.Println("==> Uscita senza modifiche.")
@@ -84,275 +138,411 @@ func printConfigSummary(s config.Settings) {
 	fmt.Printf("Installer:        %s\n", s.Installer)
 }
 
-func runInteractiveConfigTUI(fd int, origTermios interface{}, state config.Settings) (bool, error) {
-	_ = origTermios
-	algos := []string{"zstd", "xz", "gzip"}
-	installers := []string{"krill", "calamares"}
+func cfgInputIdx(field int) int {
+	switch field {
+	case cfgFieldUser:
+		return 0
+	case cfgFieldPassword:
+		return 1
+	case cfgFieldLevel:
+		return 2
+	case cfgFieldISOPrefix:
+		return 3
+	}
+	return -1
+}
+
+func newConfigModel(state config.Settings) configModel {
+	inputs := make([]textinput.Model, 4)
+	for i := range inputs {
+		inputs[i] = textinput.New()
+		inputs[i].Prompt = ""
+		inputs[i].CharLimit = 64
+		inputs[i].Width = 32
+	}
+	inputs[0].SetValue(state.User)
+	inputs[0].Focus()
+	inputs[1].SetValue(state.Password)
+
+	lvl := state.CompressionLevel
+	if lvl <= 0 {
+		lvl = 3
+	}
+	inputs[2].SetValue(strconv.Itoa(lvl))
+	inputs[3].SetValue(state.ISOPrefix)
 
 	algoIdx := 0
-	for i, a := range algos {
+	for i, a := range cfgAlgorithms {
 		if a == state.CompressionAlgo {
 			algoIdx = i
 			break
 		}
 	}
+
 	instIdx := 0
-	for i, inst := range installers {
+	for i, inst := range cfgInstallers {
 		if inst == state.Installer {
 			instIdx = i
 			break
 		}
 	}
 
-	levelStr := strconv.Itoa(state.CompressionLevel)
-	if state.CompressionLevel <= 0 {
-		levelStr = "3"
-	}
-
-	tab := 0 // 0=Settings, 1=Excludes, 2=Save
-	focus := 0
-	saveFocus := 0
-	statusErr := ""
-
-	const settingsCount = 7
-
-	render := func() {
-		var b strings.Builder
-		b.WriteString("\x1b[2J\x1b[H")
-		b.WriteString("\x1b[1;33mpenguins-eggs configuration\x1b[0m\r\n\r\n")
-
-		tabNames := []string{"Settings", "Excludes", "Save"}
-		for i, t := range tabNames {
-			if i == tab {
-				b.WriteString(fmt.Sprintf(" \x1b[1;30;46m %s \x1b[0m ", t))
-			} else {
-				b.WriteString(fmt.Sprintf(" \x1b[90m[%s]\x1b[0m ", t))
-			}
-		}
-		b.WriteString("\r\n\r\n")
-
-		switch tab {
-		case 0:
-			rows := []struct {
-				label string
-				val   string
-			}{
-				{"Live User", state.User},
-				{"Live Password", state.Password},
-				{"Algorithm", fmt.Sprintf("‹ %s ›", algos[algoIdx])},
-				{"Level (zstd)", levelStr},
-				{"ISO Prefix", displayOrAuto(state.ISOPrefix)},
-				{"RAM Mode", fmt.Sprintf("‹ %s ›", enabledLabel(state.RamMode))},
-				{"Installer", fmt.Sprintf("‹ %s ›", installers[instIdx])},
-			}
-			for i, r := range rows {
-				mark := "  "
-				if i == focus {
-					mark = "\x1b[1;36m→ \x1b[0m"
-				}
-				b.WriteString(fmt.Sprintf("%s%-15s : %s\r\n", mark, r.label, r.val))
-			}
-			b.WriteString("\r\n\x1b[90mTab: cambia scheda · ↑/↓: sposta · ←/→: cambia opzione · digita per modificare · Esc: esci\x1b[0m\r\n")
-
-		case 1:
-			b.WriteString(fmt.Sprintf("  File esclusioni: \x1b[36m%s\x1b[0m\r\n\r\n", config.CustomExcludePath))
-			if raw, err := os.ReadFile(config.CustomExcludePath); err != nil {
-				b.WriteString("  \x1b[90m(file non ancora presente — verrà creato alla prima modifica)\x1b[0m\r\n")
-			} else {
-				shown := 0
-				for _, ln := range strings.Split(string(raw), "\n") {
-					ln = strings.TrimSpace(ln)
-					if ln == "" || strings.HasPrefix(ln, "#") {
-						continue
-					}
-					b.WriteString(fmt.Sprintf("    %s\r\n", ln))
-					shown++
-					if shown >= 8 {
-						b.WriteString("    ...\r\n")
-						break
-					}
-				}
-				if shown == 0 {
-					b.WriteString("  \x1b[90m(nessun pattern attivo impostato)\x1b[0m\r\n")
-				}
-			}
-			b.WriteString("\r\n  Premi \x1b[1;36mInvio\x1b[0m per aprire nell'editor ($EDITOR / nano / vi)\r\n")
-			b.WriteString("\r\n\x1b[90mTab: cambia scheda · Invio: apri editor · Esc: esci\x1b[0m\r\n")
-
-		case 2:
-			opts := []string{"Save and exit", "Exit without saving"}
-			for i, o := range opts {
-				if i == saveFocus {
-					b.WriteString(fmt.Sprintf("  \x1b[1;36m→ %s\x1b[0m\r\n", o))
-				} else {
-					b.WriteString(fmt.Sprintf("    %s\r\n", o))
-				}
-			}
-			if statusErr != "" {
-				b.WriteString(fmt.Sprintf("\r\n  \x1b[31m%s\x1b[0m\r\n", statusErr))
-			}
-			b.WriteString("\r\n\x1b[90mTab: cambia scheda · ↑/↓: seleziona · Invio: conferma\x1b[0m\r\n")
-		}
-
-		fmt.Print(b.String())
-	}
-
-	editText := func(fn func(string) string) {
-		switch focus {
-		case 0:
-			state.User = fn(state.User)
-		case 1:
-			state.Password = fn(state.Password)
-		case 3:
-			levelStr = fn(levelStr)
-		case 4:
-			state.ISOPrefix = fn(state.ISOPrefix)
-		}
-	}
-
-	for {
-		render()
-		ev, err := readCmdKey(os.Stdin)
-		if err != nil {
-			return false, err
-		}
-
-		switch ev.kind {
-		case cmdKeyCtrlC, cmdKeyEsc:
-			return false, nil
-		case cmdKeyTab:
-			tab = (tab + 1) % 3
-			continue
-		case cmdKeyShiftTab:
-			tab = (tab + 2) % 3
-			continue
-		}
-
-		switch tab {
-		case 0:
-			switch ev.kind {
-			case cmdKeyUp:
-				focus = (focus - 1 + settingsCount) % settingsCount
-			case cmdKeyDown, cmdKeyEnter:
-				focus = (focus + 1) % settingsCount
-			case cmdKeyLeft:
-				switch focus {
-				case 2:
-					algoIdx = (algoIdx - 1 + len(algos)) % len(algos)
-				case 5:
-					state.RamMode = !state.RamMode
-				case 6:
-					instIdx = (instIdx - 1 + len(installers)) % len(installers)
-				}
-			case cmdKeyRight:
-				switch focus {
-				case 2:
-					algoIdx = (algoIdx + 1) % len(algos)
-				case 5:
-					state.RamMode = !state.RamMode
-				case 6:
-					instIdx = (instIdx + 1) % len(installers)
-				}
-			case cmdKeyBackspace:
-				editText(dropLastRune)
-			case cmdKeyRune:
-				if focus == 3 && (ev.ch < '0' || ev.ch > '9') {
-					continue
-				}
-				editText(func(cur string) string { return cur + string(ev.ch) })
-			}
-
-		case 1:
-			if ev.kind == cmdKeyEnter {
-				openExcludeEditor(fd)
-			}
-
-		case 2:
-			switch ev.kind {
-			case cmdKeyUp, cmdKeyDown:
-				saveFocus = 1 - saveFocus
-			case cmdKeyEnter:
-				if saveFocus == 1 {
-					return false, nil
-				}
-				state.CompressionAlgo = algos[algoIdx]
-				if lvl, convErr := strconv.Atoi(strings.TrimSpace(levelStr)); convErr == nil && lvl > 0 {
-					state.CompressionLevel = lvl
-				} else {
-					state.CompressionLevel = 3
-				}
-				state.Installer = installers[instIdx]
-				if strings.TrimSpace(state.User) == "" {
-					state.User = "live"
-				}
-				if state.Password == "" {
-					state.Password = "evolution"
-				}
-				if sErr := config.Save(state); sErr != nil {
-					statusErr = sErr.Error()
-					continue
-				}
-				return true, nil
-			}
-		}
+	return configModel{
+		base:         state,
+		inputs:       inputs,
+		algoIdx:      algoIdx,
+		ramMode:      state.RamMode,
+		installerIdx: instIdx,
 	}
 }
 
-func openExcludeEditor(fd int) {
-	if _, err := os.Stat(config.CustomExcludePath); os.IsNotExist(err) {
-		_ = os.MkdirAll("/etc/penguins-eggs.d", 0755)
-		_ = os.WriteFile(config.CustomExcludePath, []byte(config.DefaultExcludeTemplate()), 0644)
+func (m configModel) Init() tea.Cmd {
+	return textinput.Blink
+}
+
+func (m configModel) showLevel() bool {
+	return cfgAlgorithms[m.algoIdx] == "zstd"
+}
+
+func (m configModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.termWidth = msg.Width
+		return m, nil
+
+	case cfgEditorDoneMsg:
+		return m, nil
+
+	case tea.KeyMsg:
+		key := msg.String()
+		switch key {
+		case "ctrl+c", "esc":
+			m.quitting = true
+			return m, tea.Quit
+		case "tab":
+			m.tab = (m.tab + 1) % cfgTabCount
+			return m, m.onTabSwitch()
+		case "shift+tab":
+			m.tab = (m.tab - 1 + cfgTabCount) % cfgTabCount
+			return m, m.onTabSwitch()
+		}
+
+		switch m.tab {
+		case cfgTabSettings:
+			return m.updateSettings(msg)
+		case cfgTabExcludes:
+			return m.updateExcludes(key)
+		case cfgTabSave:
+			return m.updateSave(key)
+		}
+	}
+	return m, nil
+}
+
+func (m *configModel) onTabSwitch() tea.Cmd {
+	m.focus = 0
+	m.saveFocus = 0
+	m.saveErr = ""
+	for i := range m.inputs {
+		m.inputs[i].Blur()
+	}
+	if m.tab == cfgTabSettings {
+		return m.inputs[0].Focus()
+	}
+	return nil
+}
+
+func (m *configModel) focusField(idx, direction int) tea.Cmd {
+	m.focus = (idx + cfgFieldCount) % cfgFieldCount
+	for {
+		if m.focus == cfgFieldLevel && !m.showLevel() {
+			m.focus = (m.focus + direction + cfgFieldCount) % cfgFieldCount
+			continue
+		}
+		break
+	}
+	for i := range m.inputs {
+		m.inputs[i].Blur()
+	}
+	if ii := cfgInputIdx(m.focus); ii >= 0 {
+		return m.inputs[ii].Focus()
+	}
+	return nil
+}
+
+func (m configModel) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	switch key {
+	case "up":
+		return m, m.focusField(m.focus-1, -1)
+	case "down", "enter":
+		return m, m.focusField(m.focus+1, 1)
+	case "left", "right":
+		delta := 1
+		if key == "left" {
+			delta = -1
+		}
+		switch m.focus {
+		case cfgFieldAlgorithm:
+			m.algoIdx = (m.algoIdx + delta + len(cfgAlgorithms)) % len(cfgAlgorithms)
+			return m, nil
+		case cfgFieldRamMode:
+			m.ramMode = !m.ramMode
+			return m, nil
+		case cfgFieldInstaller:
+			m.installerIdx = (m.installerIdx + delta + len(cfgInstallers)) % len(cfgInstallers)
+			return m, nil
+		}
 	}
 
-	editor := strings.TrimSpace(os.Getenv("EDITOR"))
-	if editor == "" {
-		for _, cand := range []string{"nano", "vim", "vi"} {
-			if p, err := exec.LookPath(cand); err == nil {
-				editor = p
+	if ii := cfgInputIdx(m.focus); ii >= 0 {
+		if m.focus == cfgFieldLevel && len(msg.Runes) == 1 && (msg.Runes[0] < '0' || msg.Runes[0] > '9') {
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.inputs[ii], cmd = m.inputs[ii].Update(msg)
+		return m, cmd
+	}
+	return m, nil
+}
+
+func (m configModel) updateExcludes(key string) (tea.Model, tea.Cmd) {
+	if key == "enter" {
+		if _, err := os.Stat(config.CustomExcludePath); os.IsNotExist(err) {
+			_ = os.MkdirAll("/etc/penguins-eggs.d", 0755)
+			_ = os.WriteFile(config.CustomExcludePath, []byte(config.DefaultExcludeTemplate()), 0644)
+		}
+		editor := resolveSystemEditor()
+		if editor == "" {
+			return m, nil
+		}
+		c := exec.Command(editor, config.CustomExcludePath)
+		return m, tea.ExecProcess(c, func(err error) tea.Msg {
+			return cfgEditorDoneMsg{}
+		})
+	}
+	return m, nil
+}
+
+func (m configModel) updateSave(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "up", "down", "left", "right":
+		m.saveFocus = 1 - m.saveFocus
+		m.saveErr = ""
+	case "enter":
+		if m.saveFocus == 0 {
+			next := m.buildSettings()
+			if err := config.Save(next); err != nil {
+				m.saveErr = fmt.Sprintf("Salvataggio fallito: %v", err)
+				return m, nil
+			}
+			m.saved = true
+		}
+		m.quitting = true
+		return m, tea.Quit
+	}
+	return m, nil
+}
+
+func (m configModel) buildSettings() config.Settings {
+	out := m.base
+	out.User = strings.TrimSpace(m.inputs[0].Value())
+	if out.User == "" {
+		out.User = "live"
+	}
+	out.Password = m.inputs[1].Value()
+	if out.Password == "" {
+		out.Password = "evolution"
+	}
+	out.CompressionAlgo = cfgAlgorithms[m.algoIdx]
+	if m.showLevel() {
+		if lvl, err := strconv.Atoi(strings.TrimSpace(m.inputs[2].Value())); err == nil && lvl > 0 {
+			out.CompressionLevel = lvl
+		} else {
+			out.CompressionLevel = 3
+		}
+	} else {
+		out.CompressionLevel = 0
+	}
+	out.ISOPrefix = strings.TrimSpace(m.inputs[3].Value())
+	out.RamMode = m.ramMode
+	out.Installer = cfgInstallers[m.installerIdx]
+	return out
+}
+
+func (m configModel) View() string {
+	if m.saved || m.quitting {
+		return ""
+	}
+
+	title := cfgTitleStyle.Render("PENGUINS-EGGS CONFIGURATION")
+
+	var content string
+	switch m.tab {
+	case cfgTabSettings:
+		content = m.viewSettings()
+	case cfgTabExcludes:
+		content = m.viewExcludes()
+	case cfgTabSave:
+		content = m.viewSave()
+	}
+
+	width := m.termWidth - 2
+	if width < 72 {
+		width = 72
+	}
+	box := cfgWindow.Width(width).Render(content)
+	view := lipgloss.JoinVertical(lipgloss.Center, title, box)
+
+	footer := cfgDim.Render("\nTab: switch section · Esc / Ctrl+C: quit")
+	return "\n" + view + "\n" + footer + "\n"
+}
+
+func (m configModel) renderTabs() string {
+	tabs := []string{"Settings", "Excludes", "Save"}
+	var parts []string
+	for i, t := range tabs {
+		if i == m.tab {
+			parts = append(parts, cfgCyan.Bold(true).Render(t))
+		} else {
+			parts = append(parts, cfgDim.Render(t))
+		}
+	}
+	bar := strings.Join(parts, "   ")
+	rule := cfgDim.Render(strings.Repeat("─", lipgloss.Width(bar)))
+	return lipgloss.JoinVertical(lipgloss.Left, bar, rule)
+}
+
+func (m configModel) viewSettings() string {
+	tabs := m.renderTabs()
+
+	type fieldDef struct {
+		id    int
+		label string
+	}
+	fields := []fieldDef{
+		{cfgFieldUser, "Live user"},
+		{cfgFieldPassword, "Live password"},
+		{cfgFieldAlgorithm, "Algorithm"},
+	}
+	if m.showLevel() {
+		fields = append(fields, fieldDef{cfgFieldLevel, "Level (zstd)"})
+	}
+	fields = append(fields,
+		fieldDef{cfgFieldISOPrefix, "ISO prefix"},
+		fieldDef{cfgFieldRamMode, "RAM mode"},
+		fieldDef{cfgFieldInstaller, "Installer"},
+	)
+
+	var rows []string
+	for _, f := range fields {
+		marker := "  "
+		if m.focus == f.id {
+			marker = cfgCyan.Render("→ ")
+		}
+
+		var val string
+		switch f.id {
+		case cfgFieldUser:
+			val = m.inputs[0].View()
+		case cfgFieldPassword:
+			val = m.inputs[1].View()
+		case cfgFieldAlgorithm:
+			val = cfgCyan.Render("‹ " + cfgAlgorithms[m.algoIdx] + " ›")
+		case cfgFieldLevel:
+			val = m.inputs[2].View()
+		case cfgFieldISOPrefix:
+			if m.inputs[3].Value() == "" && m.focus != cfgFieldISOPrefix {
+				val = cfgDim.Render("(auto: egg-of)")
+			} else {
+				val = m.inputs[3].View()
+			}
+		case cfgFieldRamMode:
+			lbl := "disabled"
+			if m.ramMode {
+				lbl = "enabled"
+			}
+			val = cfgCyan.Render("‹ " + lbl + " ›")
+		case cfgFieldInstaller:
+			lbl := cfgInstallers[m.installerIdx]
+			if lbl == "calamares" && !krill.HasCalamaresBinary() {
+				lbl = "calamares (fallback krill if absent)"
+			}
+			val = cfgCyan.Render("‹ " + lbl + " ›")
+		}
+		rows = append(rows, fmt.Sprintf("%s%-15s: %s", marker, f.label, val))
+	}
+
+	help := cfgDim.Render("\n↑/↓ move · ←/→ change option · type to edit")
+	content := lipgloss.JoinVertical(lipgloss.Left, rows...)
+	return lipgloss.JoinVertical(lipgloss.Left, tabs, "", content, help)
+}
+
+func (m configModel) viewExcludes() string {
+	tabs := m.renderTabs()
+
+	lines := []string{
+		fmt.Sprintf("File: %s", cfgCyan.Render(config.CustomExcludePath)),
+		"",
+	}
+
+	data, err := os.ReadFile(config.CustomExcludePath)
+	if err != nil {
+		lines = append(lines, cfgDim.Render("(file not found — will be created on first edit)"))
+	} else {
+		count := 0
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			lines = append(lines, cfgDim.Render("  "+line))
+			count++
+			if count >= 6 {
+				lines = append(lines, cfgDim.Render("  ..."))
 				break
 			}
 		}
-	}
-	if editor == "" {
-		return
-	}
-
-	// Salviamo ed eseguiamo l'editor riabilitando echo/icanon/isig/opost
-	orig, ok := getTermios(fd)
-	if ok {
-		cooked := orig
-		cooked.Iflag |= syscall.ICRNL | syscall.IXON
-		cooked.Oflag |= syscall.OPOST
-		cooked.Lflag |= syscall.ECHO | syscall.ICANON | syscall.IEXTEN | syscall.ISIG
-		restoreCmdRawMode(fd, cooked)
-		defer restoreCmdRawMode(fd, orig)
+		if count == 0 {
+			lines = append(lines, cfgDim.Render("(no active custom exclusion patterns)"))
+		}
 	}
 
-	cmd := exec.Command(editor, config.CustomExcludePath)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	_ = cmd.Run()
+	lines = append(lines, "", "Press "+cfgCyan.Render("Enter")+" to open in $EDITOR")
+	content := lipgloss.JoinVertical(lipgloss.Left, lines...)
+	return lipgloss.JoinVertical(lipgloss.Left, tabs, "", content)
 }
 
-func displayOrAuto(v string) string {
-	if strings.TrimSpace(v) == "" {
-		return "\x1b[90m(auto: egg-of)\x1b[0m"
+func (m configModel) viewSave() string {
+	tabs := m.renderTabs()
+
+	opts := []string{"Save configuration and exit", "Exit without saving"}
+	var rows []string
+	for i, o := range opts {
+		if i == m.saveFocus {
+			rows = append(rows, cfgCyan.Bold(true).Render("→ "+o))
+		} else {
+			rows = append(rows, cfgDim.Render("  "+o))
+		}
 	}
-	return v
+	if m.saveErr != "" {
+		rows = append(rows, "", cfgRed.Render(m.saveErr))
+	}
+	rows = append(rows, "", cfgDim.Render("↑/↓ select · Enter confirm"))
+
+	content := lipgloss.JoinVertical(lipgloss.Left, rows...)
+	return lipgloss.JoinVertical(lipgloss.Left, tabs, "", content)
 }
 
-func enabledLabel(b bool) string {
-	if b {
-		return "enabled"
+func resolveSystemEditor() string {
+	editor := strings.TrimSpace(os.Getenv("EDITOR"))
+	if editor != "" {
+		return editor
 	}
-	return "disabled"
-}
-
-func dropLastRune(s string) string {
-	if s == "" {
-		return ""
+	for _, cand := range []string{"nano", "vim", "vi"} {
+		if p, err := exec.LookPath(cand); err == nil {
+			return p
+		}
 	}
-	_, size := utf8.DecodeLastRuneInString(s)
-	return s[:len(s)-size]
+	return ""
 }

@@ -6,129 +6,92 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"syscall"
-	"unicode/utf8"
-	"unsafe"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/mattn/go-isatty"
 )
-
-type cmdKeyKind int
-
-const (
-	cmdKeyUnknown cmdKeyKind = iota
-	cmdKeyUp
-	cmdKeyDown
-	cmdKeyLeft
-	cmdKeyRight
-	cmdKeyEnter
-	cmdKeyTab
-	cmdKeyShiftTab
-	cmdKeyEsc
-	cmdKeyCtrlC
-	cmdKeyBackspace
-	cmdKeyRune
-)
-
-type cmdKeyEvent struct {
-	kind cmdKeyKind
-	ch   rune
-}
 
 type tuiOption struct {
 	Label string
 	Value string
 }
 
-func getTermios(fd int) (syscall.Termios, bool) {
-	var orig syscall.Termios
-	_, _, errno := syscall.Syscall6(
-		syscall.SYS_IOCTL,
-		uintptr(fd),
-		uintptr(syscall.TCGETS),
-		uintptr(unsafe.Pointer(&orig)),
-		0, 0, 0,
-	)
-	return orig, errno == 0
+var (
+	tuiAccent   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00FFFF"))
+	tuiSelected = lipgloss.NewStyle().Foreground(lipgloss.Color("#00FFFF")).Bold(true)
+	tuiTitle    = lipgloss.NewStyle().Foreground(lipgloss.Color("#C59B27")).Bold(true)
+	tuiError    = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555")).Bold(true)
+	tuiDim      = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
+)
+
+func isStdinTTY() bool {
+	return isatty.IsTerminal(os.Stdin.Fd()) || isatty.IsCygwinTerminal(os.Stdin.Fd())
 }
 
-func enableCmdRawMode(fd int) (syscall.Termios, bool) {
-	orig, ok := getTermios(fd)
-	if !ok {
-		return orig, false
-	}
+// --- SELECT ---
 
-	raw := orig
-	raw.Iflag &^= syscall.BRKINT | syscall.ICRNL | syscall.INPCK | syscall.ISTRIP | syscall.IXON
-	raw.Oflag &^= syscall.OPOST
-	raw.Cflag |= syscall.CS8
-	raw.Lflag &^= syscall.ECHO | syscall.ICANON | syscall.IEXTEN | syscall.ISIG
-	raw.Cc[syscall.VMIN] = 1
-	raw.Cc[syscall.VTIME] = 0
-
-	_, _, errno := syscall.Syscall6(
-		syscall.SYS_IOCTL,
-		uintptr(fd),
-		uintptr(syscall.TCSETS),
-		uintptr(unsafe.Pointer(&raw)),
-		0, 0, 0,
-	)
-	return orig, errno == 0
+type selectModel struct {
+	title    string
+	options  []tuiOption
+	cursor   int
+	chosen   bool
+	quitting bool
 }
 
-func restoreCmdRawMode(fd int, orig syscall.Termios) {
-	_, _, _ = syscall.Syscall6(
-		syscall.SYS_IOCTL,
-		uintptr(fd),
-		uintptr(syscall.TCSETS),
-		uintptr(unsafe.Pointer(&orig)),
-		0, 0, 0,
-	)
-}
+func (m selectModel) Init() tea.Cmd { return nil }
 
-func readCmdKey(f *os.File) (cmdKeyEvent, error) {
-	var buf [8]byte
-	n, err := f.Read(buf[:])
-	if err != nil {
-		return cmdKeyEvent{}, err
-	}
-	if n == 0 {
-		return cmdKeyEvent{kind: cmdKeyUnknown}, nil
-	}
-
-	switch buf[0] {
-	case 3:
-		return cmdKeyEvent{kind: cmdKeyCtrlC}, nil
-	case '\r', '\n':
-		return cmdKeyEvent{kind: cmdKeyEnter}, nil
-	case '\t':
-		return cmdKeyEvent{kind: cmdKeyTab}, nil
-	case 127, 8:
-		return cmdKeyEvent{kind: cmdKeyBackspace}, nil
-	case 0x1b:
-		if n >= 3 && (buf[1] == '[' || buf[1] == 'O') {
-			switch buf[2] {
-			case 'A':
-				return cmdKeyEvent{kind: cmdKeyUp}, nil
-			case 'B':
-				return cmdKeyEvent{kind: cmdKeyDown}, nil
-			case 'C':
-				return cmdKeyEvent{kind: cmdKeyRight}, nil
-			case 'D':
-				return cmdKeyEvent{kind: cmdKeyLeft}, nil
-			case 'Z':
-				return cmdKeyEvent{kind: cmdKeyShiftTab}, nil
+func (m selectModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.KeyMsg:
+		switch msg.String() {
+		case "ctrl+c", "esc", "q":
+			m.quitting = true
+			return m, tea.Quit
+		case "up", "k":
+			if m.cursor > 0 {
+				m.cursor--
+			} else {
+				m.cursor = len(m.options) - 1
 			}
+		case "down", "j":
+			if m.cursor < len(m.options)-1 {
+				m.cursor++
+			} else {
+				m.cursor = 0
+			}
+		case "enter":
+			m.chosen = true
+			return m, tea.Quit
 		}
-		return cmdKeyEvent{kind: cmdKeyEsc}, nil
 	}
-
-	r, _ := utf8.DecodeRune(buf[:n])
-	if r != utf8.RuneError {
-		return cmdKeyEvent{kind: cmdKeyRune, ch: r}, nil
-	}
-	return cmdKeyEvent{kind: cmdKeyUnknown}, nil
+	return m, nil
 }
 
-// tuiSelect mostra un menu interattivo navigabile con frecce ↑/↓ (o fallback numerico se non-TTY).
+func (m selectModel) View() string {
+	if m.chosen || m.quitting {
+		return ""
+	}
+
+	var b strings.Builder
+	b.WriteString(tuiTitle.Render(m.title) + "\n\n")
+
+	for i, opt := range m.options {
+		cursor := "  "
+		style := tuiDim
+		if i == m.cursor {
+			cursor = tuiAccent.Render("→ ")
+			style = tuiSelected
+		}
+		b.WriteString(fmt.Sprintf("%s%s\n", cursor, style.Render(opt.Label)))
+	}
+
+	b.WriteString(tuiDim.Render("\n↑/↓ select · enter confirm · esc cancel"))
+	return b.String()
+}
+
+// tuiSelect mostra un menu interattivo Bubble Tea (con fallback numerico se non-TTY).
 func tuiSelect(title string, options []tuiOption, defaultIdx int) (string, error) {
 	if len(options) == 0 {
 		return "", fmt.Errorf("nessuna opzione disponibile")
@@ -138,9 +101,7 @@ func tuiSelect(title string, options []tuiOption, defaultIdx int) (string, error
 		idx = 0
 	}
 
-	fd := int(os.Stdin.Fd())
-	orig, ok := enableCmdRawMode(fd)
-	if !ok {
+	if !isStdinTTY() {
 		fmt.Println(title)
 		for i, opt := range options {
 			defMark := " "
@@ -164,52 +125,81 @@ func tuiSelect(title string, options []tuiOption, defaultIdx int) (string, error
 		}
 		return options[n-1].Value, nil
 	}
-	defer restoreCmdRawMode(fd, orig)
 
-	render := func(first bool) {
-		if !first {
-			fmt.Printf("\x1b[%dA", len(options)+2)
-		}
-		fmt.Printf("\r\x1b[2K\x1b[1;33m%s\x1b[0m\r\n", title)
-		for i, opt := range options {
-			if i == idx {
-				fmt.Printf("\r\x1b[2K  \x1b[1;36m→ %s\x1b[0m\r\n", opt.Label)
-			} else {
-				fmt.Printf("\r\x1b[2K    %s\r\n", opt.Label)
-			}
-		}
-		fmt.Printf("\r\x1b[2K  \x1b[90m(↑/↓ seleziona · Invio conferma · Esc annulla)\x1b[0m\r\n")
+	m := selectModel{
+		title:   title,
+		options: options,
+		cursor:  idx,
 	}
-
-	render(true)
-	for {
-		ev, err := readCmdKey(os.Stdin)
-		if err != nil {
-			return "", err
-		}
-		switch ev.kind {
-		case cmdKeyUp:
-			idx = (idx - 1 + len(options)) % len(options)
-			render(false)
-		case cmdKeyDown:
-			idx = (idx + 1) % len(options)
-			render(false)
-		case cmdKeyEnter:
-			fmt.Print("\r\n")
-			return options[idx].Value, nil
-		case cmdKeyEsc, cmdKeyCtrlC:
-			fmt.Print("\r\n")
-			return "", fmt.Errorf("operazione annullata")
-		}
+	final, err := tea.NewProgram(m).Run()
+	if err != nil {
+		return "", err
 	}
+	fm := final.(selectModel)
+	if fm.quitting {
+		return "", fmt.Errorf("operazione annullata")
+	}
+	return fm.options[fm.cursor].Value, nil
 }
 
-// tuiConfirm chiede conferma Sì/No con frecce ←/→ o tasti y/s/n.
+// --- CONFIRM ---
+
+type confirmModel struct {
+	title    string
+	value    bool
+	chosen   bool
+	quitting bool
+}
+
+func (m confirmModel) Init() tea.Cmd { return nil }
+
+func (m confirmModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.KeyMsg:
+		switch msg.String() {
+		case "ctrl+c", "esc":
+			m.quitting = true
+			return m, tea.Quit
+		case "left", "h", "right", "l", "tab":
+			m.value = !m.value
+		case "y", "Y", "s", "S":
+			m.value = true
+			m.chosen = true
+			return m, tea.Quit
+		case "n", "N":
+			m.value = false
+			m.chosen = true
+			return m, tea.Quit
+		case "enter":
+			m.chosen = true
+			return m, tea.Quit
+		}
+	}
+	return m, nil
+}
+
+func (m confirmModel) View() string {
+	if m.chosen || m.quitting {
+		return ""
+	}
+
+	yes := tuiDim.Render("  Yes  ")
+	no := tuiDim.Render("  No  ")
+	if m.value {
+		yes = tuiSelected.Render("[ Yes ]")
+	} else {
+		no = tuiSelected.Render("[ No ]")
+	}
+
+	return fmt.Sprintf("%s  %s  %s\n%s",
+		tuiTitle.Render(m.title),
+		yes, no,
+		tuiDim.Render("←/→ switch · enter confirm · esc cancel"))
+}
+
+// tuiConfirm chiede conferma Sì/No tramite Bubble Tea (o fallback riga se non-TTY).
 func tuiConfirm(prompt string, defaultYes bool) (bool, error) {
-	yes := defaultYes
-	fd := int(os.Stdin.Fd())
-	orig, ok := enableCmdRawMode(fd)
-	if !ok {
+	if !isStdinTTY() {
 		hint := "[y/N]"
 		if defaultYes {
 			hint = "[Y/n]"
@@ -225,92 +215,167 @@ func tuiConfirm(prompt string, defaultYes bool) (bool, error) {
 		}
 		return ans == "y" || ans == "yes" || ans == "s" || ans == "si" || ans == "sì", nil
 	}
-	defer restoreCmdRawMode(fd, orig)
 
-	render := func() {
-		yesLbl := "  Yes  "
-		noLbl := "  No  "
-		if yes {
-			yesLbl = "\x1b[1;30;46m  Yes  \x1b[0m"
-		} else {
-			noLbl = "\x1b[1;30;46m  No  \x1b[0m"
-		}
-		fmt.Printf("\r\x1b[2K\x1b[1m%s\x1b[0m  %s  %s", prompt, yesLbl, noLbl)
+	m := confirmModel{
+		title: prompt,
+		value: defaultYes,
 	}
+	final, err := tea.NewProgram(m).Run()
+	if err != nil {
+		return defaultYes, err
+	}
+	fm := final.(confirmModel)
+	if fm.quitting {
+		return false, fmt.Errorf("operazione annullata")
+	}
+	return fm.value, nil
+}
 
-	render()
-	for {
-		ev, err := readCmdKey(os.Stdin)
-		if err != nil {
-			return false, err
-		}
-		switch ev.kind {
-		case cmdKeyLeft, cmdKeyRight, cmdKeyTab:
-			yes = !yes
-			render()
-		case cmdKeyRune:
-			switch ev.ch {
-			case 'y', 'Y', 's', 'S':
-				fmt.Print("\r\n")
-				return true, nil
-			case 'n', 'N':
-				fmt.Print("\r\n")
-				return false, nil
-			}
-		case cmdKeyEnter:
-			fmt.Print("\r\n")
-			return yes, nil
-		case cmdKeyEsc, cmdKeyCtrlC:
-			fmt.Print("\r\n")
-			return false, fmt.Errorf("operazione annullata")
-		}
+// --- PASSWORD (CON DOPPIA VERIFICA) ---
+
+type passwordPairModel struct {
+	title    string
+	inputs   [2]textinput.Model
+	focused  int
+	err      string
+	done     bool
+	quitting bool
+}
+
+func newPasswordPairModel(title string) passwordPairModel {
+	pass := textinput.New()
+	pass.Placeholder = "passphrase"
+	pass.EchoMode = textinput.EchoPassword
+	pass.EchoCharacter = '*'
+	pass.Prompt = ""
+	pass.Focus()
+
+	confirm := textinput.New()
+	confirm.Placeholder = "confirm passphrase"
+	confirm.EchoMode = textinput.EchoPassword
+	confirm.EchoCharacter = '*'
+	confirm.Prompt = ""
+
+	return passwordPairModel{
+		title:  title,
+		inputs: [2]textinput.Model{pass, confirm},
 	}
 }
 
-// tuiPassword legge una passphrase da terminale mascherando i caratteri con '*'.
-func tuiPassword(prompt string) (string, error) {
-	fd := int(os.Stdin.Fd())
-	orig, ok := enableCmdRawMode(fd)
-	if !ok {
-		fmt.Printf("%s: ", prompt)
-		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
-		if err != nil && strings.TrimSpace(line) == "" {
-			return "", err
-		}
-		return strings.TrimRight(line, "\r\n"), nil
-	}
-	defer restoreCmdRawMode(fd, orig)
+func (m passwordPairModel) Init() tea.Cmd {
+	return textinput.Blink
+}
 
-	var runes []rune
-	render := func() {
-		masked := strings.Repeat("*", len(runes))
-		fmt.Printf("\r\x1b[2K\x1b[1m%s:\x1b[0m %s", prompt, masked)
+func (m passwordPairModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.KeyMsg:
+		switch msg.String() {
+		case "ctrl+c", "esc":
+			m.quitting = true
+			return m, tea.Quit
+		case "tab", "shift+tab", "up", "down":
+			m.err = ""
+			m.focused = (m.focused + 1) % 2
+			for i := range m.inputs {
+				if i == m.focused {
+					m.inputs[i].Focus()
+				} else {
+					m.inputs[i].Blur()
+				}
+			}
+			return m, nil
+		case "enter":
+			if m.focused == 0 {
+				m.focused = 1
+				m.inputs[0].Blur()
+				m.inputs[1].Focus()
+				return m, nil
+			}
+			p1 := m.inputs[0].Value()
+			p2 := m.inputs[1].Value()
+			if strings.TrimSpace(p1) == "" {
+				m.err = "Passphrase cannot be empty."
+				m.focused = 0
+				m.inputs[1].Blur()
+				m.inputs[0].Focus()
+				return m, nil
+			}
+			if p1 != p2 {
+				m.err = "Passphrases do not match."
+				m.inputs[1].SetValue("")
+				return m, nil
+			}
+			m.done = true
+			return m, tea.Quit
+		}
 	}
 
-	render()
-	for {
-		ev, err := readCmdKey(os.Stdin)
-		if err != nil {
-			fmt.Print("\r\n")
-			return "", err
-		}
-		switch ev.kind {
-		case cmdKeyEnter:
-			fmt.Print("\r\n")
-			return string(runes), nil
-		case cmdKeyBackspace:
-			if len(runes) > 0 {
-				runes = runes[:len(runes)-1]
-				render()
+	var cmd tea.Cmd
+	m.inputs[m.focused], cmd = m.inputs[m.focused].Update(msg)
+	return m, cmd
+}
+
+func (m passwordPairModel) View() string {
+	if m.done || m.quitting {
+		return ""
+	}
+
+	mark0, mark1 := "  ", "  "
+	if m.focused == 0 {
+		mark0 = tuiAccent.Render("→ ")
+	} else {
+		mark1 = tuiAccent.Render("→ ")
+	}
+
+	var b strings.Builder
+	b.WriteString(tuiTitle.Render(m.title) + "\n\n")
+	b.WriteString(fmt.Sprintf("%sPassphrase: %s\n", mark0, m.inputs[0].View()))
+	b.WriteString(fmt.Sprintf("%sConfirm:    %s\n", mark1, m.inputs[1].View()))
+
+	if m.err != "" {
+		b.WriteString("\n" + tuiError.Render("  "+m.err))
+	}
+	b.WriteString("\n" + tuiDim.Render("  tab/↑/↓ switch field · enter confirm · esc cancel"))
+	return b.String()
+}
+
+// tuiPasswordConfirm legge e verifica una passphrase con doppia digitazione in un unico form Bubble Tea.
+func tuiPasswordConfirm(title string) (string, error) {
+	if !isStdinTTY() {
+		r := bufio.NewReader(os.Stdin)
+		for {
+			fmt.Printf("%s: ", title)
+			l1, err := r.ReadString('\n')
+			if err != nil && strings.TrimSpace(l1) == "" {
+				return "", err
 			}
-		case cmdKeyRune:
-			if ev.ch >= 32 {
-				runes = append(runes, ev.ch)
-				render()
+			p1 := strings.TrimRight(l1, "\r\n")
+			if strings.TrimSpace(p1) == "" {
+				fmt.Println("La passphrase non può essere vuota.")
+				continue
 			}
-		case cmdKeyEsc, cmdKeyCtrlC:
-			fmt.Print("\r\n")
-			return "", fmt.Errorf("operazione annullata")
+			fmt.Print("Confirm passphrase: ")
+			l2, err := r.ReadString('\n')
+			if err != nil && strings.TrimSpace(l2) == "" {
+				return "", err
+			}
+			p2 := strings.TrimRight(l2, "\r\n")
+			if p1 != p2 {
+				fmt.Println("Le passphrase non coincidono. Riprova.")
+				continue
+			}
+			return p1, nil
 		}
 	}
+
+	m := newPasswordPairModel(title)
+	final, err := tea.NewProgram(m).Run()
+	if err != nil {
+		return "", err
+	}
+	fm := final.(passwordPairModel)
+	if fm.quitting {
+		return "", fmt.Errorf("operazione annullata")
+	}
+	return fm.inputs[0].Value(), nil
 }

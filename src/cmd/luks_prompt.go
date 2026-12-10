@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"strconv"
-	"strings"
 
 	"penguins-eggs/src/ovary"
 )
@@ -160,23 +159,5 @@ func promptLuksPassphrase() (string, error) {
 		return ovary.DefaultLuksPassphrase, nil
 	}
 
-	for {
-		p1, err := tuiPassword("Enter LUKS passphrase")
-		if err != nil {
-			return "", err
-		}
-		if strings.TrimSpace(p1) == "" {
-			fmt.Println("La passphrase non può essere vuota.")
-			continue
-		}
-		p2, err := tuiPassword("Confirm LUKS passphrase")
-		if err != nil {
-			return "", err
-		}
-		if p1 != p2 {
-			fmt.Println("Le passphrase non coincidono. Riprova.")
-			continue
-		}
-		return p1, nil
-	}
+	return tuiPasswordConfirm("Enter LUKS passphrase")
 }

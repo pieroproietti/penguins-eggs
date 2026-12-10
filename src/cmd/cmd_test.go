@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"penguins-eggs/src/config"
 )
 
 func TestDispatchSubcommands(t *testing.T) {
@@ -155,5 +157,28 @@ func TestResolveEggsBinary(t *testing.T) {
 	}
 	if _, err := resolveEggsBinary(filepath.Join(tmpDir, "non-esiste")); err == nil {
 		t.Fatal("resolveEggsBinary su file inesistente doveva fallire")
+	}
+}
+
+func TestConfigBubbleTeaModelTabs(t *testing.T) {
+	m := newConfigModel(config.Settings{
+		WorkDir:          "/home/eggs",
+		User:             "artisan",
+		Password:         "evolution",
+		CompressionAlgo:  "zstd",
+		CompressionLevel: 3,
+		Installer:        "krill",
+		RamMode:          true,
+	})
+	for _, tab := range []int{cfgTabSettings, cfgTabExcludes, cfgTabSave} {
+		m.tab = tab
+		v := m.View()
+		if v == "" {
+			t.Fatalf("View() vuota per tab %d", tab)
+		}
+	}
+	built := m.buildSettings()
+	if built.User != "artisan" || built.CompressionAlgo != "zstd" || built.Installer != "krill" {
+		t.Fatalf("buildSettings inatteso: %+v", built)
 	}
 }
