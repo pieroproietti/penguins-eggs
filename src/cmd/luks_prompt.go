@@ -6,10 +6,10 @@ import (
 	"strconv"
 	"strings"
 
-	"penguins-eggs/src/system"
+	"penguins-eggs/src/ovary"
 )
 
-func printLuksProfileSummary(cfg system.LuksCryptoConfig) {
+func printLuksProfileSummary(cfg ovary.LuksCryptoConfig) {
 	n := cfg.Normalized()
 	fmt.Println("================================================================")
 	fmt.Println("  ENCRYPTION PROFILE SUMMARY (LUKS2 / BELL)")
@@ -27,8 +27,8 @@ func printLuksProfileSummary(cfg system.LuksCryptoConfig) {
 
 // promptLuksSettings acquisisce la configurazione algoritmica LUKS2 e la passphrase
 // (da EGGS_LUKS_PASSPHRASE in modalità non interattiva, oppure tramite TUI).
-func promptLuksSettings(nonInteractive bool) (string, system.LuksCryptoConfig, error) {
-	defCfg := system.DefaultLuksCryptoConfig()
+func promptLuksSettings(nonInteractive bool) (string, ovary.LuksCryptoConfig, error) {
+	defCfg := ovary.DefaultLuksCryptoConfig()
 
 	if envPass := os.Getenv("EGGS_LUKS_PASSPHRASE"); envPass != "" {
 		fmt.Println("==> LUKS2: passphrase rilevata da EGGS_LUKS_PASSPHRASE (profilo Maximum Security).")
@@ -37,9 +37,9 @@ func promptLuksSettings(nonInteractive bool) (string, system.LuksCryptoConfig, e
 	}
 
 	if nonInteractive {
-		fmt.Printf("==> LUKS2 (-y): utilizzo configurazione default e passphrase default %q.\n", system.DefaultLuksPassphrase)
+		fmt.Printf("==> LUKS2 (-y): utilizzo configurazione default e passphrase default %q.\n", ovary.DefaultLuksPassphrase)
 		printLuksProfileSummary(defCfg)
-		return system.DefaultLuksPassphrase, defCfg, nil
+		return ovary.DefaultLuksPassphrase, defCfg, nil
 	}
 
 	cfg, err := promptLuksCryptoConfig()
@@ -54,8 +54,8 @@ func promptLuksSettings(nonInteractive bool) (string, system.LuksCryptoConfig, e
 	return pass, cfg, nil
 }
 
-func promptLuksCryptoConfig() (system.LuksCryptoConfig, error) {
-	cfg := system.DefaultLuksCryptoConfig()
+func promptLuksCryptoConfig() (ovary.LuksCryptoConfig, error) {
+	cfg := ovary.DefaultLuksCryptoConfig()
 
 	useDefault, err := tuiConfirm("Use the default LUKS2 configuration (Recommended: Maximum Security)?", true)
 	if err != nil {
@@ -150,14 +150,14 @@ func promptLuksCryptoConfig() (system.LuksCryptoConfig, error) {
 
 func promptLuksPassphrase() (string, error) {
 	useDefault, err := tuiConfirm(
-		fmt.Sprintf("Use default passphrase %q for LUKS encryption?", system.DefaultLuksPassphrase),
+		fmt.Sprintf("Use default passphrase %q for LUKS encryption?", ovary.DefaultLuksPassphrase),
 		true,
 	)
 	if err != nil {
 		return "", err
 	}
 	if useDefault {
-		return system.DefaultLuksPassphrase, nil
+		return ovary.DefaultLuksPassphrase, nil
 	}
 
 	for {

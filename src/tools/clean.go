@@ -10,7 +10,7 @@ import (
 	"strings"
 	"syscall"
 
-	"penguins-eggs/src/drivers"
+	"penguins-eggs/src/detect"
 )
 
 const safeToolPath = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -42,7 +42,7 @@ func CleanHost(verbose bool, out io.Writer) error {
 	fmt.Fprintln(out, "==> Avvio pulizia profonda del sistema (Bleach)...")
 
 	// 1. Cache del Package Manager
-	if pm, err := drivers.DetectPackageManager("/", drivers.DefaultPackageManagers()); err == nil {
+	if pm, err := detect.DetectPackageManager("/", detect.DefaultPackageManagers()); err == nil {
 		logStep("Pulizia cache package manager: " + pm.Name())
 		switch pm.Name() {
 		case "apt":

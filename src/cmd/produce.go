@@ -8,9 +8,9 @@ import (
 	"strings"
 
 	"penguins-eggs/src/config"
-	"penguins-eggs/src/remaster"
-	"penguins-eggs/src/sysinstall"
-	"penguins-eggs/src/system"
+	"penguins-eggs/src/krill"
+	"penguins-eggs/src/ovary"
+	"penguins-eggs/src/sys"
 )
 
 func runProduce(args []string) int {
@@ -24,7 +24,7 @@ func runProduce(args []string) int {
 		fs.PrintDefaults()
 	}
 
-	cfg := config.Load(sysinstall.HasCalamaresBinary())
+	cfg := config.Load(krill.HasCalamaresBinary())
 	defWork := cfg.WorkDir
 	if defWork == "" {
 		defWork = defaultWorkDir
@@ -93,16 +93,16 @@ func runProduce(args []string) int {
 		return 2
 	}
 
-	mode := system.ModeStandard
+	mode := sys.ModeStandard
 	if *clone {
-		mode = system.ModeClone
+		mode = sys.ModeClone
 	} else if isCrypted {
-		mode = system.ModeCrypted
+		mode = sys.ModeCrypted
 	}
 
 	isAssumeYes := *assumeYes || *assumeYesLong
 	var luksPass string
-	luksCfg := system.DefaultLuksCryptoConfig()
+	luksCfg := ovary.DefaultLuksCryptoConfig()
 	if isCrypted && !*dryRun {
 		var err error
 		luksPass, luksCfg, err = promptLuksSettings(isAssumeYes)
@@ -112,7 +112,7 @@ func runProduce(args []string) int {
 		}
 	}
 
-	opts := remaster.ProduceOptions{
+	opts := ovary.ProduceOptions{
 		WorkDir:          resolvedWork,
 		TargetDir:        resolvedTarget,
 		OutputISO:        *outputISO,
@@ -132,7 +132,7 @@ func runProduce(args []string) int {
 		DryRun:           *dryRun,
 	}
 
-	if err := remaster.Produce(opts); err != nil {
+	if err := ovary.Produce(opts); err != nil {
 		fmt.Fprintf(os.Stderr, "Errore produce: %v\n", err)
 		return 1
 	}
@@ -163,7 +163,7 @@ func runPrerequisites(args []string) int {
 	}
 
 	if *rootDir != "/" {
-		plan, err := remaster.CheckPrerequisites(*rootDir, runtime.GOARCH)
+		plan, err := ovary.CheckPrerequisites(*rootDir, runtime.GOARCH)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Errore verifica prerequisiti su %s: %v\n", *rootDir, err)
 			return 1
@@ -176,7 +176,7 @@ func runPrerequisites(args []string) int {
 		return 0
 	}
 
-	plan, err := remaster.CheckPrerequisites("/", runtime.GOARCH)
+	plan, err := ovary.CheckPrerequisites("/", runtime.GOARCH)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Errore verifica prerequisiti: %v\n", err)
 		return 1
@@ -186,7 +186,7 @@ func runPrerequisites(args []string) int {
 		return 0
 	}
 
-	if err := remaster.EnsurePrerequisites(runtime.GOARCH, *assumeYes || *assumeYesLong, *dryRun, os.Stdin, os.Stdout); err != nil {
+	if err := ovary.EnsurePrerequisites(runtime.GOARCH, *assumeYes || *assumeYesLong, *dryRun, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "Errore prerequisites: %v\n", err)
 		return 1
 	}

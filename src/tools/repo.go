@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"penguins-eggs/src/drivers"
+	"penguins-eggs/src/detect"
 )
 
 const (
@@ -41,7 +41,7 @@ func ConfigureRepo(action string, out io.Writer) error {
 
 	osID := readOSReleaseField("/", "ID")
 
-	if pm, err := drivers.DetectPackageManager("/", drivers.DefaultPackageManagers()); err == nil {
+	if pm, err := detect.DetectPackageManager("/", detect.DefaultPackageManagers()); err == nil {
 		switch pm.Name() {
 		case "apt":
 			if act == "add" {

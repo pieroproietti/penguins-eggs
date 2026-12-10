@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"penguins-eggs/src/system"
+	"penguins-eggs/src/sys"
 )
 
 // AppVersion identifica la versione del binario (sovrascrivibile via -ldflags "-X main.AppVersion=...").
@@ -117,7 +117,7 @@ func runCleanup(args []string) int {
 		target = fs.Arg(0)
 	}
 
-	if err := system.EternitDecontaminate(target); err != nil {
+	if err := sys.EternitDecontaminate(target); err != nil {
 		fmt.Fprintf(os.Stderr, "Errore cleanup su %s: %v\n", target, err)
 		return 1
 	}

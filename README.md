@@ -8,7 +8,7 @@ L'obiettivo è ripartire da una base pulita in Go puro (zero dipendenze esterne)
 
 ## L'idea centrale: due assi ortogonali
 
-Invece di ramificare il codice per singola distribuzione con lunghe catene di `if/else`, il sistema separa nettamente due responsabilità indipendenti tramite le interfacce definite in `src/drivers/drivers.go`:
+Invece di ramificare il codice per singola distribuzione con lunghe catene di `if/else`, il sistema separa nettamente due responsabilità indipendenti tramite le interfacce definite in `src/detect/profile.go`:
 
 1. **`PackageManager`** — Come si gestiscono i pacchetti e si pulisce la cache prima dello squashfs:
    - `apt` (Debian, Devuan, Ubuntu, Linux Mint, openKylin)
@@ -52,40 +52,35 @@ In questo modo basta l'ordine della lista passata a `DetectProfile` per intercet
 ├── testdata/
 │   └── roots/                       # 9 profili filesystem simulati (arch, debian, devuan, fedora, garuda, manjaro, openkylin, opensuse, ubuntu)
 └── src/
-    ├── cmd/
-    │   ├── main.go                  # Entrypoint, versione, help globale e dispatch dei sottocomandi
-    │   ├── detect.go                # `eggs detect` — diagnostica driver, storage, rete e stato live
-    │   ├── produce.go               # `eggs produce` — generazione della ISO live e prerequisiti
-    │   └── sysinstall.go            # `eggs sysinstall` — installazione su disco (Calamares o Krill TUI)
-    ├── drivers/
-    │   ├── drivers.go               # Interfacce PackageManager, InitramfsDriver e DetectProfile
-    │   ├── drivers_test.go          # Test sui 9 profili simulati (inclusi incroci come Garuda = pacman + dracut)
-    │   ├── exec.go                  # Helper esecuzione comandi (host o chroot) e copia file in streaming
-    │   ├── apt.go                   # Gestore pacchetti APT / dpkg
-    │   ├── pacman.go                # Gestore pacchetti Pacman
-    │   ├── dnf.go                   # Gestore pacchetti DNF / rpm (Fedora, RHEL, Rocky)
-    │   ├── zypper.go                # Gestore pacchetti Zypper / rpm (openSUSE)
-    │   ├── initramfs_kylin.go       # Driver live openKylin
-    │   ├── initramfs_casper.go      # Driver live Casper (Ubuntu/Mint)
-    │   ├── initramfs_liveboot.go    # Driver live-boot (Debian/Devuan, con mkinitramfs + virtio/overlay)
-    │   ├── initramfs_miso.go        # Driver live Miso (Manjaro)
-    │   ├── initramfs_archiso.go     # Driver live Archiso (Arch e derivate)
-    │   └── initramfs_dracut.go      # Driver live Dracut (Fedora/openSUSE/Garuda)
-    ├── remaster/
-    │   ├── prerequisites.go         # Verifica e auto-installazione guidata ([S/n] o -y) delle dipendenze native
-    │   ├── prerequisites_test.go    # Test risoluzione prerequisiti su sistemi vergini (Debian, Ubuntu, Arch, Manjaro, Fedora, openSUSE)
-    │   └── produce.go               # Orchestratore completo a 7 passi (Preflight + Eternit + ISO live)
-    └── system/
-        ├── bootloader.go            # Staging BIOS (ISOLINUX) + UEFI (GRUB), menu dinamici ed efi.img FAT
-        ├── crypt_sha512.go          # Hash password /etc/shadow ($6$ SHA-512 glibc) in pura stdlib Go
-        ├── eternit.go               # Smontaggio chirurgico bottom-up da /proc/mounts + guardia segnali
-        ├── excludes.go              # Generazione dinamica excludes.list per mksquashfs
-        ├── kernel.go                # Rilevamento versione kernel e vmlinuz (host o chroot)
-        ├── mount.go                 # Bootstrap isolato di liveroot (OverlayFS su /usr e /var, bind-mount privati/slave)
-        ├── squashfs.go              # Wrapper mksquashfs (zstd/xz/gzip, calcolo CPU e filtri BCJ per architettura)
-        ├── users.go                 # Sanitizzazione utenti host, creazione utente live, sudoers e autologin TTY/GUI
-        ├── xorriso.go               # Generatore ISO ibrida BIOS/UEFI o pure-UEFI (arm64/riscv64)
-        └── system_test.go           # Test unitari Eternit, crypt $6$, utenti, kernel, menu, squashfs e xorriso
+    ├── cmd/                         # Solo i comandi CLI (1 file per comando: main, detect, produce, sysinstall, wizard, ecc.)
+    ├── ovary/                       # Tutto ciò che "cova" e crea la ISO
+    │   ├── ovary.go                 # Flusso principale dei 7 step (Preflight, Produce, Destroy)
+    │   ├── prerequisites.go         # Verifica e auto-installazione guidata ([S/n] o -y) dei pacchetti mancanti
+    │   ├── squashfs.go              # Creazione filesystem.squashfs (zstd/xz/gzip)
+    │   ├── bootloader.go            # GRUB / EFI / ISOLINUX ed efi.img FAT per la ISO
+    │   ├── xorriso.go               # Impacchettamento finale della ISO ibrida BIOS/UEFI
+    │   ├── bleach.go                # Sanitizzazione sistema, excludes.list, utente live e autologin
+    │   └── luks.go                  # Cifratura LUKS2 / BELL (--crypted) per live-boot
+    ├── krill/                       # Tutto l'installer (TUI, unattended e Calamares)
+    │   ├── krill.go                 # Orchestratore dell'installazione su disco
+    │   ├── disks.go                 # Rilevamento dischi e partizionamento GPT/MBR
+    │   ├── finalizer.go             # Initramfs, pulizia artefatti live e bootloader sul sistema installato
+    │   ├── tui.go                   # Interfaccia a terminale interattiva di Krill
+    │   ├── calamares.go             # Generatore config Calamares
+    │   ├── live.go                  # Rilevamento ambiente live e metadati
+    │   ├── live_provision.go        # Allestimento binario eggs e launcher desktop in liveroot
+    │   └── selinux_kamikaze.go      # Ripristino e relabeling SELinux post-installazione
+    ├── detect/                      # Gli "occhi" del sistema (PackageManager, InitramfsDriver, SELinux)
+    │   ├── profile.go               # Interfacce e DetectProfile
+    │   ├── pkg_{apt,pacman,dnf,zypper}.go
+    │   ├── init_{liveboot,casper,openkylin,archiso,miso,mkinitcpio,dracut}.go
+    │   └── selinux.go               # Rilevamento SELinux universale
+    ├── sys/                         # Utility pure di basso livello
+    │   ├── mounts.go                # Bootstrap OverlayFS di liveroot e guardia Eternit
+    │   └── exec.go                  # Esecuzione host/chroot, copia file, rilevamento kernel e crypt $6$
+    ├── config/                      # Gestione configurazione /etc/penguins-eggs.d
+    ├── tools/                       # Strumenti di manutenzione (clean, repo, skel, grub40, completion)
+    └── mcp/                         # Server Model Context Protocol integrato
 ```
 
 ---

@@ -8,10 +8,10 @@ import (
 	"runtime"
 	"strings"
 
-	"penguins-eggs/src/drivers"
-	"penguins-eggs/src/remaster"
-	"penguins-eggs/src/sysinstall"
-	"penguins-eggs/src/system"
+	"penguins-eggs/src/detect"
+	"penguins-eggs/src/krill"
+	"penguins-eggs/src/ovary"
+	"penguins-eggs/src/sys"
 )
 
 func runDetect(args []string) int {
@@ -41,16 +41,16 @@ func runDetect(args []string) int {
 	}
 	cleanRoot := filepath.Clean(targetRoot)
 
-	pkgManagers := drivers.DefaultPackageManagers()
-	initDrivers := drivers.DefaultInitramfsDrivers()
+	pkgManagers := detect.DefaultPackageManagers()
+	initDrivers := detect.DefaultInitramfsDrivers()
 
-	pkgMgr, pkgErr := drivers.DetectPackageManager(targetRoot, pkgManagers)
+	pkgMgr, pkgErr := detect.DetectPackageManager(targetRoot, pkgManagers)
 	if pkgErr != nil {
 		fmt.Fprintf(os.Stderr, "Errore rilevamento su %s: %v\n", targetRoot, pkgErr)
 		return 1
 	}
 
-	initDrv, initErr := drivers.DetectInitramfsDriver(targetRoot, initDrivers)
+	initDrv, initErr := detect.DetectInitramfsDriver(targetRoot, initDrivers)
 	if cleanRoot != "/" && initErr != nil {
 		fmt.Fprintf(os.Stderr, "Errore rilevamento su %s: %v\n", targetRoot, initErr)
 		return 1
@@ -67,18 +67,18 @@ func runDetect(args []string) int {
 	} else {
 		fmt.Printf("Initramfs Driver: (non ancora installato — esegui 'eggs prerequisites')\n")
 	}
-	selinux := drivers.DetectSELinux(targetRoot)
+	selinux := detect.DetectSELinux(targetRoot)
 	fmt.Printf("SELinux:          %s\n", selinux.Summary())
 
-	if k, err := system.DetectKernel(targetRoot); err == nil {
+	if k, err := sys.DetectKernel(targetRoot); err == nil {
 		fmt.Printf("Kernel:           %s (%s)\n", k.Version, k.VmlinuzPath)
 	}
-	if plan, err := remaster.CheckPrerequisites(targetRoot, runtime.GOARCH); err == nil && len(plan.MissingPackages) > 0 {
+	if plan, err := ovary.CheckPrerequisites(targetRoot, runtime.GOARCH); err == nil && len(plan.MissingPackages) > 0 {
 		fmt.Printf("Prerequisiti:     mancanti [%s]\n", strings.Join(plan.MissingPackages, ", "))
 	}
 
 	if initErr == nil {
-		boot := drivers.ApplySELinuxBootParams(initDrv.BootConfig(*volLabel), selinux)
+		boot := detect.ApplySELinuxBootParams(initDrv.BootConfig(*volLabel), selinux)
 		fmt.Println("--- BootParams ---")
 		fmt.Printf("LiveDir:          %s\n", boot.LiveDir)
 		fmt.Printf("SquashFSName:     %s\n", boot.SquashFSName)
@@ -87,17 +87,17 @@ func runDetect(args []string) int {
 	}
 
 	// 2. Stato Live & Installer
-	isLive := sysinstall.IsLiveAt(targetRoot)
+	isLive := krill.IsLiveAt(targetRoot)
 	fmt.Println("--- Stato Live ---")
 	if isLive {
 		fmt.Println("Sessione Live:    sì (ambiente live attivo)")
 	} else {
 		fmt.Println("Sessione Live:    no (sistema installato o chroot)")
 	}
-	if sqPath, err := sysinstall.FindSquashfsPathAt(targetRoot); err == nil {
-		meta := sysinstall.ReadLiveMetadata(targetRoot, sqPath)
+	if sqPath, err := krill.FindSquashfsPathAt(targetRoot); err == nil {
+		meta := krill.ReadLiveMetadata(targetRoot, sqPath)
 		fmt.Printf("SquashFS Live:    %s\n", sqPath)
-		if meta.Mode == system.ModeStandard && meta.LiveUser != "" {
+		if meta.Mode == sys.ModeStandard && meta.LiveUser != "" {
 			fmt.Printf("Modalità Live:    %s (utente temporaneo: %s)\n", meta.Mode, meta.LiveUser)
 		} else {
 			fmt.Printf("Modalità Live:    %s\n", meta.Mode)
@@ -109,19 +109,19 @@ func runDetect(args []string) int {
 		return 0
 	}
 
-	hasCal := sysinstall.HasCalamaresBinary()
-	hasDisp := sysinstall.HasActiveDisplay()
-	recEngine, _ := sysinstall.SelectEngine(sysinstall.EngineAuto, false, hasCal, hasDisp)
+	hasCal := krill.HasCalamaresBinary()
+	hasDisp := krill.HasActiveDisplay()
+	recEngine, _ := krill.SelectEngine(krill.EngineAuto, false, hasCal, hasDisp)
 	fmt.Printf("Installer:        %s (calamares=%v, display=%v)\n", recEngine, hasCal, hasDisp)
 
 	// 3. Rete & Defaults di Sistema
-	defs := sysinstall.DetectSystemDefaults("")
+	defs := krill.DetectSystemDefaults("")
 	fw := "BIOS Legacy"
-	if sysinstall.IsUEFI() {
+	if krill.IsUEFI() {
 		fw = "UEFI"
 	}
 	fmt.Println("--- Rete & Sistema ---")
-	fmt.Printf("Firmware:         %s (tabella default: %s)\n", fw, sysinstall.DefaultTableType())
+	fmt.Printf("Firmware:         %s (tabella default: %s)\n", fw, krill.DefaultTableType())
 	fmt.Printf("Hostname:         %s\n", defs.Hostname)
 	fmt.Printf("Localizzazione:   %s | %s/%s | tastiera %s (%s)\n",
 		defs.Language, defs.Region, defs.Zone, defs.KbdLayout, defs.KbdModel)
@@ -140,8 +140,8 @@ func runDetect(args []string) int {
 
 	// 4. Storage
 	fmt.Println("--- Storage ---")
-	fmt.Printf("Filesystem:       %s\n", strings.Join(sysinstall.AvailableFilesystems(), ", "))
-	disks, parts, err := sysinstall.DetectStorage()
+	fmt.Printf("Filesystem:       %s\n", strings.Join(krill.AvailableFilesystems(), ", "))
+	disks, parts, err := krill.DetectStorage()
 	if err != nil {
 		fmt.Printf("Dischi:           non rilevabili (%v)\n", err)
 		return 0
@@ -160,8 +160,8 @@ func runDetect(args []string) int {
 		fmt.Printf("Dischi target:    %s\n", strings.Join(diskLabels, ", "))
 	}
 
-	candRoots := sysinstall.CandidateRootPartitions(parts)
-	candEFIs := sysinstall.CandidateEFIPartitions(parts)
+	candRoots := krill.CandidateRootPartitions(parts)
+	candEFIs := krill.CandidateEFIPartitions(parts)
 	fmt.Printf("Partizioni:       %d totali (%d candidate root, %d ESP UEFI)\n",
 		len(parts), len(candRoots), len(candEFIs))
 

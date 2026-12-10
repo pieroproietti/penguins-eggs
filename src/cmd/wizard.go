@@ -6,14 +6,14 @@ import (
 	"os"
 
 	"penguins-eggs/src/config"
-	"penguins-eggs/src/remaster"
-	"penguins-eggs/src/sysinstall"
-	"penguins-eggs/src/system"
+	"penguins-eggs/src/krill"
+	"penguins-eggs/src/ovary"
+	"penguins-eggs/src/sys"
 )
 
 func runWizard(args []string) int {
 	fs := flag.NewFlagSet("wizard", flag.ContinueOnError)
-	cfg := config.Load(sysinstall.HasCalamaresBinary())
+	cfg := config.Load(krill.HasCalamaresBinary())
 	defWork := cfg.WorkDir
 	if defWork == "" {
 		defWork = defaultWorkDir
@@ -44,7 +44,7 @@ func runWizard(args []string) int {
 }
 
 func runRemasterWizard(destPath string) int {
-	cfg := config.Load(sysinstall.HasCalamaresBinary())
+	cfg := config.Load(krill.HasCalamaresBinary())
 	if destPath == "" {
 		destPath = cfg.WorkDir
 	}
@@ -54,9 +54,9 @@ func runRemasterWizard(destPath string) int {
 
 	// Step 1/3: Mode selection
 	modeOpts := []tuiOption{
-		{Label: "Standard Live  (Distributable image: cleans users, history, auth files)", Value: string(system.ModeStandard)},
-		{Label: "System Clone   (Full live backup preserving users, /home, and auth)", Value: string(system.ModeClone)},
-		{Label: "Crypted Clone  (LUKS2-encrypted full system clone — Debian/Devuan live-boot)", Value: string(system.ModeCrypted)},
+		{Label: "Standard Live  (Distributable image: cleans users, history, auth files)", Value: string(sys.ModeStandard)},
+		{Label: "System Clone   (Full live backup preserving users, /home, and auth)", Value: string(sys.ModeClone)},
+		{Label: "Crypted Clone  (LUKS2-encrypted full system clone — Debian/Devuan live-boot)", Value: string(sys.ModeCrypted)},
 	}
 	selectedMode, err := tuiSelect("Step 1/3: Select Remaster Mode", modeOpts, 0)
 	if err != nil {
@@ -100,15 +100,15 @@ func runRemasterWizard(destPath string) int {
 
 	modeDisplay := "Standard Live"
 	switch selectedMode {
-	case string(system.ModeClone):
+	case string(sys.ModeClone):
 		modeDisplay = "System Clone"
-	case string(system.ModeCrypted):
+	case string(sys.ModeCrypted):
 		modeDisplay = "Crypted Clone (LUKS2)"
 	}
 
 	var luksPass string
-	luksCfg := system.DefaultLuksCryptoConfig()
-	if selectedMode == string(system.ModeCrypted) {
+	luksCfg := ovary.DefaultLuksCryptoConfig()
+	if selectedMode == string(sys.ModeCrypted) {
 		var lErr error
 		luksPass, luksCfg, lErr = promptLuksSettings(false)
 		if lErr != nil {
@@ -133,11 +133,11 @@ func runRemasterWizard(destPath string) int {
 		return 1
 	}
 
-	opts := remaster.ProduceOptions{
+	opts := ovary.ProduceOptions{
 		WorkDir:          destPath,
 		TargetDir:        cfg.TargetDir,
 		Prefix:           cfg.ISOPrefix,
-		Mode:             system.RemasterMode(selectedMode),
+		Mode:             sys.RemasterMode(selectedMode),
 		Compression:      compAlgo,
 		CompressionLevel: compLevel,
 		DisableRamMode:   !cfg.RamMode,
@@ -147,7 +147,7 @@ func runRemasterWizard(destPath string) int {
 		LuksConfig:       luksCfg,
 		UseTmpfs:         true,
 	}
-	if err := remaster.Produce(opts); err != nil {
+	if err := ovary.Produce(opts); err != nil {
 		fmt.Fprintf(os.Stderr, "Errore produce: %v\n", err)
 		return 1
 	}

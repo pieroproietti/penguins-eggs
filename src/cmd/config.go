@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 
 	"penguins-eggs/src/config"
-	"penguins-eggs/src/sysinstall"
+	"penguins-eggs/src/krill"
 )
 
 func runConfig(args []string) int {
@@ -32,7 +32,7 @@ func runConfig(args []string) int {
 		return 2
 	}
 
-	cfg := config.Load(sysinstall.HasCalamaresBinary())
+	cfg := config.Load(krill.HasCalamaresBinary())
 	if *showOnly {
 		printConfigSummary(cfg)
 		return 0

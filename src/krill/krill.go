@@ -1,0 +1,1140 @@
+package krill
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"unicode"
+
+	"penguins-eggs/src/detect"
+	"penguins-eggs/src/sys"
+)
+
+const (
+	DefaultKrillTarget = "/tmp/calamares-root-krill"
+	DefaultKrillLog    = "/var/log/krill.log"
+)
+
+// InstallPlan descrive tutte le scelte di installazione per il motore Krill.
+type InstallPlan struct {
+	Mode            string // "erase" (disco intero) | "replace" (partizione esistente)
+	Device          string // es. /dev/vda, /dev/sda, /dev/nvme0n1
+	TargetPartition string // usata in modalità "replace"
+	EspPartition    string // usata in modalità "replace" su UEFI
+	HomePartition   string // partizione /home opzionale preservata senza formattazione
+	TableType       string // "gpt" | "msdos"
+	FsType          string // "ext4" | "btrfs" | "xfs" | "f2fs"
+	Swap            string // "none" | "small" | "suspend" | "file"
+
+	UnpackSource string
+	LiveMeta     LiveMetadata
+
+	Fullname  string
+	Login     string
+	UserPass  string
+	RootPass  string
+	Hostname  string
+	Autologin bool
+	Groups    []string
+
+	Language  string
+	Region    string
+	Zone      string
+	KbdModel  string
+	KbdLayout string
+
+	NetType    string // "dhcp" | "static"
+	NetIface   string
+	NetAddress string
+	NetNetmask string
+	NetGateway string
+	NetDNS     string
+
+	DistroID            string
+	PkgManagerName      string
+	InitramfsDriverName string
+
+	TargetRoot string
+	LogPath    string
+}
+
+// ProgressEvent notifica l'avanzamento dei passi di installazione alla TUI o alla console.
+type ProgressEvent struct {
+	Step    int
+	Total   int
+	Module  string
+	Message string
+}
+
+type partitionLayout struct {
+	Boot string
+	Esp  string
+	Swap string
+	Root string
+	Home string
+}
+
+type engineCtx struct {
+	plan *InstallPlan
+	log  *os.File
+}
+
+// ValidatePlan esegue i controlli di sicurezza prima di toccare i dischi.
+func ValidatePlan(plan *InstallPlan) error {
+	if plan == nil {
+		return fmt.Errorf("piano di installazione nullo")
+	}
+	if plan.UnpackSource == "" {
+		return fmt.Errorf("percorso immagine SquashFS mancante")
+	}
+	if st, err := os.Stat(plan.UnpackSource); err != nil || st.IsDir() {
+		return fmt.Errorf("immagine SquashFS non trovata: %s", plan.UnpackSource)
+	}
+	switch plan.Mode {
+	case "", "erase":
+		if strings.TrimSpace(plan.Device) == "" {
+			return fmt.Errorf("nessun disco di destinazione selezionato")
+		}
+	case "replace":
+		if strings.TrimSpace(plan.TargetPartition) == "" {
+			return fmt.Errorf("nessuna partizione root selezionata per la modalità replace")
+		}
+		if IsUEFI() && runtime.GOARCH != "riscv64" && strings.TrimSpace(plan.EspPartition) == "" {
+			return fmt.Errorf("nessuna partizione EFI (ESP) selezionata per il boot UEFI")
+		}
+	default:
+		return fmt.Errorf("modalità di partizionamento non valida: %q", plan.Mode)
+	}
+
+	if plan.LiveMeta.Mode == sys.ModeStandard {
+		login := strings.TrimSpace(plan.Login)
+		if login == "" || login == "root" || login == "nobody" {
+			return fmt.Errorf("nome utente non valido: %q", plan.Login)
+		}
+		if plan.UserPass == "" {
+			return fmt.Errorf("la password utente non può essere vuota")
+		}
+	}
+	return nil
+}
+
+// RunInstall esegue l'intera catena di installazione su disco sotto protezione Eternit.
+func RunInstall(plan *InstallPlan, onProgress func(ProgressEvent)) error {
+	if plan.Mode == "" {
+		plan.Mode = "erase"
+	}
+	if plan.TableType == "" {
+		plan.TableType = DefaultTableType()
+	}
+	if plan.FsType == "" {
+		plan.FsType = "ext4"
+	}
+	if plan.Swap == "" {
+		plan.Swap = "none"
+	}
+	if plan.TargetRoot == "" {
+		plan.TargetRoot = DefaultKrillTarget
+	}
+	if plan.LogPath == "" {
+		plan.LogPath = DefaultKrillLog
+	}
+	if plan.PkgManagerName == "" || plan.InitramfsDriverName == "" {
+		if prof, err := detect.DetectProfile("/", detect.DefaultPackageManagers(), detect.DefaultInitramfsDrivers()); err == nil {
+			plan.PkgManagerName = prof.PkgManager.Name()
+			plan.InitramfsDriverName = prof.Initramfs.Name()
+		}
+	}
+	if plan.DistroID == "" {
+		plan.DistroID = DetectSystemDefaults("").DistroID
+	}
+
+	if err := ValidatePlan(plan); err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(filepath.Dir(plan.LogPath), 0755); err != nil {
+		return err
+	}
+	logFile, err := os.Create(plan.LogPath)
+	if err != nil {
+		return fmt.Errorf("impossibile creare log %s: %w", plan.LogPath, err)
+	}
+	defer logFile.Close()
+
+	// Attiva Eternit sul mount point target per garantire lo smontaggio anche su errore o Ctrl+C
+	guard, err := sys.StartEternitGuard(plan.TargetRoot)
+	if err != nil {
+		return err
+	}
+	defer guard.Close()
+
+	_ = sys.EternitDecontaminate(plan.TargetRoot)
+
+	c := &engineCtx{plan: plan, log: logFile}
+	c.logf("=== Avvio installazione Krill: mode=%s device=%s part=%s esp=%s fs=%s swap=%s live_mode=%s ===",
+		plan.Mode, plan.Device, plan.TargetPartition, plan.EspPartition, plan.FsType, plan.Swap, plan.LiveMeta.Mode)
+
+	type stepDef struct {
+		name  string
+		label string
+		fn    func(*engineCtx) error
+	}
+
+	steps := []stepDef{
+		{"partition", "Partizionamento e formattazione disco", stepPartition},
+		{"mount", "Montaggio filesystem target", stepMount},
+		{"unpackfs", "Estrazione sistema SquashFS (può richiedere alcuni minuti)", stepUnpackfs},
+		{"machineid", "Generazione nuovo machine-id", stepMachineID},
+		{"fstab", "Scrittura /etc/fstab", stepFstab},
+		{"locale", "Configurazione lingua e fuso orario", stepLocale},
+		{"keyboard", "Configurazione tastiera", stepKeyboard},
+		{"networkcfg", "Configurazione rete", stepNetwork},
+	}
+
+	if plan.LiveMeta.Mode == sys.ModeStandard {
+		steps = append(steps,
+			stepDef{"removeuser", "Rimozione utente temporaneo live", stepRemoveLiveUser},
+			stepDef{"users", "Creazione utente e hostname", stepUsers},
+			stepDef{"displaymanager", "Configurazione autologin Display Manager", stepDisplayManager},
+		)
+	} else {
+		steps = append(steps,
+			stepDef{"hostname", "Allineamento hostname (modalità clone)", stepCloneHostname},
+		)
+	}
+
+	steps = append(steps,
+		stepDef{"finalizer", "Rigenerazione initramfs e installazione bootloader", stepFinalizer},
+		stepDef{"umount", "Sincronizzazione e smontaggio sicuro (Eternit)", stepUmount},
+	)
+
+	total := len(steps)
+	for i, s := range steps {
+		if onProgress != nil {
+			onProgress(ProgressEvent{Step: i + 1, Total: total, Module: s.name, Message: s.label})
+		}
+		c.logf("--- [%d/%d] %s: %s ---", i+1, total, s.name, s.label)
+		if err := s.fn(c); err != nil {
+			c.logf("ERRORE in %s: %v", s.name, err)
+			_ = sys.EternitDecontaminate(plan.TargetRoot)
+			return fmt.Errorf("passo %s fallito: %w (dettagli in %s)", s.name, err, plan.LogPath)
+		}
+	}
+
+	if onProgress != nil {
+		onProgress(ProgressEvent{Step: total, Total: total, Module: "done", Message: "Installazione completata con successo"})
+	}
+	c.logf("=== Installazione Krill completata ===")
+	return nil
+}
+
+func (c *engineCtx) logf(format string, a ...any) {
+	fmt.Fprintf(c.log, format+"\n", a...)
+}
+
+func (c *engineCtx) tpath(parts ...string) string {
+	return filepath.Join(append([]string{c.plan.TargetRoot}, parts...)...)
+}
+
+func (c *engineCtx) run(name string, args ...string) error {
+	return c.runInput("", name, args...)
+}
+
+func (c *engineCtx) runInput(stdin string, name string, args ...string) error {
+	c.logf("$ %s %s", name, strings.Join(args, " "))
+	bin := name
+	if resolved, err := lookupSystemBin(name); err == nil {
+		bin = resolved
+	}
+	cmd := exec.Command(bin, args...)
+	cmd.Env = append(os.Environ(), "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
+	cmd.Stdout = c.log
+	cmd.Stderr = c.log
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	return nil
+}
+
+func (c *engineCtx) chroot(args ...string) error {
+	return c.chrootInput("", args...)
+}
+
+func (c *engineCtx) chrootInput(stdin string, args ...string) error {
+	if err := c.ensureChrootVirtualMounts(); err != nil {
+		return err
+	}
+	fullArgs := append([]string{c.plan.TargetRoot, "/usr/bin/env", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}, args...)
+	return c.runInput(stdin, "chroot", fullArgs...)
+}
+
+func computeLayout(plan *InstallPlan) partitionLayout {
+	if runtime.GOARCH == "riscv64" {
+		if plan.Mode == "replace" {
+			return partitionLayout{Boot: MakePartPath(plan.Device, 5), Root: plan.TargetPartition, Home: plan.HomePartition}
+		}
+		return partitionLayout{Boot: MakePartPath(plan.Device, 5), Root: MakePartPath(plan.Device, 6)}
+	}
+	if plan.Mode == "replace" {
+		return partitionLayout{
+			Esp:  plan.EspPartition,
+			Root: plan.TargetPartition,
+			Home: plan.HomePartition,
+		}
+	}
+	n := 1
+	var l partitionLayout
+	if plan.TableType == "gpt" {
+		l.Esp = MakePartPath(plan.Device, n)
+		n++
+	}
+	if swapPartitionMiB(plan.Swap) > 0 {
+		l.Swap = MakePartPath(plan.Device, n)
+		n++
+	}
+	l.Root = MakePartPath(plan.Device, n)
+	return l
+}
+
+// MakePartPath calcola il percorso della partizione n-esima (/dev/sda1 vs /dev/nvme0n1p1).
+func MakePartPath(device string, n int) string {
+	if device == "" {
+		return ""
+	}
+	last := rune(device[len(device)-1])
+	if unicode.IsDigit(last) {
+		return fmt.Sprintf("%sp%d", device, n)
+	}
+	return fmt.Sprintf("%s%d", device, n)
+}
+
+func swapPartitionMiB(choice string) int {
+	switch choice {
+	case "small":
+		return 2048
+	case "suspend":
+		return detectRAMMiB()
+	default:
+		return 0
+	}
+}
+
+func detectRAMMiB() int {
+	f, err := os.Open("/proc/meminfo")
+	if err != nil {
+		return 2048
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) >= 2 && fields[0] == "MemTotal:" {
+			var kb int
+			if _, err := fmt.Sscanf(fields[1], "%d", &kb); err == nil && kb > 0 {
+				return kb / 1024
+			}
+		}
+	}
+	return 2048
+}
+
+func stepPartition(c *engineCtx) error {
+	p := c.plan
+	if p.Mode == "replace" {
+		if err := ensureDeviceNotMounted(p.TargetPartition); err != nil {
+			return err
+		}
+		_ = c.run("wipefs", "-a", p.TargetPartition)
+		if err := c.formatFs(p.TargetPartition, p.FsType); err != nil {
+			return err
+		}
+		_ = c.run("udevadm", "settle")
+		return nil
+	}
+
+	if err := ensureDeviceNotMounted(p.Device); err != nil {
+		return err
+	}
+
+	if runtime.GOARCH == "riscv64" {
+		return partitionSpacemitRISCV(c)
+	}
+
+	var lines []string
+	if p.TableType == "gpt" {
+		lines = append(lines, "label: gpt", ",512MiB,U")
+	} else {
+		lines = append(lines, "label: dos")
+	}
+	if sz := swapPartitionMiB(p.Swap); sz > 0 {
+		lines = append(lines, fmt.Sprintf(",%dMiB,S", sz))
+	}
+	if p.TableType == "gpt" {
+		lines = append(lines, ",,L")
+	} else {
+		lines = append(lines, ",,L,*")
+	}
+	script := strings.Join(lines, "\n") + "\n"
+
+	if err := c.run("wipefs", "-a", p.Device); err != nil {
+		return err
+	}
+	if err := c.runInput(script, "sfdisk", "--wipe", "always", p.Device); err != nil {
+		return err
+	}
+	_ = c.run("udevadm", "settle")
+
+	l := computeLayout(p)
+	if l.Esp != "" {
+		if err := c.formatFs(l.Esp, "vfat"); err != nil {
+			return err
+		}
+	}
+	if l.Swap != "" {
+		if err := c.formatFs(l.Swap, "swap"); err != nil {
+			return err
+		}
+	}
+	if err := c.formatFs(l.Root, p.FsType); err != nil {
+		return err
+	}
+	_ = c.run("udevadm", "settle")
+	return nil
+}
+
+func partitionSpacemitRISCV(c *engineCtx) error {
+	dev := c.plan.Device
+	_ = c.run("wipefs", "-a", dev)
+	script := `label: gpt
+unit: sectors
+first-lba: 256
+
+start=256, size=512, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="fsbl"
+start=768, size=128, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="env"
+start=2048, size=2048, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="opensbi"
+start=4096, size=4096, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="uboot"
+start=8192, size=524288, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="bootfs"
+start=532480, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="rootfs"
+`
+	if err := c.runInput(script, "sfdisk", "--wipe", "always", dev); err != nil {
+		return err
+	}
+	_ = c.run("udevadm", "settle")
+
+	spacemitDir := "/usr/share/penguins-eggs/spacemit"
+	if !pathExists(spacemitDir) {
+		spacemitDir = "/etc/penguins-eggs.d/spacemit"
+	}
+	for _, item := range []struct {
+		src  string
+		dest string
+		args []string
+	}{
+		{filepath.Join(spacemitDir, "factory/bootinfo_emmc.bin"), dev, []string{"bs=512", "count=1", "conv=notrunc"}},
+		{filepath.Join(spacemitDir, "factory/FSBL.bin"), MakePartPath(dev, 1), []string{"conv=fsync"}},
+		{filepath.Join(spacemitDir, "env.bin"), MakePartPath(dev, 2), []string{"conv=fsync"}},
+		{filepath.Join(spacemitDir, "fw_dynamic.itb"), MakePartPath(dev, 3), []string{"conv=fsync"}},
+		{filepath.Join(spacemitDir, "u-boot.itb"), MakePartPath(dev, 4), []string{"conv=fsync"}},
+	} {
+		if pathExists(item.src) {
+			ddArgs := append([]string{"if=" + item.src, "of=" + item.dest}, item.args...)
+			_ = c.run("dd", ddArgs...)
+		}
+	}
+
+	l := computeLayout(c.plan)
+	_ = c.run("wipefs", "-a", l.Boot)
+	if err := c.run("mkfs.ext4", "-F", "-L", "bootfs", l.Boot); err != nil {
+		return err
+	}
+	_ = c.run("wipefs", "-a", l.Root)
+	return c.formatFs(l.Root, c.plan.FsType)
+}
+
+func (c *engineCtx) formatFs(device, fs string) error {
+	_ = c.run("wipefs", "-a", device)
+	switch fs {
+	case "vfat", "fat", "fat32":
+		return c.run("mkfs.vfat", "-F", "32", device)
+	case "swap":
+		return c.run("mkswap", device)
+	case "ext4", "ext3", "ext2":
+		return c.run("mkfs."+fs, "-F", device)
+	case "btrfs", "xfs", "f2fs":
+		return c.run("mkfs."+fs, "-f", device)
+	default:
+		return c.run("mkfs."+fs, device)
+	}
+}
+
+func ensureDeviceNotMounted(dev string) error {
+	raw, err := os.ReadFile("/proc/mounts")
+	if err != nil {
+		return nil
+	}
+	for _, ln := range strings.Split(string(raw), "\n") {
+		fields := strings.Fields(ln)
+		if len(fields) >= 2 {
+			src := fields[0]
+			if src == dev || strings.HasPrefix(src, dev) {
+				// Evita falsi positivi tipo /dev/sda vs /dev/sdaa
+				rest := strings.TrimPrefix(src, dev)
+				if rest == "" || (rest[0] >= '0' && rest[0] <= '9') || (len(rest) > 1 && rest[0] == 'p' && rest[1] >= '0' && rest[1] <= '9') {
+					return fmt.Errorf("il dispositivo %s (o una sua partizione: %s su %s) è attualmente montato", dev, src, fields[1])
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func stepMount(c *engineCtx) error {
+	p := c.plan
+	l := computeLayout(p)
+	if err := os.MkdirAll(p.TargetRoot, 0755); err != nil {
+		return err
+	}
+
+	if p.FsType == "btrfs" {
+		tmpDir, err := os.MkdirTemp("", "krill-btrfs-")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(tmpDir)
+
+		if err := c.run("mount", l.Root, tmpDir); err != nil {
+			return err
+		}
+		subvols := []string{"@", "@home", "@cache", "@log", "@snapshots"}
+		if p.Swap == "file" {
+			subvols = append(subvols, "@swap")
+		}
+		for _, sv := range subvols {
+			svPath := filepath.Join(tmpDir, sv)
+			if !pathExists(svPath) {
+				if err := c.run("btrfs", "subvolume", "create", svPath); err != nil {
+					_ = c.run("umount", tmpDir)
+					return err
+				}
+			}
+		}
+		if err := c.run("umount", tmpDir); err != nil {
+			return err
+		}
+
+		opts := "defaults"
+		if p.TableType == "gpt" {
+			opts = "defaults,compress=zstd:1"
+		}
+		if err := c.run("mount", "-o", "subvol=@,"+opts, l.Root, p.TargetRoot); err != nil {
+			return err
+		}
+
+		type subMount struct{ sv, dir string }
+		var mounts []subMount
+		if l.Home == "" {
+			mounts = append(mounts, subMount{"@home", c.tpath("home")})
+		}
+		mounts = append(mounts,
+			subMount{"@cache", c.tpath("var/cache")},
+			subMount{"@log", c.tpath("var/log")},
+			subMount{"@snapshots", c.tpath(".snapshots")},
+		)
+		if p.Swap == "file" {
+			mounts = append(mounts, subMount{"@swap", c.tpath("swap")})
+		}
+		for _, m := range mounts {
+			if err := os.MkdirAll(m.dir, 0755); err != nil {
+				return err
+			}
+			if err := c.run("mount", "-o", "subvol="+m.sv+","+opts, l.Root, m.dir); err != nil {
+				return err
+			}
+		}
+	} else {
+		if err := c.run("mount", "-t", p.FsType, l.Root, p.TargetRoot); err != nil {
+			return err
+		}
+	}
+
+	if l.Home != "" {
+		homeDir := c.tpath("home")
+		if err := os.MkdirAll(homeDir, 0755); err != nil {
+			return err
+		}
+		if err := c.run("mount", l.Home, homeDir); err != nil {
+			return err
+		}
+	}
+
+	if l.Boot != "" {
+		bootDir := c.tpath("boot")
+		if err := os.MkdirAll(bootDir, 0755); err != nil {
+			return err
+		}
+		if err := c.run("mount", "-t", "ext4", l.Boot, bootDir); err != nil {
+			return err
+		}
+	}
+
+	if l.Esp != "" {
+		espDir := c.tpath("boot/efi")
+		if err := os.MkdirAll(espDir, 0755); err != nil {
+			return err
+		}
+		if err := c.run("mount", "-t", "vfat", l.Esp, espDir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *engineCtx) ensureChrootVirtualMounts() error {
+	procDir := c.tpath("proc")
+	if isMountedPoint(procDir) {
+		return nil
+	}
+	type vMount struct {
+		args []string
+		dir  string
+	}
+	vms := []vMount{
+		{[]string{"-t", "proc", "proc"}, c.tpath("proc")},
+		{[]string{"-t", "sysfs", "sys"}, c.tpath("sys")},
+		{[]string{"--bind", "/dev"}, c.tpath("dev")},
+		{[]string{"-t", "devpts", "devpts"}, c.tpath("dev/pts")},
+		{[]string{"-t", "tmpfs", "tmpfs"}, c.tpath("run")},
+	}
+	if pathExists("/run/udev") {
+		vms = append(vms, vMount{[]string{"--bind", "/run/udev"}, c.tpath("run/udev")})
+	}
+	if pathExists("/sys/firmware/efi/efivars") {
+		vms = append(vms, vMount{[]string{"-t", "efivarfs", "efivarfs"}, c.tpath("sys/firmware/efi/efivars")})
+	}
+	for _, vm := range vms {
+		if err := os.MkdirAll(vm.dir, 0755); err != nil {
+			return err
+		}
+		if err := c.run("mount", append(vm.args, vm.dir)...); err != nil {
+			// efivarfs può essere già read-only o non montabile in alcuni container/VM: tolleriamo solo efivarfs
+			if strings.HasSuffix(vm.dir, "efivars") {
+				c.logf("avviso: mount efivarfs saltato: %v", err)
+				continue
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func isMountedPoint(target string) bool {
+	clean := filepath.Clean(target)
+	raw, err := os.ReadFile("/proc/mounts")
+	if err != nil {
+		return false
+	}
+	for _, ln := range strings.Split(string(raw), "\n") {
+		fields := strings.Fields(ln)
+		if len(fields) >= 2 && fields[1] == clean {
+			return true
+		}
+	}
+	return false
+}
+
+func stepUnpackfs(c *engineCtx) error {
+	args := []string{"-f", "-no-progress", "-d", c.plan.TargetRoot}
+	if c.plan.HomePartition != "" {
+		args = append(args, "-excludes", c.plan.UnpackSource, "home")
+	} else {
+		args = append(args, c.plan.UnpackSource)
+	}
+	return c.run("unsquashfs", args...)
+}
+
+func stepMachineID(c *engineCtx) error {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return err
+	}
+	id := hex.EncodeToString(b[:]) + "\n"
+
+	etcDir := c.tpath("etc")
+	if err := os.MkdirAll(etcDir, 0755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(etcDir, "machine-id"), []byte(id), 0644); err != nil {
+		return err
+	}
+	dbusDir := c.tpath("var/lib/dbus")
+	if pathExists(dbusDir) {
+		dbusID := filepath.Join(dbusDir, "machine-id")
+		_ = os.Remove(dbusID)
+		if err := os.Symlink("/etc/machine-id", dbusID); err != nil {
+			_ = os.WriteFile(dbusID, []byte(id), 0644)
+		}
+	}
+	return nil
+}
+
+func stepFstab(c *engineCtx) error {
+	p := c.plan
+	l := computeLayout(p)
+
+	lines := []string{"# /etc/fstab - generato da penguins-eggs (krill)"}
+	rootUUID := c.blkidValue(l.Root, "UUID")
+	rootSpec := l.Root
+	if rootUUID != "" {
+		rootSpec = "UUID=" + rootUUID
+	}
+
+	if p.FsType == "btrfs" {
+		opts := "defaults"
+		if p.TableType == "gpt" {
+			opts = "defaults,compress=zstd:1"
+		}
+		lines = append(lines, fmt.Sprintf("%s / btrfs subvol=/@,%s 0 1", rootSpec, opts))
+		if l.Home == "" {
+			lines = append(lines, fmt.Sprintf("%s /home btrfs subvol=/@home,%s 0 2", rootSpec, opts))
+		}
+		lines = append(lines,
+			fmt.Sprintf("%s /var/cache btrfs subvol=/@cache,%s 0 2", rootSpec, opts),
+			fmt.Sprintf("%s /var/log btrfs subvol=/@log,%s 0 2", rootSpec, opts),
+			fmt.Sprintf("%s /.snapshots btrfs subvol=/@snapshots,%s 0 2", rootSpec, opts),
+		)
+		if p.Swap == "file" {
+			lines = append(lines, fmt.Sprintf("%s /swap btrfs subvol=/@swap,defaults,noatime 0 2", rootSpec))
+			if err := c.createSwapfile(c.tpath("swap/swapfile")); err != nil {
+				return err
+			}
+			lines = append(lines, "/swap/swapfile none swap sw 0 0")
+		}
+	} else {
+		lines = append(lines, fmt.Sprintf("%s / %s defaults,noatime 0 1", rootSpec, p.FsType))
+		if p.Swap == "file" {
+			if err := c.createSwapfile(c.tpath("swapfile")); err != nil {
+				return err
+			}
+			lines = append(lines, "/swapfile none swap sw 0 0")
+		}
+	}
+
+	if l.Home != "" {
+		homeSpec := l.Home
+		if u := c.blkidValue(l.Home, "UUID"); u != "" {
+			homeSpec = "UUID=" + u
+		}
+		homeFs := c.blkidValue(l.Home, "TYPE")
+		if homeFs == "" {
+			homeFs = "ext4"
+		}
+		lines = append(lines, fmt.Sprintf("%s /home %s defaults 0 2", homeSpec, homeFs))
+	}
+
+	if l.Boot != "" {
+		bootSpec := l.Boot
+		if u := c.blkidValue(l.Boot, "UUID"); u != "" {
+			bootSpec = "UUID=" + u
+		}
+		lines = append(lines, fmt.Sprintf("%s /boot ext4 defaults 0 2", bootSpec))
+	}
+
+	if l.Esp != "" {
+		espSpec := l.Esp
+		if u := c.blkidValue(l.Esp, "UUID"); u != "" {
+			espSpec = "UUID=" + u
+		}
+		lines = append(lines, fmt.Sprintf("%s /boot/efi vfat defaults,umask=0077 0 2", espSpec))
+	}
+
+	if l.Swap != "" {
+		swapSpec := l.Swap
+		if u := c.blkidValue(l.Swap, "UUID"); u != "" {
+			swapSpec = "UUID=" + u
+		}
+		lines = append(lines, fmt.Sprintf("%s none swap sw 0 0", swapSpec))
+	}
+
+	return os.WriteFile(c.tpath("etc/fstab"), []byte(strings.Join(lines, "\n")+"\n"), 0644)
+}
+
+func (c *engineCtx) blkidValue(device, tag string) string {
+	blkidBin, err := lookupSystemBin("blkid")
+	if err != nil {
+		return ""
+	}
+	out, err := exec.Command(blkidBin, "-s", tag, "-o", "value", device).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (c *engineCtx) createSwapfile(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	if c.plan.FsType == "btrfs" {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+		if err != nil {
+			return err
+		}
+		f.Close()
+		_ = c.run("chattr", "+C", path)
+	}
+	if err := c.run("fallocate", "-l", "2G", path); err != nil {
+		if err := c.run("dd", "if=/dev/zero", "of="+path, "bs=1M", "count=2048"); err != nil {
+			return err
+		}
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		return err
+	}
+	return c.run("mkswap", path)
+}
+
+func stepLocale(c *engineCtx) error {
+	lang := strings.TrimSpace(c.plan.Language)
+	if lang == "" {
+		lang = "en_US.UTF-8"
+	}
+	if pathExists(c.tpath("etc/default")) {
+		_ = os.WriteFile(c.tpath("etc/default/locale"), []byte("LANG="+lang+"\n"), 0644)
+	}
+	_ = os.WriteFile(c.tpath("etc/locale.conf"), []byte("LANG="+lang+"\n"), 0644)
+
+	localeGen := c.tpath("etc/locale.gen")
+	if pathExists(localeGen) {
+		raw, _ := os.ReadFile(localeGen)
+		entry := lang + " UTF-8"
+		if !strings.Contains(string(raw), "\n"+entry) {
+			_ = os.WriteFile(localeGen, append(raw, []byte("\n"+entry+"\n")...), 0644)
+		}
+		if pathExists(c.tpath("usr/sbin/locale-gen")) || pathExists(c.tpath("usr/bin/locale-gen")) {
+			if err := c.chroot("locale-gen"); err != nil {
+				c.logf("avviso locale-gen per %s: %v", lang, err)
+			}
+		}
+	}
+
+	if c.plan.Region != "" && c.plan.Zone != "" {
+		tz := c.plan.Region + "/" + c.plan.Zone
+		if pathExists(c.tpath("usr/share/zoneinfo", c.plan.Region, c.plan.Zone)) {
+			_ = os.Remove(c.tpath("etc/localtime"))
+			_ = os.Symlink("/usr/share/zoneinfo/"+tz, c.tpath("etc/localtime"))
+			_ = os.WriteFile(c.tpath("etc/timezone"), []byte(tz+"\n"), 0644)
+		}
+	}
+	return nil
+}
+
+func stepKeyboard(c *engineCtx) error {
+	layout := strings.TrimSpace(c.plan.KbdLayout)
+	if layout == "" {
+		layout = "us"
+	}
+	model := strings.TrimSpace(c.plan.KbdModel)
+	if model == "" {
+		model = "pc105"
+	}
+
+	if pathExists(c.tpath("etc/default")) {
+		conf := fmt.Sprintf("XKBMODEL=%q\nXKBLAYOUT=%q\nXKBVARIANT=\"\"\nXKBOPTIONS=\"\"\n\nBACKSPACE=\"guess\"\n", model, layout)
+		_ = os.WriteFile(c.tpath("etc/default/keyboard"), []byte(conf), 0644)
+	}
+	_ = os.WriteFile(c.tpath("etc/vconsole.conf"), []byte("KEYMAP="+layout+"\n"), 0644)
+
+	if pathExists(c.tpath("etc/X11")) {
+		xDir := c.tpath("etc/X11/xorg.conf.d")
+		_ = os.MkdirAll(xDir, 0755)
+		xConf := fmt.Sprintf("Section \"InputClass\"\n    Identifier \"system-keyboard\"\n    MatchIsKeyboard \"on\"\n    Option \"XkbLayout\" %q\n    Option \"XkbModel\" %q\nEndSection\n", layout, model)
+		_ = os.WriteFile(filepath.Join(xDir, "00-keyboard.conf"), []byte(xConf), 0644)
+	}
+	return nil
+}
+
+func stepNetwork(c *engineCtx) error {
+	nmConns := c.tpath("etc/NetworkManager/system-connections")
+	if entries, err := os.ReadDir(nmConns); err == nil {
+		for _, e := range entries {
+			_ = os.RemoveAll(filepath.Join(nmConns, e.Name()))
+		}
+	}
+
+	if c.plan.NetType != "static" || strings.TrimSpace(c.plan.NetAddress) == "" {
+		return nil
+	}
+
+	iface := strings.TrimSpace(c.plan.NetIface)
+	if iface == "" {
+		iface = "eth0"
+	}
+	prefix := netmaskToPrefix(c.plan.NetNetmask)
+	cidr := fmt.Sprintf("%s/%d", strings.TrimSpace(c.plan.NetAddress), prefix)
+
+	var dnsList []string
+	for _, d := range strings.FieldsFunc(c.plan.NetDNS, func(r rune) bool { return r == ',' || r == ' ' || r == ';' }) {
+		if trimmed := strings.TrimSpace(d); trimmed != "" {
+			dnsList = append(dnsList, trimmed)
+		}
+	}
+
+	if pathExists(c.tpath("etc/NetworkManager")) {
+		if err := os.MkdirAll(nmConns, 0755); err != nil {
+			return err
+		}
+		var b [16]byte
+		_, _ = rand.Read(b[:])
+		uuid := fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+
+		gwLine := ""
+		if c.plan.NetGateway != "" {
+			gwLine = "gateway=" + strings.TrimSpace(c.plan.NetGateway) + "\n"
+		}
+		dnsLine := ""
+		if len(dnsList) > 0 {
+			dnsLine = "dns=" + strings.Join(dnsList, ";") + ";\n"
+		}
+		nmConf := fmt.Sprintf("[connection]\nid=krill-static\nuuid=%s\ntype=ethernet\ninterface-name=%s\nautoconnect=true\n\n[ipv4]\nmethod=manual\naddress1=%s\n%s%signore-auto-dns=true\n\n[ipv6]\nmethod=auto\n",
+			uuid, iface, cidr, gwLine, dnsLine)
+		return os.WriteFile(filepath.Join(nmConns, "krill-static.nmconnection"), []byte(nmConf), 0600)
+	}
+
+	ifacesFile := c.tpath("etc/network/interfaces")
+	if pathExists(ifacesFile) {
+		raw, _ := os.ReadFile(ifacesFile)
+		stanza := fmt.Sprintf("\nauto %s\niface %s inet static\n    address %s\n", iface, iface, cidr)
+		if c.plan.NetGateway != "" {
+			stanza += fmt.Sprintf("    gateway %s\n", strings.TrimSpace(c.plan.NetGateway))
+		}
+		if len(dnsList) > 0 {
+			stanza += fmt.Sprintf("    dns-nameservers %s\n", strings.Join(dnsList, " "))
+		}
+		return os.WriteFile(ifacesFile, append(raw, []byte(stanza)...), 0644)
+	}
+	return nil
+}
+
+func netmaskToPrefix(maskStr string) int {
+	ip := net.ParseIP(strings.TrimSpace(maskStr))
+	if ip == nil {
+		return 24
+	}
+	ip4 := ip.To4()
+	if ip4 == nil {
+		return 24
+	}
+	ones, _ := net.IPv4Mask(ip4[0], ip4[1], ip4[2], ip4[3]).Size()
+	if ones <= 0 {
+		return 24
+	}
+	return ones
+}
+
+func stepRemoveLiveUser(c *engineCtx) error {
+	liveUser := strings.TrimSpace(c.plan.LiveMeta.LiveUser)
+	if liveUser == "" || liveUser == c.plan.Login {
+		return nil
+	}
+	args := []string{"userdel"}
+	if c.plan.HomePartition == "" {
+		args = append(args, "-r")
+	}
+	args = append(args, liveUser)
+	if err := c.chroot(args...); err != nil {
+		c.logf("avviso userdel %s: %v", liveUser, err)
+	}
+	return nil
+}
+
+func stepUsers(c *engineCtx) error {
+	p := c.plan
+	shell := "/bin/bash"
+	if !pathExists(c.tpath("bin/bash")) && !pathExists(c.tpath("usr/bin/bash")) {
+		shell = "/bin/sh"
+	}
+
+	userHome := c.tpath("home", p.Login)
+	homeExisted := pathExists(userHome)
+
+	args := []string{"useradd"}
+	if homeExisted {
+		args = append(args, "-M")
+	} else {
+		args = append(args, "-m")
+	}
+	fullname := strings.TrimSpace(p.Fullname)
+	if fullname == "" {
+		fullname = p.Login
+	}
+	args = append(args, "-s", shell, "-c", fullname)
+	if validGroups := filterExistingTargetGroups(c.tpath("etc/group"), p.Groups); len(validGroups) > 0 {
+		args = append(args, "-G", strings.Join(validGroups, ","))
+	}
+	args = append(args, p.Login)
+	if err := c.chroot(args...); err != nil {
+		return err
+	}
+
+	if homeExisted {
+		_ = c.chroot("chown", "-R", p.Login+":"+p.Login, "/home/"+p.Login)
+	}
+
+	rootPass := p.RootPass
+	if rootPass == "" {
+		rootPass = p.UserPass
+	}
+
+	// Imposta password utente e root (chpasswd o fallback nativo Go $6$ SHA-512)
+	if err := c.setAccountPassword(p.Login, p.UserPass); err != nil {
+		return err
+	}
+	if err := c.setAccountPassword("root", rootPass); err != nil {
+		return err
+	}
+
+	return writeTargetHostname(c.plan.TargetRoot, p.Hostname)
+}
+
+func stepCloneHostname(c *engineCtx) error {
+	if strings.TrimSpace(c.plan.Hostname) == "" {
+		return nil
+	}
+	return writeTargetHostname(c.plan.TargetRoot, c.plan.Hostname)
+}
+
+func writeTargetHostname(targetRoot, hostname string) error {
+	h := strings.TrimSpace(hostname)
+	if h == "" {
+		return nil
+	}
+	if err := os.WriteFile(filepath.Join(targetRoot, "etc/hostname"), []byte(h+"\n"), 0644); err != nil {
+		return err
+	}
+	hosts := fmt.Sprintf("127.0.0.1\tlocalhost\n127.0.1.1\t%s\n\n::1\tlocalhost ip6-localhost ip6-loopback\n", h)
+	return os.WriteFile(filepath.Join(targetRoot, "etc/hosts"), []byte(hosts), 0644)
+}
+
+func (c *engineCtx) setAccountPassword(username, plainPass string) error {
+	if err := c.chrootInput(username+":"+plainPass+"\n", "chpasswd"); err == nil {
+		return nil
+	}
+	// Fallback in pura stdlib Go ($6$ SHA-512) direttamente su /etc/shadow del target
+	hash, err := sys.HashShadowPassword(plainPass)
+	if err != nil {
+		return err
+	}
+	shadowPath := c.tpath("etc/shadow")
+	raw, err := os.ReadFile(shadowPath)
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(string(raw), "\n")
+	updated := false
+	for i, ln := range lines {
+		if strings.HasPrefix(ln, username+":") {
+			fields := strings.Split(ln, ":")
+			if len(fields) >= 2 {
+				fields[1] = hash
+				lines[i] = strings.Join(fields, ":")
+				updated = true
+				break
+			}
+		}
+	}
+	if !updated {
+		return fmt.Errorf("account %s non trovato in %s", username, shadowPath)
+	}
+	return os.WriteFile(shadowPath, []byte(strings.Join(lines, "\n")), 0640)
+}
+
+func filterExistingTargetGroups(groupFile string, groups []string) []string {
+	raw, err := os.ReadFile(groupFile)
+	if err != nil {
+		return nil
+	}
+	content := string(raw)
+	seen := make(map[string]bool)
+	var out []string
+	for _, g := range groups {
+		if g == "" || seen[g] {
+			continue
+		}
+		if strings.HasPrefix(content, g+":") || strings.Contains(content, "\n"+g+":") {
+			seen[g] = true
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+func stepDisplayManager(c *engineCtx) error {
+	// Rimuoviamo sempre i vecchi autologin della live prima di configurare (o disattivare) il nuovo utente
+	_ = os.Remove(c.tpath("etc/lightdm/lightdm.conf.d/99-eggs-autologin.conf"))
+	_ = os.Remove(c.tpath("etc/sddm.conf.d/99-eggs-autologin.conf"))
+	for _, gdm := range []string{"etc/gdm3/daemon.conf", "etc/gdm3/custom.conf", "etc/gdm/custom.conf"} {
+		p := c.tpath(gdm)
+		if raw, err := os.ReadFile(p); err == nil && strings.Contains(string(raw), "AutomaticLogin="+c.plan.LiveMeta.LiveUser) {
+			_ = os.WriteFile(p, []byte("[daemon]\nAutomaticLoginEnable=false\n"), 0644)
+		}
+	}
+
+	if !c.plan.Autologin {
+		return nil
+	}
+	login := c.plan.Login
+
+	if pathExists(c.tpath("etc/lightdm")) {
+		dir := c.tpath("etc/lightdm/lightdm.conf.d")
+		_ = os.MkdirAll(dir, 0755)
+		conf := fmt.Sprintf("[Seat:*]\nautologin-user=%s\nautologin-user-timeout=0\n", login)
+		_ = os.WriteFile(filepath.Join(dir, "90-autologin.conf"), []byte(conf), 0644)
+	}
+
+	if pathExists(c.tpath("usr/bin/sddm")) || pathExists(c.tpath("usr/share/sddm")) || pathExists(c.tpath("etc/sddm.conf.d")) {
+		dir := c.tpath("etc/sddm.conf.d")
+		_ = os.MkdirAll(dir, 0755)
+		conf := fmt.Sprintf("[Autologin]\nUser=%s\nRelogin=false\n", login)
+		_ = os.WriteFile(filepath.Join(dir, "autologin.conf"), []byte(conf), 0644)
+	}
+
+	for _, gdm := range []string{"etc/gdm3/daemon.conf", "etc/gdm3/custom.conf", "etc/gdm/custom.conf"} {
+		p := c.tpath(gdm)
+		if pathExists(p) {
+			conf := fmt.Sprintf("[daemon]\nAutomaticLoginEnable=true\nAutomaticLogin=%s\n", login)
+			_ = os.WriteFile(p, []byte(conf), 0644)
+		}
+	}
+	return nil
+}
+
+func stepFinalizer(c *engineCtx) error {
+	if err := c.ensureChrootVirtualMounts(); err != nil {
+		return err
+	}
+	return FinalizeInstalledSystem(FinalizeOptions{
+		TargetRoot:   c.plan.TargetRoot,
+		TargetDevice: c.plan.Device,
+		DistroID:     c.plan.DistroID,
+		Output:       c.log,
+	})
+}
+
+func stepUmount(c *engineCtx) error {
+	return sys.EternitDecontaminate(c.plan.TargetRoot)
+}
+
+func pathExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}

@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"penguins-eggs/src/config"
-	"penguins-eggs/src/sysinstall"
+	"penguins-eggs/src/krill"
 )
 
 const (
@@ -129,7 +129,7 @@ Available Commands:
 }
 
 func exportLatestISO(remoteHost, remoteDir string, clean bool) error {
-	cfg := config.Load(sysinstall.HasCalamaresBinary())
+	cfg := config.Load(krill.HasCalamaresBinary())
 	prefix := cfg.ISOPrefix
 	if prefix == "" {
 		prefix = "egg-of"

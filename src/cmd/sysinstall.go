@@ -6,7 +6,7 @@ import (
 	"os"
 	"strings"
 
-	"penguins-eggs/src/sysinstall"
+	"penguins-eggs/src/krill"
 )
 
 func runSysinstall(args []string) int {
@@ -45,8 +45,8 @@ func runSysinstall(args []string) int {
 	fsType := fs.String("fstype", "", "Filesystem root per Krill (ext4, btrfs, xfs, f2fs)")
 	swapChoice := fs.String("swap", "none", "Modalità swap per Krill (none, small, suspend, file)")
 	hostname := fs.String("hostname", "", "Hostname del sistema installato")
-	login := fs.String("user", sysinstall.DefaultKrillUser, "Username amministratore in modalità standard (Krill)")
-	password := fs.String("password", sysinstall.DefaultKrillPass, "Password utente in modalità standard (Krill)")
+	login := fs.String("user", krill.DefaultKrillUser, "Username amministratore in modalità standard (Krill)")
+	password := fs.String("password", krill.DefaultKrillPass, "Password utente in modalità standard (Krill)")
 	rootPassword := fs.String("root-password", "", "Password di root per Krill (default: uguale alla password utente)")
 	autologin := fs.Bool("autologin", true, "Abilita login automatico per il nuovo utente (Krill)")
 	squashPath := fs.String("squashfs", "", "Percorso immagine SquashFS sorgente (default: rilevamento automatico live)")
@@ -69,7 +69,7 @@ func runSysinstall(args []string) int {
 			fmt.Fprintln(os.Stderr, "Errore sysinstall --finalize: sono richiesti privilegi di root.")
 			return 1
 		}
-		if err := sysinstall.FinalizeInstalledSystem(sysinstall.FinalizeOptions{
+		if err := krill.FinalizeInstalledSystem(krill.FinalizeOptions{
 			TargetRoot:   strings.TrimSpace(*targetRoot),
 			TargetDevice: strings.TrimSpace(*device),
 			DryRun:       *dryRun,
@@ -90,23 +90,23 @@ func runSysinstall(args []string) int {
 		reqStr = positionalEngine
 	}
 	if reqStr == "" {
-		reqStr = string(sysinstall.EngineAuto)
+		reqStr = string(krill.EngineAuto)
 	}
 
 	isUnattended := *unattended || *unattendedShort
 
-	selected, err := sysinstall.SelectEngine(
-		sysinstall.InstallerEngine(reqStr),
+	selected, err := krill.SelectEngine(
+		krill.InstallerEngine(reqStr),
 		isUnattended,
-		sysinstall.HasCalamaresBinary(),
-		sysinstall.HasActiveDisplay(),
+		krill.HasCalamaresBinary(),
+		krill.HasActiveDisplay(),
 	)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Errore selezione installer: %v\n", err)
 		return 1
 	}
 
-	if !sysinstall.IsLive() && strings.TrimSpace(*squashPath) == "" {
+	if !krill.IsLive() && strings.TrimSpace(*squashPath) == "" {
 		fmt.Fprintln(os.Stderr, "Errore sysinstall: il sistema corrente non è una sessione live attiva (avvia dalla ISO generata con 'eggs produce').")
 		return 1
 	}
@@ -117,11 +117,11 @@ func runSysinstall(args []string) int {
 	}
 
 	switch selected {
-	case sysinstall.EngineCalamares:
+	case krill.EngineCalamares:
 		if *dryRun {
 			sq := strings.TrimSpace(*squashPath)
 			if sq == "" {
-				found, fErr := sysinstall.FindSquashfsPath()
+				found, fErr := krill.FindSquashfsPath()
 				if fErr != nil {
 					fmt.Fprintf(os.Stderr, "Errore preflight Calamares: %v\n", fErr)
 					return 1
@@ -135,7 +135,7 @@ func runSysinstall(args []string) int {
 			}
 			defer os.RemoveAll(tmpCfg)
 
-			if err := sysinstall.SetupCalamaresConfig(sysinstall.CalamaresOptions{
+			if err := krill.SetupCalamaresConfig(krill.CalamaresOptions{
 				ConfigDir:  tmpCfg,
 				SquashPath: sq,
 				AppVersion: AppVersion,
@@ -148,7 +148,7 @@ func runSysinstall(args []string) int {
 			return 0
 		}
 
-		if err := sysinstall.RunCalamares(sysinstall.CalamaresOptions{
+		if err := krill.RunCalamares(krill.CalamaresOptions{
 			SquashPath: strings.TrimSpace(*squashPath),
 			AppVersion: AppVersion,
 		}); err != nil {
@@ -157,8 +157,8 @@ func runSysinstall(args []string) int {
 		}
 		return 0
 
-	case sysinstall.EngineKrill:
-		krillOpts := sysinstall.KrillOptions{
+	case krill.EngineKrill:
+		krillOpts := krill.KrillOptions{
 			Unattended:  isUnattended,
 			NoCountdown: *noCountdown,
 			NoPoweroff:  *noPoweroff,
@@ -177,9 +177,9 @@ func runSysinstall(args []string) int {
 		}
 		var runErr error
 		if isUnattended {
-			runErr = sysinstall.RunKrillUnattended(krillOpts)
+			runErr = krill.RunKrillUnattended(krillOpts)
 		} else {
-			runErr = sysinstall.RunKrillTUI(krillOpts)
+			runErr = krill.RunKrillTUI(krillOpts)
 		}
 		if runErr != nil {
 			fmt.Fprintf(os.Stderr, "Errore Krill: %v\n", runErr)

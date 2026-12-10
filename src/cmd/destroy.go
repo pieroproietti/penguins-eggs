@@ -6,8 +6,8 @@ import (
 	"os"
 
 	"penguins-eggs/src/config"
-	"penguins-eggs/src/remaster"
-	"penguins-eggs/src/sysinstall"
+	"penguins-eggs/src/krill"
+	"penguins-eggs/src/ovary"
 )
 
 func runDestroy(cmdName string, args []string) int {
@@ -20,7 +20,7 @@ func runDestroy(cmdName string, args []string) int {
 		fs.PrintDefaults()
 	}
 
-	cfg := config.Load(sysinstall.HasCalamaresBinary())
+	cfg := config.Load(krill.HasCalamaresBinary())
 	defWork := cfg.WorkDir
 	if defWork == "" {
 		defWork = defaultWorkDir
@@ -44,7 +44,7 @@ func runDestroy(cmdName string, args []string) int {
 		targetWork = fs.Arg(0)
 	}
 
-	if err := remaster.Destroy(targetWork, cfg.TargetDir, os.Stdout); err != nil {
+	if err := ovary.Destroy(targetWork, cfg.TargetDir, os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "Errore %s: %v\n", cmdName, err)
 		return 1
 	}

@@ -1,33 +1,64 @@
-La mappa completa in 4 strati (dove mettere le mani quando serve)
-src/cmd/ (L'interfaccia CLI — 4 file):
-È solo lo strato che legge i flag (flag standard) e chiama i motori sottostanti.
+# Mappa per dominio operativo di `penguins-eggs` (Go)
 
-main.go: smista detect, produce, sysinstall, version.
+La codebase è organizzata secondo il vocabolario operativo storico di **penguins-eggs** (`ovary`, `krill`, `detect`, `sys`, `cmd`), con un grafo di dipendenze lineare (`sys` → `detect` → `krill` → `ovary` → `cmd`):
 
-detect.go: lancia la diagnostica senza toccare nulla sul disco.
-
-produce.go: raccoglie le opzioni della ISO e chiama remaster.
-
-sysinstall.go: sceglie tra calamares e krill e lancia l'installazione.
-
-src/drivers/ (Gli "occhi" del sistema — sostituisce il vecchio brain):
-Qui non ci sono nomi di distro: ci sono solo due interfacce (PackageManager e InitramfsDriver) che guardano quali binari e hook esistono nel filesystem.
-
-detect.go: contiene DetectProfile, che prova i driver in ordine dal più specifico al più generico (es. openkylin -> casper -> live-boot, miso -> archiso -> dracut).
-
-pkg_*.go e initramfs_*.go: un file piccolo per ogni strumento (apt, pacman, dnf, zypper; live-boot, casper, archiso, miso, dracut, openkylin). Se una distro non genera bene l'initrd, il file da aprire è solo quello specifico in src/drivers/.
-
-src/system/ (Gli attrezzi a basso livello):
-Tutto ciò che tocca mount, filesystem e immagini disco.
-
-mounts.go: mount/umount e la guardia di sicurezza (eternit) che smonta tutto in caso di errore o Ctrl+C.
-
-squashfs.go / xorriso.go / bootloader.go: crea filesystem.squashfs, prepara grub.cfg + BOOTX64.EFI (via grub-mkstandalone) e impacchetta la ISO ibrida BIOS/UEFI.
-
-excludes.go / users.go: pulizia file temporanei e configurazione utente live.
-
-src/remaster/ e src/sysinstall/ (I due orchestratori):
-
-src/remaster/: mette insieme i pezzi sopra in 7 passaggi sequenziali per produrre la ISO (produce.go + prerequisites.go).
-
-src/sysinstall/: è Krill in Go puro (storage.go per dischi/partizioni, engine.go per estrazione e fstab, finalizer.go per initramfs e bootloader sul disco installato, krill_tui.go per i menu a terminale, calamares.go per generare i config di Calamares).
+```text
+src/
+├── cmd/                  # Solo i comandi CLI (1 file per comando)
+│   ├── main.go           # Entrypoint, versione, help globale e dispatch
+│   ├── detect.go         # Diagnostica driver, BootParams, stato live, rete e storage
+│   ├── produce.go        # Produzione ISO live (--clone, --crypted) e prerequisiti
+│   ├── sysinstall.go     # Installazione su disco (Calamares GUI o Krill TUI/unattended)
+│   ├── wizard.go         # Wizard interattivo a 3 step per la rimasterizzazione
+│   ├── luks_prompt.go    # Prompt interattivo profilo e passphrase LUKS2 (BELL)
+│   ├── destroy.go        # Smontaggio Eternit e pulizia del nido (destroy / kill)
+│   ├── config.go         # Visualizzazione e modifica configurazione (/etc/penguins-eggs.d)
+│   ├── export.go         # Esportazione ISO, binari e log verso storage remoti (es. Proxmox)
+│   ├── tools.go          # Sottocomandi di manutenzione (clean, repo, skel, grub40)
+│   ├── completion.go     # Autocompletamento shell (bash, zsh, fish)
+│   ├── adapt.go          # Adattamento risoluzione video in VM
+│   ├── mcp.go            # Gestione server Model Context Protocol per agenti AI
+│   └── tui.go            # Primitive TUI condivise per i menu CLI
+│
+├── ovary/                # Tutto ciò che "cova" e crea la ISO
+│   ├── ovary.go          # Il flusso principale dei 7 step (Preflight, Produce, Destroy)
+│   ├── prerequisites.go  # Controllo e installazione guidata dei pacchetti mancanti
+│   ├── squashfs.go       # Creazione filesystem.squashfs (zstd/xz/gzip)
+│   ├── bootloader.go     # GRUB / EFI / ISOLINUX ed efi.img FAT per la ISO
+│   ├── xorriso.go        # Impacchettamento finale della ISO ibrida BIOS/UEFI
+│   ├── bleach.go         # Pulizia file temporanei, excludes.list e utente live
+│   └── luks.go           # Cifratura LUKS2 / BELL (--crypted) per live-boot
+│
+├── krill/                # Tutto l'installer di sistema (TUI, unattended e Calamares)
+│   ├── krill.go          # Orchestratore dell'installazione su disco
+│   ├── disks.go          # Rilevamento dischi, partizionamento GPT/MBR e formattazione
+│   ├── finalizer.go      # Pulizia artefatti live, initramfs e bootloader sul disco target
+│   ├── tui.go            # Interfaccia a terminale interattiva di Krill
+│   ├── calamares.go      # Generatore dinamico della configurazione Calamares
+│   ├── live.go           # Rilevamento sessione live, SquashFS sorgente e metadati
+│   ├── live_provision.go # Iniezione binario eggs e launcher desktop nella live
+│   └── selinux_kamikaze.go # Servizi one-shot di relabeling SELinux post-installazione
+│
+├── detect/               # Gli "occhi" del sistema (due assi ortogonali + SELinux)
+│   ├── profile.go        # Interfacce PackageManager / InitramfsDriver e DetectProfile
+│   ├── pkg_apt.go        # APT / dpkg (Debian, Devuan, Ubuntu, openKylin)
+│   ├── pkg_pacman.go     # Pacman (Arch, Manjaro, Garuda, CachyOS)
+│   ├── pkg_dnf.go        # DNF / rpm (Fedora, RHEL, Rocky, AlmaLinux)
+│   ├── pkg_zypper.go     # Zypper / rpm (openSUSE)
+│   ├── init_liveboot.go  # Initramfs live-boot (Debian, Devuan)
+│   ├── init_casper.go    # Initramfs casper (Ubuntu, Mint)
+│   ├── init_openkylin.go # Initramfs openKylin
+│   ├── init_archiso.go   # Initramfs archiso (Arch)
+│   ├── init_miso.go      # Initramfs miso (Manjaro)
+│   ├── init_mkinitcpio.go # Motore comune mkinitcpio live con isolamento drop-in
+│   ├── init_dracut.go    # Initramfs dracut dmsquash-live (Fedora, openSUSE, Garuda)
+│   └── selinux.go        # Rilevamento SELinux cross-distro e parametri boot live
+│
+├── sys/                  # Utility pure di basso livello (zero logica di dominio ISO/installer)
+│   ├── mounts.go         # Bootstrap OverlayFS di liveroot e guardia Eternit su /proc/mounts
+│   └── exec.go           # Esecuzione comandi (host/chroot), copia streaming, kernel, crypt $6$
+│
+├── config/               # Lettura/scrittura configurazione /etc/penguins-eggs.d
+├── tools/                # Utility di manutenzione host (clean/bleach, repo, skel, grub40, completion)
+└── mcp/                  # Server JSON-RPC Model Context Protocol integrato
+```
