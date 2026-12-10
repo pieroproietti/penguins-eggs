@@ -7,16 +7,60 @@ import (
 )
 
 func TestDispatchSubcommands(t *testing.T) {
+	if code := dispatch(nil); code != 0 {
+		t.Fatalf("dispatch(nil) = %d, atteso 0", code)
+	}
 	if code := dispatch([]string{"version"}); code != 0 {
 		t.Fatalf("dispatch(version) = %d, atteso 0", code)
 	}
 	if code := dispatch([]string{"--help"}); code != 0 {
 		t.Fatalf("dispatch(--help) = %d, atteso 0", code)
 	}
-	for _, sub := range []string{"detect", "produce", "sysinstall", "prerequisites", "cleanup"} {
+	for _, sub := range []string{
+		"adapt", "completion", "config", "destroy", "detect", "export", "kill",
+		"mcp", "prerequisites", "produce", "sysinstall",
+		"tools", "wizard", "cleanup",
+	} {
 		if code := dispatch([]string{"help", sub}); code != 0 {
 			t.Fatalf("dispatch(help %s) = %d, atteso 0", sub, code)
 		}
+	}
+	for _, sh := range []string{"bash", "zsh", "fish"} {
+		if code := dispatch([]string{"completion", sh}); code != 0 {
+			t.Fatalf("dispatch(completion %s) = %d, atteso 0", sh, code)
+		}
+	}
+	tmpRoot := t.TempDir()
+	if code := dispatch([]string{"completion", "--install", "--root", tmpRoot}); code != 0 {
+		t.Fatalf("dispatch(completion --install --root) = %d, atteso 0", code)
+	}
+	if _, err := os.Stat(filepath.Join(tmpRoot, "usr/share/bash-completion/completions/eggs")); err != nil {
+		t.Fatalf("file bash completion non installato: %v", err)
+	}
+	for _, toolSub := range []string{"clean", "grub40", "repo", "skel"} {
+		if code := dispatch([]string{"tools", toolSub, "--help"}); code != 0 {
+			t.Fatalf("dispatch(tools %s --help) = %d, atteso 0", toolSub, code)
+		}
+	}
+	if code := dispatch([]string{"tools", "build"}); code != 2 {
+		t.Fatalf("dispatch(tools build) doveva essere rimosso (exit 2), got %d", code)
+	}
+	if code := dispatch([]string{"remaster"}); code != 2 {
+		t.Fatalf("dispatch(remaster) doveva essere rimosso (exit 2), got %d", code)
+	}
+	if code := dispatch([]string{"produce", "--clone", "--crypted"}); code != 2 {
+		t.Fatalf("dispatch(produce --clone --crypted) doveva fallire per mutua esclusione (exit 2), got %d", code)
+	}
+	for _, expSub := range []string{"iso", "pkg", "log"} {
+		if code := dispatch([]string{"export", expSub, "--help"}); code != 0 {
+			t.Fatalf("dispatch(export %s --help) = %d, atteso 0", expSub, code)
+		}
+	}
+	if code := dispatch([]string{"config", "--show"}); code != 0 {
+		t.Fatalf("dispatch(config --show) = %d, atteso 0", code)
+	}
+	if code := dispatch([]string{"mcp", "status"}); code != 0 {
+		t.Fatalf("dispatch(mcp status) = %d, atteso 0", code)
 	}
 	if code := dispatch([]string{"comando-inesistente"}); code != 2 {
 		t.Fatalf("dispatch(comando-inesistente) = %d, atteso 2", code)
@@ -90,5 +134,25 @@ func TestDispatchSysinstallFinalizeDryRun(t *testing.T) {
 	}
 	if code := dispatch(args); code != 0 {
 		t.Fatalf("dispatch(sysinstall --finalize --dry-run) = %d, atteso 0", code)
+	}
+}
+
+func TestResolveEggsBinary(t *testing.T) {
+	tmpDir := t.TempDir()
+	fakeBin := filepath.Join(tmpDir, "eggs")
+	if err := os.WriteFile(fakeBin, []byte("binary"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := resolveEggsBinary(fakeBin)
+	if err != nil || got != fakeBin {
+		t.Fatalf("resolveEggsBinary(explicit) = (%q, %v), atteso %q", got, err, fakeBin)
+	}
+
+	if _, err := resolveEggsBinary(tmpDir); err == nil {
+		t.Fatal("resolveEggsBinary su directory doveva fallire")
+	}
+	if _, err := resolveEggsBinary(filepath.Join(tmpDir, "non-esiste")); err == nil {
+		t.Fatal("resolveEggsBinary su file inesistente doveva fallire")
 	}
 }

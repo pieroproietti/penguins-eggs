@@ -88,6 +88,9 @@ func WriteSquashfsExcludeFile(workDir string, mode RemasterMode) (string, error)
 	// File di swap aggiuntivi eventualmente dichiarati nell'/etc/fstab dell'host
 	excludes = append(excludes, detectHostSwapFiles("/etc/fstab")...)
 
+	// Pattern personalizzati definiti dall'utente in /etc/penguins-eggs.d/custom.exclude.list
+	excludes = append(excludes, readCustomExcludeFile("/etc/penguins-eggs.d/custom.exclude.list")...)
+
 	if mode != ModeClone && mode != ModeCrypted {
 		excludes = append(excludes,
 			"root/*",
@@ -129,4 +132,23 @@ func detectHostSwapFiles(fstabPath string) []string {
 		}
 	}
 	return swaps
+}
+
+func readCustomExcludeFile(path string) []string {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+
+	var custom []string
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		custom = append(custom, strings.TrimPrefix(line, "/"))
+	}
+	return custom
 }

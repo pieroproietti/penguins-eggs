@@ -95,6 +95,58 @@ func CheckPrerequisites(rootDir string, goarch string) (*PrerequisitesPlan, erro
 	}, nil
 }
 
+// CheckCryptedPrerequisites estende CheckPrerequisites aggiungendo i pacchetti richiesti
+// dalla modalità --crypted (BELL / LUKS2 live container su Debian/Devuan: cryptsetup, cryptsetup-initramfs, e2fsprogs).
+func CheckCryptedPrerequisites(rootDir string, goarch string) (*PrerequisitesPlan, error) {
+	plan, err := CheckPrerequisites(rootDir, goarch)
+	if err != nil {
+		return nil, err
+	}
+	if rootDir == "" {
+		rootDir = "/"
+	}
+
+	addMissing := func(pkg string) {
+		for _, existing := range plan.MissingPackages {
+			if existing == pkg {
+				return
+			}
+		}
+		plan.MissingPackages = append(plan.MissingPackages, pkg)
+	}
+
+	if !hasSystemBinary(rootDir, "cryptsetup") {
+		addMissing("cryptsetup")
+	}
+	if plan.PkgManager.Name() == "apt" {
+		if !fileExistsIn(filepath.Join(rootDir, "usr/share/initramfs-tools/hooks/cryptroot")) &&
+			!fileExistsIn(filepath.Join(rootDir, "usr/share/initramfs-tools/hooks/cryptsetup")) {
+			addMissing("cryptsetup-initramfs")
+		}
+	}
+	if !hasSystemBinary(rootDir, "mkfs.ext4") {
+		addMissing("e2fsprogs")
+	}
+	return plan, nil
+}
+
+// EnsurePrerequisitesForMode verifica (ed eventualmente installa) i prerequisiti per la modalità scelta.
+func EnsurePrerequisitesForMode(goarch string, mode system.RemasterMode, assumeYes bool, dryRun bool, in io.Reader, out io.Writer) error {
+	var (
+		plan *PrerequisitesPlan
+		err  error
+	)
+	if mode == system.ModeCrypted {
+		plan, err = CheckCryptedPrerequisites("/", goarch)
+	} else {
+		plan, err = CheckPrerequisites("/", goarch)
+	}
+	if err != nil {
+		return err
+	}
+	return runEnsurePlan(plan, assumeYes, dryRun, in, out)
+}
+
 // EnsurePrerequisites verifica i prerequisiti su "/" e, se manca qualcosa:
 // - con dryRun=true: stampa l'elenco senza installare nulla;
 // - con assumeYes=true: installa direttamente tramite il PackageManager rilevato;
@@ -104,7 +156,10 @@ func EnsurePrerequisites(goarch string, assumeYes bool, dryRun bool, in io.Reade
 	if err != nil {
 		return err
 	}
+	return runEnsurePlan(plan, assumeYes, dryRun, in, out)
+}
 
+func runEnsurePlan(plan *PrerequisitesPlan, assumeYes bool, dryRun bool, in io.Reader, out io.Writer) error {
 	if len(plan.MissingPackages) == 0 {
 		return nil
 	}

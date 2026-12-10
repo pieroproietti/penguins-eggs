@@ -181,3 +181,31 @@ func TestCheckPrerequisitesSatisfiedArch(t *testing.T) {
 		t.Errorf("nessun pacchetto doveva mancare su Arch completa, trovati: %v", plan.MissingPackages)
 	}
 }
+
+func TestCheckCryptedPrerequisitesDebian(t *testing.T) {
+	root := t.TempDir()
+	writeFakeFiles(t, root, map[string]string{
+		"etc/os-release":                                  "ID=debian\n",
+		"usr/bin/dpkg":                                    "#!/bin/sh\n",
+		"usr/bin/apt-get":                                 "#!/bin/sh\n",
+		"usr/bin/mksquashfs":                              "#!/bin/sh\n",
+		"usr/bin/xorriso":                                 "#!/bin/sh\n",
+		"usr/bin/mkfs.vfat":                               "#!/bin/sh\n",
+		"usr/bin/mmd":                                     "#!/bin/sh\n",
+		"usr/bin/mcopy":                                   "#!/bin/sh\n",
+		"usr/sbin/mkfs.ext4":                              "#!/bin/sh\n",
+		"usr/share/initramfs-tools/scripts/live":          "# live\n",
+		"usr/lib/grub/x86_64-efi/monolithic/grubx64.efi":  "efi",
+		"usr/lib/ISOLINUX/isolinux.bin":                   "bios",
+		"usr/lib/ISOLINUX/isohdpfx.bin":                   "mbr",
+		"usr/lib/syslinux/modules/bios/ldlinux.c32":       "c32",
+	})
+
+	plan, err := CheckCryptedPrerequisites(root, "amd64")
+	if err != nil {
+		t.Fatalf("CheckCryptedPrerequisites fallita: %v", err)
+	}
+	if !slices.Contains(plan.MissingPackages, "cryptsetup") || !slices.Contains(plan.MissingPackages, "cryptsetup-initramfs") {
+		t.Errorf("attesi cryptsetup e cryptsetup-initramfs mancanti, trovati: %v", plan.MissingPackages)
+	}
+}

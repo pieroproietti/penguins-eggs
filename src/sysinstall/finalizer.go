@@ -230,6 +230,8 @@ func CleanLiveArtifacts(targetRoot string, out io.Writer) error {
 		"etc/xdg/autostart/trust-installer.desktop",
 		"usr/share/applications/install-system.desktop",
 		"etc/grub.d/42_openkylin_multiboot",
+		"etc/initramfs-tools/scripts/live-premount/boot-encrypted-root.sh",
+		"etc/initramfs-tools/hooks/eggs-bell-luks",
 	}
 	for _, rel := range removeFiles {
 		_ = os.Remove(tpath(rel))

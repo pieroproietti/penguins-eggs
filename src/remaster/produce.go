@@ -2,6 +2,7 @@ package remaster
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,18 +16,23 @@ import (
 
 // ProduceOptions configura un ciclo completo di rimasterizzazione ISO live.
 type ProduceOptions struct {
-	WorkDir     string              // Default: "/home/eggs"
-	OutputISO   string              // Percorso file .iso finale (se vuoto, generato in WorkDir)
-	Prefix      string              // Prefisso nome ISO (default: "egg-of")
-	VolumeLabel string              // Label ISO9660 (default: "EGGS_LIVE")
-	Mode        system.RemasterMode // standard (default) o clone
-	Compression string              // zstd (default), xz, gzip
-	LiveUser    string              // Default: "live"
-	LivePass    string              // Default: "evolution"
-	UseTmpfs    bool                // Monta tmpfs su liveroot/tmp
-	KeepWork    bool                // Conserva isodir/.overlay dopo la creazione della ISO
-	AssumeYes   bool                // Installa automaticamente eventuali prerequisiti mancanti senza chiedere [S/n]
-	DryRun      bool                // Esegue solo il preflight di verifica senza montare né richiedere root
+	WorkDir          string                  // Default: "/home/eggs"
+	TargetDir        string                  // Directory esterna opzionale per isodir e file .iso
+	OutputISO        string                  // Percorso file .iso finale (se vuoto, generato in TargetDir o WorkDir)
+	Prefix           string                  // Prefisso nome ISO (default: "egg-of")
+	VolumeLabel      string                  // Label ISO9660 (default: "EGGS_LIVE")
+	Mode             system.RemasterMode     // standard (default), clone o crypted
+	Compression      string                  // zstd (default), xz, gzip
+	CompressionLevel int                     // Livello compressione zstd (default: 3)
+	DisableRamMode   bool                    // Se true, omette la voce menu "RAM mode"
+	LiveUser         string                  // Default: "live"
+	LivePass         string                  // Default: "evolution"
+	LuksPassphrase   string                  // Passphrase LUKS2 in modalità --crypted (mai scritta su disco)
+	LuksConfig       system.LuksCryptoConfig // Configurazione algoritmica LUKS2 in modalità --crypted
+	UseTmpfs         bool                    // Monta tmpfs su liveroot/tmp
+	KeepWork         bool                    // Conserva isodir/.overlay dopo la creazione della ISO
+	AssumeYes        bool                    // Installa automaticamente eventuali prerequisiti mancanti senza chiedere [S/n]
+	DryRun           bool                    // Esegue solo il preflight di verifica senza montare né richiedere root
 }
 
 // PreflightReport riassume tutti gli elementi verificati prima di iniziare i mount.
@@ -63,13 +69,26 @@ func Preflight(opts ProduceOptions) (*PreflightReport, error) {
 		return nil, fmt.Errorf("%w (suggerimento su Debian: verifica che 'live-boot' e 'live-boot-initramfs-tools' siano installati)", err)
 	}
 
+	if opts.Mode == system.ModeCrypted && profile.Initramfs.Name() != "live-boot" {
+		return nil, fmt.Errorf("la modalità --crypted (BELL / LUKS2 live container) è supportata solo su sistemi Debian/Devuan basati su live-boot (driver rilevato: %s)", profile.Initramfs.Name())
+	}
+
 	kernel, err := system.DetectKernel("/")
 	if err != nil {
 		return nil, err
 	}
 
-	if err := checkRequiredHostTools(); err != nil {
+	if err := checkRequiredHostTools(opts.Mode); err != nil {
 		return nil, err
+	}
+
+	snapshotDir := cleanWork
+	if rawTarget := strings.TrimSpace(opts.TargetDir); rawTarget != "" {
+		cleanTarget, tErr := system.ValidateWorkDir(rawTarget)
+		if tErr != nil {
+			return nil, fmt.Errorf("target-dir non valida: %w", tErr)
+		}
+		snapshotDir = cleanTarget
 	}
 
 	outISO := strings.TrimSpace(opts.OutputISO)
@@ -80,15 +99,20 @@ func Preflight(opts ProduceOptions) (*PreflightReport, error) {
 		}
 		distroID := readDistroID("/")
 		stamp := time.Now().Format("2006-01-02_1504")
-		outISO = filepath.Join(cleanWork, fmt.Sprintf("%s-%s-%s.iso", prefix, distroID, stamp))
+		outISO = filepath.Join(snapshotDir, fmt.Sprintf("%s-%s-%s.iso", prefix, distroID, stamp))
+	}
+
+	bootCfg := profile.Initramfs.BootConfig(volLabel)
+	if opts.Mode == system.ModeCrypted {
+		bootCfg.KernelArgs = strings.TrimSpace(bootCfg.KernelArgs) + " live-media=/dev/mapper/live-root"
 	}
 
 	return &PreflightReport{
 		Profile:     profile,
-		Boot:        profile.Initramfs.BootConfig(volLabel),
+		Boot:        bootCfg,
 		Kernel:      kernel,
 		WorkDir:     cleanWork,
-		IsoDir:      filepath.Join(cleanWork, "isodir"),
+		IsoDir:      filepath.Join(snapshotDir, "isodir"),
 		OutputISO:   outISO,
 		VolumeLabel: volLabel,
 		BootDir:     system.ResolveBootloadersDir(),
@@ -111,7 +135,15 @@ func Produce(opts ProduceOptions) error {
 	}
 
 	if opts.DryRun {
-		plan, err := CheckPrerequisites("/", runtime.GOARCH)
+		var (
+			plan *PrerequisitesPlan
+			err  error
+		)
+		if opts.Mode == system.ModeCrypted {
+			plan, err = CheckCryptedPrerequisites("/", runtime.GOARCH)
+		} else {
+			plan, err = CheckPrerequisites("/", runtime.GOARCH)
+		}
 		if err != nil {
 			return err
 		}
@@ -120,12 +152,18 @@ func Produce(opts ProduceOptions) error {
 			if k, kErr := system.DetectKernel("/"); kErr == nil {
 				fmt.Printf("[dry-run] Kernel rilevato: %s (%s)\n", k.Version, k.VmlinuzPath)
 			}
-			fmt.Println("[dry-run] Esegui 'sudo ./eggs produce' (o 'sudo ./eggs produce -y') per installarli e avviare la build.")
+			modeFlag := ""
+			if opts.Mode == system.ModeCrypted {
+				modeFlag = " --crypted"
+			} else if opts.Mode == system.ModeClone {
+				modeFlag = " --clone"
+			}
+			fmt.Printf("[dry-run] Esegui 'sudo eggs produce%s' (o 'sudo eggs produce%s -y') per installarli e avviare la build.\n", modeFlag, modeFlag)
 			return nil
 		}
 	} else {
 		// Verifica ed eventuale installazione guidata ([S/n] o automatica con -y) dei prerequisiti mancanti
-		if err := EnsurePrerequisites(runtime.GOARCH, opts.AssumeYes, false, os.Stdin, os.Stdout); err != nil {
+		if err := EnsurePrerequisitesForMode(runtime.GOARCH, opts.Mode, opts.AssumeYes, false, os.Stdin, os.Stdout); err != nil {
 			return err
 		}
 	}
@@ -144,6 +182,9 @@ func Produce(opts ProduceOptions) error {
 
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("produce richiede privilegi di root (esegui con sudo)")
+	}
+	if opts.Mode == system.ModeCrypted && strings.TrimSpace(opts.LuksPassphrase) == "" {
+		return fmt.Errorf("modalità --crypted richiede una passphrase LUKS valida (imposta EGGS_LUKS_PASSPHRASE o esegui in un terminale interattivo)")
 	}
 
 	// 1. Attiva la sentinella Eternit PRIMA di qualsiasi operazione sul filesystem
@@ -225,8 +266,14 @@ func Produce(opts ProduceOptions) error {
 	if err := system.CopyFileStreaming(chrootKernel.VmlinuzPath, vmlinuzDest); err != nil {
 		return fmt.Errorf("copia vmlinuz: %w", err)
 	}
-	if err := report.Profile.Initramfs.Build(liveRoot, chrootKernel.Version, initrdDest); err != nil {
-		return fmt.Errorf("build initramfs: %w", err)
+	if opts.Mode == system.ModeCrypted {
+		if err := system.BuildBellEncryptedInitramfs(liveRoot, chrootKernel.Version, initrdDest); err != nil {
+			return fmt.Errorf("build initramfs LUKS (BELL): %w", err)
+		}
+	} else {
+		if err := report.Profile.Initramfs.Build(liveRoot, chrootKernel.Version, initrdDest); err != nil {
+			return fmt.Errorf("build initramfs: %w", err)
+		}
 	}
 
 	// 6. Bootloader BIOS/UEFI, menu GRUB/ISOLINUX e immagine FAT efi.img
@@ -238,7 +285,7 @@ func Produce(opts ProduceOptions) error {
 		LiveDir:       report.Boot.LiveDir,
 		InitramfsName: report.Boot.InitramfsName,
 		KernelArgs:    report.Boot.KernelArgs,
-		EnableRamMode: true,
+		EnableRamMode: !opts.DisableRamMode,
 	})
 	if err != nil {
 		return fmt.Errorf("allestimento bootloader: %w", err)
@@ -255,14 +302,29 @@ func Produce(opts ProduceOptions) error {
 		LiveRoot:     liveRoot,
 		DestFile:     squashDest,
 		Algorithm:    opts.Compression,
+		Level:        opts.CompressionLevel,
 		ExcludesFile: excludesPath,
 	}); err != nil {
 		return err
 	}
 
-	// Smonta liveroot prima di xorriso così l'host è già decontaminato durante il packing ISO
+	// Smonta liveroot prima di xorriso/LUKS così l'host è già decontaminato durante il packing finale
 	if err := system.EternitDecontaminate(report.WorkDir); err != nil {
 		return err
+	}
+
+	if opts.Mode == system.ModeCrypted {
+		rootImgDest := filepath.Join(liveMediaDir, "root.img")
+		fmt.Printf("==> [6b/7] Cifratura SquashFS in container LUKS2 -> %s...\n", rootImgDest)
+		if err := system.WrapSquashfsInLuks(system.LuksWrapOptions{
+			SquashfsPath: squashDest,
+			DestRootImg:  rootImgDest,
+			InnerLiveDir: report.Boot.LiveDir,
+			Passphrase:   opts.LuksPassphrase,
+			Crypto:       opts.LuksConfig,
+		}); err != nil {
+			return fmt.Errorf("cifratura LUKS2 squashfs: %w", err)
+		}
 	}
 
 	// 8. Creazione immagine ISO ibrida finale
@@ -293,8 +355,66 @@ func Produce(opts ProduceOptions) error {
 	return nil
 }
 
-func checkRequiredHostTools() error {
+// Destroy smonta in sicurezza tutti i mount sotto workDir tramite Eternit e rimuove
+// l'intero nido di lavoro (workDir, eventuale targetDir/isodir e log).
+// Rifiuta tassativamente la rimozione fisica se anche un solo mount non è stato sganciato.
+func Destroy(workDir string, targetDir string, out io.Writer) error {
+	if workDir == "" {
+		workDir = "/home/eggs"
+	}
+	cleanWork, err := system.ValidateWorkDir(workDir)
+	if err != nil {
+		return err
+	}
+	if os.Geteuid() != 0 {
+		return fmt.Errorf("destroy richiede privilegi di root (esegui con sudo)")
+	}
+
+	fmt.Fprintf(out, "==> Smontaggio sicuro dei filesystem sotto %s (Eternit)...\n", cleanWork)
+	if err := system.EternitDecontaminate(cleanWork); err != nil {
+		return fmt.Errorf("smontaggio fallito (%w): rimozione workspace annullata per sicurezza", err)
+	}
+	remaining, err := system.FindWorkDirMounts(cleanWork)
+	if err != nil {
+		return fmt.Errorf("verifica mount attivi fallita: %w", err)
+	}
+	if len(remaining) > 0 {
+		return fmt.Errorf("mount ancora attivi sotto %s (%v): rimozione workspace annullata", cleanWork, remaining)
+	}
+
+	if _, err := os.Stat(cleanWork); err == nil {
+		fmt.Fprintf(out, "==> Rimozione nido di lavoro: %s\n", cleanWork)
+		if err := os.RemoveAll(cleanWork); err != nil {
+			return fmt.Errorf("rimozione %s fallita: %w", cleanWork, err)
+		}
+	} else if os.IsNotExist(err) {
+		fmt.Fprintf(out, "==> Il nido %s è già vuoto.\n", cleanWork)
+	}
+
+	if strings.TrimSpace(targetDir) != "" {
+		if cleanTarget, tErr := system.ValidateWorkDir(targetDir); tErr == nil && cleanTarget != cleanWork {
+			targetIsoDir := filepath.Join(cleanTarget, "isodir")
+			if _, err := os.Stat(targetIsoDir); err == nil {
+				fmt.Fprintf(out, "==> Rimozione isodir esterna: %s\n", targetIsoDir)
+				_ = os.RemoveAll(targetIsoDir)
+			}
+		}
+	}
+
+	const logPath = "/var/log/penguins-eggs.log"
+	if _, err := os.Stat(logPath); err == nil {
+		_ = os.Remove(logPath)
+	}
+
+	fmt.Fprintln(out, "==> Nido libero. Sistema pulito.")
+	return nil
+}
+
+func checkRequiredHostTools(mode system.RemasterMode) error {
 	required := []string{"mksquashfs", "xorriso", "mkfs.vfat", "mmd", "mcopy"}
+	if mode == system.ModeCrypted {
+		required = append(required, "cryptsetup", "mkfs.ext4")
+	}
 	searchDirs := []string{"/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"}
 
 	var missing []string
@@ -345,6 +465,9 @@ func printPreflightSummary(r *PreflightReport, opts ProduceOptions) {
 	fmt.Printf("Modalità:         %s (compressione: %s)\n", opts.Mode, opts.Compression)
 	if opts.Mode == system.ModeStandard {
 		fmt.Printf("Utente live:      %s\n", opts.LiveUser)
+	} else if opts.Mode == system.ModeCrypted {
+		norm := opts.LuksConfig.Normalized()
+		fmt.Printf("Cifratura LUKS2:  %s (%d-bit, %s, %s)\n", norm.Cipher, norm.KeySize, norm.Hash, norm.Pbkdf)
 	}
 	fmt.Printf("WorkDir:          %s\n", r.WorkDir)
 	fmt.Printf("ISO Output:       %s (label: %s)\n", r.OutputISO, r.VolumeLabel)

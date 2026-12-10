@@ -19,17 +19,39 @@ func main() {
 
 func dispatch(args []string) int {
 	if len(args) == 0 {
-		return runDetect(nil)
+		printUsage()
+		return 0
 	}
 
 	cmd := args[0]
 	rest := args[1:]
 
 	switch cmd {
+	case "adapt":
+		return runAdapt(rest)
+
+	case "completion":
+		return runCompletion(rest)
+
+	case "config":
+		return runConfig(rest)
+
+	case "destroy":
+		return runDestroy("destroy", rest)
+
+	case "kill":
+		return runDestroy("kill", rest)
+
 	case "detect", "status":
 		return runDetect(rest)
 
-	case "produce", "remaster":
+	case "export":
+		return runExport(rest)
+
+	case "mcp":
+		return runMCP(rest)
+
+	case "produce":
 		return runProduce(rest)
 
 	case "sysinstall", "install", "krill":
@@ -37,6 +59,12 @@ func dispatch(args []string) int {
 			rest = append([]string{"krill"}, rest...)
 		}
 		return runSysinstall(rest)
+
+	case "tools":
+		return runTools(rest)
+
+	case "wizard":
+		return runWizard(rest)
 
 	case "prerequisites", "deps":
 		return runPrerequisites(rest)
@@ -56,7 +84,7 @@ func dispatch(args []string) int {
 		return 0
 	}
 
-	// Compatibilità con `eggs <rootDir>` (es. `eggs testdata/roots/garuda`)
+	// Compatibilità posizionale diretta `eggs <rootDir>` (es. `eggs testdata/roots/garuda`)
 	if st, err := os.Stat(cmd); err == nil && st.IsDir() {
 		return runDetect(args)
 	}
@@ -69,13 +97,13 @@ func dispatch(args []string) int {
 func runCleanup(args []string) int {
 	fs := flag.NewFlagSet("cleanup", flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Println("Uso:")
-		fmt.Println("  eggs cleanup [--work-dir /home/eggs] [workDir]")
-		fmt.Println("\nSmonta in sicurezza (bottom-up tramite Eternit) tutti i mount attivi sotto workDir.")
-		fmt.Println("\nOpzioni:")
+		fmt.Println("Usage:")
+		fmt.Println("  sudo eggs cleanup [--work-dir /home/eggs] [workDir]")
+		fmt.Println("\nSafely unmount (bottom-up via Eternit) all active mounts under workDir without removing files.")
+		fmt.Println("\nOptions:")
 		fs.PrintDefaults()
 	}
-	workDir := fs.String("work-dir", defaultWorkDir, "Directory di lavoro da decontaminare")
+	workDir := fs.String("work-dir", defaultWorkDir, "Working directory to decontaminate")
 
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -103,23 +131,23 @@ func printVersion() {
 
 func printUsage() {
 	printVersion()
-	fmt.Println("Sistema universale di rimasterizzazione ISO live e installazione su disco (Go puro, zero dipendenze).")
-	fmt.Println("\nUso:")
-	fmt.Println("  eggs <comando> [opzioni]")
-	fmt.Println("\nComandi principali:")
-	fmt.Println("  detect [rootDir]           Diagnostica driver, parametri boot, storage, rete e stato live")
-	fmt.Println("  produce [opzioni]          Genera una ISO live avviabile (BIOS/UEFI) dal sistema corrente")
-	fmt.Println("  sysinstall [motore] [opz]  Installa il sistema live su disco (Calamares GUI o Krill TUI)")
-	fmt.Println("\nComandi di supporto:")
-	fmt.Println("  prerequisites [-y]         Verifica e installa i pacchetti host richiesti per produce")
-	fmt.Println("  cleanup [workDir]          Smonta in sicurezza eventuali mount residui sotto workDir (Eternit)")
-	fmt.Println("  version                    Mostra la versione di eggs")
-	fmt.Println("  help [comando]             Mostra questo aiuto o le opzioni di un singolo comando")
-	fmt.Println("\nEsempi:")
-	fmt.Println("  eggs detect")
-	fmt.Println("  eggs produce --dry-run")
-	fmt.Println("  sudo eggs produce -y")
-	fmt.Println("  sudo eggs sysinstall")
-	fmt.Println("  sudo eggs sysinstall krill --unattended")
-	fmt.Println("\nUsa \"eggs <comando> --help\" per i dettagli sulle opzioni di ciascun comando.")
+	fmt.Println("Universal Linux live ISO remastering and system installer (pure Go, zero dependencies).")
+	fmt.Println("\nUsage:")
+	fmt.Println("  eggs [command] [options]")
+	fmt.Println("\nAvailable Commands:")
+	fmt.Println("  adapt          Adapt the video resolution to the Virtual Machine window")
+	fmt.Println("  completion     Generate or install shell completion scripts (bash, zsh, fish)")
+	fmt.Println("  config         View and edit penguins-eggs configuration")
+	fmt.Println("  destroy        Free the nest and unmount filesystems")
+	fmt.Println("  detect         Inspect distro drivers, boot parameters, live status, network and storage")
+	fmt.Println("  export         Export artifacts (iso, pkg, log) to a remote Proxmox storage")
+	fmt.Println("  kill           Alias for destroy, (penguins-eggs compatibility)")
+	fmt.Println("  mcp            Model Context Protocol (MCP) server management for AI agents")
+	fmt.Println("  prerequisites  Check and install required host packages for remastering")
+	fmt.Println("  produce        Start a system remastering (ISO production)")
+	fmt.Println("  sysinstall     Launch the system installer (GUI or TUI)")
+	fmt.Println("  tools          Useful tools for maintenance and system management")
+	fmt.Println("  version        Print the version number of eggs")
+	fmt.Println("  wizard         Interactive wizard to configure and launch system remastering")
+	fmt.Println("\nUse \"eggs [command] --help\" for more information about a command.")
 }

@@ -159,6 +159,10 @@ func IsLiveAt(rootDir string) bool {
 			return true
 		}
 	}
+	// Sessione live cifrata BELL (--crypted -> /dev/mapper/live-root)
+	if _, err := os.Stat(filepath.Join(rootDir, "dev/mapper/live-root")); err == nil {
+		return true
+	}
 	return false
 }
 

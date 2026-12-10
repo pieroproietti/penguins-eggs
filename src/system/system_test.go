@@ -294,3 +294,34 @@ func TestWriteBootMenus(t *testing.T) {
 		t.Errorf("trampolino EFI errato:\n%s", string(trampoline))
 	}
 }
+
+func TestLuksCryptoConfigAndContainerSize(t *testing.T) {
+	def := DefaultLuksCryptoConfig()
+	args := strings.Join(def.FormatCryptsetupArgs(), " ")
+	for _, expected := range []string{
+		"--type luks2",
+		"--cipher aes-xts-plain64",
+		"--key-size 512",
+		"--hash sha256",
+		"--sector-size 512",
+		"--pbkdf argon2id",
+		"--pbkdf-memory 524288",
+		"--pbkdf-parallel 4",
+	} {
+		if !strings.Contains(args, expected) {
+			t.Errorf("FormatCryptsetupArgs default manca di %q: %s", expected, args)
+		}
+	}
+
+	pbkdf2Cfg := LuksCryptoConfig{Pbkdf: "pbkdf2", IterTime: 5000}
+	pbkdf2Args := strings.Join(pbkdf2Cfg.FormatCryptsetupArgs(), " ")
+	if !strings.Contains(pbkdf2Args, "--pbkdf pbkdf2 --iter-time 5000") || strings.Contains(pbkdf2Args, "--pbkdf-memory") {
+		t.Errorf("FormatCryptsetupArgs pbkdf2 errato: %s", pbkdf2Args)
+	}
+
+	const sqfs = int64(800 * 1024 * 1024)
+	sz := ComputeLuksContainerSize(sqfs)
+	if sz <= sqfs || sz%(4*1024*1024) != 0 {
+		t.Errorf("ComputeLuksContainerSize(%d) = %d (non allineato a 4 MiB o insufficiente)", sqfs, sz)
+	}
+}
