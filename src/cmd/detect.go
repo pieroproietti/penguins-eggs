@@ -67,6 +67,8 @@ func runDetect(args []string) int {
 	} else {
 		fmt.Printf("Initramfs Driver: (non ancora installato — esegui 'eggs prerequisites')\n")
 	}
+	selinux := drivers.DetectSELinux(targetRoot)
+	fmt.Printf("SELinux:          %s\n", selinux.Summary())
 
 	if k, err := system.DetectKernel(targetRoot); err == nil {
 		fmt.Printf("Kernel:           %s (%s)\n", k.Version, k.VmlinuzPath)
@@ -76,7 +78,7 @@ func runDetect(args []string) int {
 	}
 
 	if initErr == nil {
-		boot := initDrv.BootConfig(*volLabel)
+		boot := drivers.ApplySELinuxBootParams(initDrv.BootConfig(*volLabel), selinux)
 		fmt.Println("--- BootParams ---")
 		fmt.Printf("LiveDir:          %s\n", boot.LiveDir)
 		fmt.Printf("SquashFSName:     %s\n", boot.SquashFSName)

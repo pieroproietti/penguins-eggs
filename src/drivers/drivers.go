@@ -49,10 +49,18 @@ type InitramfsDriver interface {
 	BootConfig(volumeLabel string) BootParams
 }
 
-// SystemProfile aggrega i due driver rilevati per il sistema corrente.
+// SystemProfile aggrega i driver rilevati e lo stato LSM/SELinux del sistema corrente.
 type SystemProfile struct {
 	PkgManager PackageManager
 	Initramfs  InitramfsDriver
+	SELinux    SELinuxStatus
+}
+
+// BootConfig restituisce i parametri di boot live completi per il profilo rilevato,
+// includendo automaticamente `selinux=0` sulla ISO live quando SELinux è attivo.
+func (p *SystemProfile) BootConfig(volumeLabel string) BootParams {
+	boot := p.Initramfs.BootConfig(volumeLabel)
+	return ApplySELinuxBootParams(boot, p.SELinux)
 }
 
 // DefaultPackageManagers restituisce i gestori pacchetti supportati nell'ordine canonico.
@@ -114,5 +122,6 @@ func DetectProfile(rootDir string, pkgDrivers []PackageManager, initDrivers []In
 	return &SystemProfile{
 		PkgManager: selectedPkg,
 		Initramfs:  selectedInit,
+		SELinux:    DetectSELinux(rootDir),
 	}, nil
 }

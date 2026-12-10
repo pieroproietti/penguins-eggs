@@ -100,12 +100,22 @@ func TestSimulatedProfiles(t *testing.T) {
 				t.Errorf("Initramfs = %q, atteso %q", got, tc.wantInit)
 			}
 
-			boot := profile.Initramfs.BootConfig("EGGS_LIVE")
+			boot := profile.BootConfig("EGGS_LIVE")
 			if boot.LiveDir != tc.wantLiveDir {
 				t.Errorf("BootParams.LiveDir = %q, atteso %q", boot.LiveDir, tc.wantLiveDir)
 			}
 			if boot.SquashFSName != tc.wantSquashFS {
 				t.Errorf("BootParams.SquashFSName = %q, atteso %q", boot.SquashFSName, tc.wantSquashFS)
+			}
+			if tc.distro == "fedora" {
+				if profile.SELinux.ConfiguredMode != SELinuxEnforcing || !profile.SELinux.HasAutorelabel {
+					t.Errorf("Fedora SELinux inatteso: %+v", profile.SELinux)
+				}
+				if !strings.Contains(boot.KernelArgs, "selinux=0") {
+					t.Errorf("Fedora BootParams.KernelArgs deve includere selinux=0, ottenuto %q", boot.KernelArgs)
+				}
+			} else if strings.Contains(boot.KernelArgs, "selinux=0") {
+				t.Errorf("%s senza SELinux non deve iniettare selinux=0: %q", tc.distro, boot.KernelArgs)
 			}
 		})
 	}
@@ -230,5 +240,68 @@ func TestArchisoBuildFailsClearlyWhenHooksMissing(t *testing.T) {
 	err := drv.Build(rootDir, "6.12.7-arch1-1", filepath.Join(t.TempDir(), "initrd.img"))
 	if err == nil || !strings.Contains(err.Error(), "mkinitcpio-archiso") {
 		t.Fatalf("atteso errore esplicito su mkinitcpio-archiso mancante, ottenuto: %v", err)
+	}
+}
+
+func TestDetectSELinuxOrthogonalAcrossDistros(t *testing.T) {
+	// 1. Sistema Debian/apt con SELinux attivo -> selinux=0 iniettato anche su live-boot
+	debRoot := t.TempDir()
+	for _, f := range []string{
+		"usr/bin/apt-get",
+		"usr/bin/dpkg",
+		"usr/share/initramfs-tools/scripts/live",
+		"usr/lib/systemd/system/selinux-autorelabel.service",
+	} {
+		p := filepath.Join(debRoot, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(""), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(debRoot, "etc/selinux"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(debRoot, "etc/selinux/config"), []byte("SELINUX=enforcing\nSELINUXTYPE=default\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	prof, err := DetectProfile(debRoot, DefaultPackageManagers(), DefaultInitramfsDrivers())
+	if err != nil {
+		t.Fatalf("DetectProfile(debian+selinux): %v", err)
+	}
+	if !prof.SELinux.NeedsLiveDisable() || !prof.SELinux.NeedsTargetRelabel() || !prof.SELinux.HasAutorelabel {
+		t.Fatalf("stato SELinux Debian errato: %+v", prof.SELinux)
+	}
+	boot := prof.BootConfig("EGGS_LIVE")
+	if !strings.Contains(boot.KernelArgs, "boot=live") || !strings.Contains(boot.KernelArgs, "selinux=0") {
+		t.Fatalf("KernelArgs Debian+SELinux atteso selinux=0: %q", boot.KernelArgs)
+	}
+
+	// 2. Layout /usr/etc/selinux/config (es. openSUSE Tumbleweed/Slowroll) + modalità permissive
+	suseRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(suseRoot, "usr/etc/selinux"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(suseRoot, "usr/etc/selinux/config"), []byte("SELINUX=permissive\nSELINUXTYPE=targeted\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	stSuse := DetectSELinux(suseRoot)
+	if !stSuse.Present || stSuse.ConfiguredMode != SELinuxPermissive || !stSuse.NeedsLiveDisable() || !stSuse.NeedsTargetRelabel() {
+		t.Fatalf("stato SELinux /usr/etc errato: %+v", stSuse)
+	}
+
+	// 3. SELinux esplicitamente disabilitato -> nessun selinux=0 né relabel richiesto
+	disabledRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(disabledRoot, "etc/selinux"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(disabledRoot, "etc/selinux/config"), []byte("SELINUX=disabled\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	stDis := DetectSELinux(disabledRoot)
+	if !stDis.Present || stDis.ConfiguredMode != SELinuxDisabled || stDis.NeedsLiveDisable() || stDis.NeedsTargetRelabel() {
+		t.Fatalf("stato SELinux disabled errato: %+v", stDis)
 	}
 }

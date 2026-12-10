@@ -33,6 +33,7 @@ type TargetProfile struct {
 	PrettyName          string
 	PkgManagerName      string
 	InitramfsDriverName string
+	SELinux             drivers.SELinuxStatus
 	IsUEFI              bool
 	RootDeviceSpec      string
 	RootFsType          string
@@ -148,6 +149,7 @@ func DetectInstalledTarget(targetRoot string, explicitDevice string, explicitDis
 	rootSpec, rootFs, swapUUID := parseTargetFstab(filepath.Join(cleanRoot, "etc/fstab"))
 	uefi := IsUEFI() && isMountedPoint(filepath.Join(cleanRoot, "boot/efi"))
 	targetDisk := detectInstalledTargetDisk(cleanRoot, explicitDevice, rootSpec)
+	selinux := drivers.DetectSELinux(cleanRoot)
 
 	return &TargetProfile{
 		TargetRoot:          cleanRoot,
@@ -156,6 +158,7 @@ func DetectInstalledTarget(targetRoot string, explicitDevice string, explicitDis
 		PrettyName:          pretty,
 		PkgManagerName:      pkgName,
 		InitramfsDriverName: initName,
+		SELinux:             selinux,
 		IsUEFI:              uefi,
 		RootDeviceSpec:      rootSpec,
 		RootFsType:          rootFs,
@@ -180,8 +183,8 @@ func FinalizeInstalledSystem(opts FinalizeOptions) error {
 		return err
 	}
 
-	fmt.Fprintf(out, "==> [penguins-eggs] Finalizzazione Detect-first in %s (distro=%s, pkg=%s, initramfs=%s, uefi=%v, disk=%s)\n",
-		prof.TargetRoot, prof.DistroID, orUnknown(prof.PkgManagerName), orUnknown(prof.InitramfsDriverName), prof.IsUEFI, orUnknown(prof.TargetDisk))
+	fmt.Fprintf(out, "==> [penguins-eggs] Finalizzazione Detect-first in %s (distro=%s, pkg=%s, initramfs=%s, selinux=%s, uefi=%v, disk=%s)\n",
+		prof.TargetRoot, prof.DistroID, orUnknown(prof.PkgManagerName), orUnknown(prof.InitramfsDriverName), prof.SELinux.Summary(), prof.IsUEFI, orUnknown(prof.TargetDisk))
 
 	if opts.DryRun {
 		fmt.Fprintln(out, "[dry-run] Profilo target rilevato con successo. Nessuna modifica eseguita nel chroot.")
@@ -232,6 +235,9 @@ func CleanLiveArtifacts(targetRoot string, out io.Writer) error {
 		"etc/grub.d/42_openkylin_multiboot",
 		"etc/initramfs-tools/scripts/live-premount/boot-encrypted-root.sh",
 		"etc/initramfs-tools/hooks/eggs-bell-luks",
+		"usr/local/bin/krill-selinux-cleanup.sh",
+		"etc/systemd/system/krill-selinux-cleanup.service",
+		"etc/systemd/system/multi-user.target.wants/krill-selinux-cleanup.service",
 	}
 	for _, rel := range removeFiles {
 		_ = os.Remove(tpath(rel))
@@ -499,38 +505,59 @@ func ensureMkinitcpioBtrfsHook(confPath string) {
 func installTargetBootloader(prof *TargetProfile, out io.Writer) error {
 	root := prof.TargetRoot
 
-	// Impostazioni pre-bootloader per famiglia distro
-	enableGrubOSProber(filepath.Join(root, "etc/default/grub"), prof.PkgManagerName == "dnf")
+	// Disabilita BLS su sistemi DNF o con relabel SELinux, così grub2-mkconfig
+	// applica sempre i parametri di /etc/default/grub (incluso Kamikaze enforcing=0).
+	disableBLS := prof.PkgManagerName == "dnf" || prof.SELinux.NeedsTargetRelabel()
+	enableGrubOSProber(filepath.Join(root, "etc/default/grub"), disableBLS)
 
 	switch prof.PkgManagerName {
-	case "dnf":
-		_ = os.WriteFile(filepath.Join(root, ".autorelabel"), []byte("-F\n"), 0644)
 	case "zypper":
-		selinuxCfg := filepath.Join(root, "etc/selinux/config")
-		if raw, err := os.ReadFile(selinuxCfg); err == nil {
-			var lines []string
-			for _, ln := range strings.Split(string(raw), "\n") {
-				if strings.HasPrefix(strings.TrimSpace(ln), "SELINUX=") {
-					lines = append(lines, "SELINUX=disabled")
-				} else {
-					lines = append(lines, ln)
-				}
-			}
-			_ = os.WriteFile(selinuxCfg, []byte(strings.Join(lines, "\n")), 0644)
-		}
 		ensureBtrfsRootBootSymlink(prof, out)
 	case "pacman":
 		ensureBtrfsRootBootSymlink(prof, out)
 		ensurePacmanBootVmlinuz(root)
 	}
 
+	// Gestione universale SELinux post-installazione (indipendente dalla distro):
+	//  - se il target supporta autorelabel systemd + GRUB, attiva /.autorelabel e il
+	//    servizio Kamikaze (Fase 1: primo boot con enforcing=0 per completare il relabeling;
+	//    Fase 2: krill-selinux-cleanup.service ripristina GRUB enforcing e riavvia);
+	//  - altrimenti disabilita SELinux in fallback sicuro per evitare blocchi su file unlabeled_t.
+	armKamikaze := false
+	origGrubTimeout := "5"
+	if prof.SELinux.NeedsTargetRelabel() {
+		if canArmSELinuxKamikaze(prof) {
+			fmt.Fprintln(out, "   [SELinux] Predisposizione /.autorelabel e iniezione Kamikaze (Fase 1: enforcing=0)...")
+			if err := os.WriteFile(filepath.Join(root, ".autorelabel"), []byte("-F\n"), 0644); err != nil {
+				return fmt.Errorf("scrittura /.autorelabel: %w", err)
+			}
+			origGrubTimeout = injectKamikazeGrubDefaults(filepath.Join(root, "etc/default/grub"))
+			armKamikaze = true
+		} else {
+			fmt.Fprintln(out, "   [SELinux] Supporto selinux-autorelabel/GRUB assente: disabilitazione SELinux sul target...")
+			disableTargetSELinuxFallback(root)
+		}
+	}
+
+	var bootErr error
 	if prof.IsUEFI {
-		return installUEFIBootloader(prof, out)
+		bootErr = installUEFIBootloader(prof, out)
+	} else if runtime.GOARCH == "riscv64" {
+		bootErr = installSpacemitRISCVBootloader(prof, out)
+	} else {
+		bootErr = installBIOSBootloader(prof, out)
 	}
-	if runtime.GOARCH == "riscv64" {
-		return installSpacemitRISCVBootloader(prof, out)
+	if bootErr != nil {
+		return bootErr
 	}
-	return installBIOSBootloader(prof, out)
+
+	if armKamikaze {
+		fmt.Fprintln(out, "   [SELinux] Attivazione servizio Kamikaze post-relabel (Fase 2: krill-selinux-cleanup.service)...")
+		if err := installKamikazeSELinuxService(prof, origGrubTimeout, out); err != nil {
+			return fmt.Errorf("installazione servizio Kamikaze SELinux: %w", err)
+		}
+	}
+	return nil
 }
 
 func installUEFIBootloader(prof *TargetProfile, out io.Writer) error {
@@ -604,6 +631,10 @@ func installUEFIBootloader(prof *TargetProfile, out io.Writer) error {
 	if prof.PkgManagerName == "dnf" || prof.PkgManagerName == "zypper" {
 		_ = os.MkdirAll(espIDDir, 0755)
 		_ = chrootRun(root, out, grubMkconfig, "-o", fmt.Sprintf("/boot/efi/EFI/%s/grub.cfg", prof.DistroID))
+		if pathExists(filepath.Join(espIDDir, "grub.cfg")) && pathExists(espBootDir) {
+			_ = system.CopyFileStreaming(filepath.Join(espIDDir, "grub.cfg"), filepath.Join(espBootDir, "grub.cfg"))
+		}
+		mirrorVendorESPGrubCfg(root, espIDDir, prof.DistroID, arch)
 	}
 	return nil
 }

@@ -102,7 +102,7 @@ func Preflight(opts ProduceOptions) (*PreflightReport, error) {
 		outISO = filepath.Join(snapshotDir, fmt.Sprintf("%s-%s-%s.iso", prefix, distroID, stamp))
 	}
 
-	bootCfg := profile.Initramfs.BootConfig(volLabel)
+	bootCfg := profile.BootConfig(volLabel)
 	if opts.Mode == system.ModeCrypted {
 		bootCfg.KernelArgs = strings.TrimSpace(bootCfg.KernelArgs) + " live-media=/dev/mapper/live-root"
 	}
@@ -460,6 +460,16 @@ func printPreflightSummary(r *PreflightReport, opts ProduceOptions) {
 	}
 	fmt.Println("=== Piano di Rimasterizzazione (penguins-eggs) ===")
 	fmt.Printf("Profilo:          %s + %s\n", r.Profile.PkgManager.Name(), r.Profile.Initramfs.Name())
+	if r.Profile.SELinux.Present {
+		liveNote := ""
+		if r.Profile.SELinux.NeedsLiveDisable() {
+			liveNote = " -> ISO live con selinux=0"
+		}
+		fmt.Printf("SELinux:          %s%s\n", r.Profile.SELinux.Summary(), liveNote)
+		if r.Profile.SELinux.RuntimeMode == drivers.SELinuxEnforcing {
+			fmt.Println("Avviso SELinux:   SELinux host è in modalità Enforcing; in caso di blocchi in chroot/overlay esegui 'sudo setenforce 0'")
+		}
+	}
 	fmt.Printf("Kernel:           %s (%s)\n", r.Kernel.Version, r.Kernel.VmlinuzPath)
 	fmt.Printf("Bootloader src:   %s\n", bootSrc)
 	fmt.Printf("Modalità:         %s (compressione: %s)\n", opts.Mode, opts.Compression)

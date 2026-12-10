@@ -3,6 +3,7 @@ package sysinstall
 import (
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -367,5 +368,165 @@ func TestDetectFirstFinalizerAndCleanLiveArtifacts(t *testing.T) {
 	mirrored, err := os.ReadFile(filepath.Join(target, "boot/efi/EFI/kylin/grub.cfg"))
 	if err != nil || !strings.Contains(string(mirrored), "search.fs_uuid 1234 root") {
 		t.Fatalf("mirror /EFI/kylin/grub.cfg mancante o errato: %q (%v)", string(mirrored), err)
+	}
+}
+
+func TestSELinuxKamikazeLifecycleAndFallback(t *testing.T) {
+	// 1. Sistema con SELinux attivo + selinux-autorelabel.service + GRUB (es. Fedora, RHEL, openSUSE o Debian con SELinux)
+	root := t.TempDir()
+	for _, dir := range []string{
+		"etc/selinux",
+		"etc/default",
+		"usr/bin",
+		"usr/lib/systemd/system",
+	} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(root, "etc/os-release"), []byte("ID=fedora\nPRETTY_NAME=\"Fedora Linux\"\n"), 0644)
+	_ = os.WriteFile(filepath.Join(root, "usr/bin/dnf"), []byte(""), 0755)
+	_ = os.WriteFile(filepath.Join(root, "usr/bin/rpm"), []byte(""), 0755)
+	_ = os.WriteFile(filepath.Join(root, "usr/bin/dracut"), []byte(""), 0755)
+	_ = os.WriteFile(filepath.Join(root, "etc/selinux/config"), []byte("SELINUX=enforcing\nSELINUXTYPE=targeted\n"), 0644)
+	_ = os.WriteFile(filepath.Join(root, "usr/lib/systemd/system/selinux-autorelabel.service"), []byte("[Unit]\n"), 0644)
+	_ = os.WriteFile(filepath.Join(root, "etc/default/grub"), []byte("GRUB_TIMEOUT=7\nGRUB_DISTRIBUTOR=\"Fedora\"\nGRUB_CMDLINE_LINUX=\"rhgb quiet\"\nGRUB_ENABLE_BLSCFG=true\n"), 0644)
+
+	prof, err := DetectInstalledTarget(root, "/dev/vda2", "")
+	if err != nil {
+		t.Fatalf("DetectInstalledTarget(fedora): %v", err)
+	}
+	if !prof.SELinux.NeedsTargetRelabel() || !prof.SELinux.HasAutorelabel {
+		t.Fatalf("SELinux target profile errato: %+v", prof.SELinux)
+	}
+	if !canArmSELinuxKamikaze(prof) {
+		t.Fatalf("canArmSELinuxKamikaze atteso true per profilo %+v", prof)
+	}
+
+	// Fase 1: BLS disabilitato, enforcing=0 iniettato, timeout ridotto a 1s
+	grubPath := filepath.Join(root, "etc/default/grub")
+	enableGrubOSProber(grubPath, true)
+	origTimeout := injectKamikazeGrubDefaults(grubPath)
+	if origTimeout != "7" {
+		t.Fatalf("origTimeout = %q, atteso \"7\"", origTimeout)
+	}
+
+	grubPhase1, err := os.ReadFile(grubPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1 := string(grubPhase1)
+	if !strings.Contains(p1, `GRUB_CMDLINE_LINUX="enforcing=0 rhgb quiet"`) {
+		t.Fatalf("GRUB_CMDLINE_LINUX Fase 1 inatteso:\n%s", p1)
+	}
+	if !strings.Contains(p1, "GRUB_TIMEOUT=1") || !strings.Contains(p1, "GRUB_ENABLE_BLSCFG=false") {
+		t.Fatalf("parametri GRUB Fase 1 non conformi:\n%s", p1)
+	}
+
+	// Verifica anche che un host con selinux=0 esplicito in /etc/default/grub venga rispettato come disabled
+	explicitDis := updateGrubCmdlineTokens(`GRUB_CMDLINE_LINUX="rhgb quiet selinux=0"`, "GRUB_CMDLINE_LINUX", []string{"enforcing=0"}, []string{"selinux=0"})
+	if explicitDis != `GRUB_CMDLINE_LINUX="enforcing=0 rhgb quiet"` {
+		t.Fatalf("updateGrubCmdlineTokens inatteso: %s", explicitDis)
+	}
+
+	// Fase 2: generazione script + servizio systemd Kamikaze
+	if err := installKamikazeSELinuxService(prof, origTimeout, io.Discard); err != nil {
+		t.Fatalf("installKamikazeSELinuxService: %v", err)
+	}
+
+	scriptBytes, err := os.ReadFile(filepath.Join(root, kamikazeScriptRel))
+	if err != nil {
+		t.Fatalf("script Kamikaze mancante: %v", err)
+	}
+	if !strings.Contains(string(scriptBytes), `EFI_ID="fedora"`) || !strings.Contains(string(scriptBytes), "GRUB_TIMEOUT=7") {
+		t.Fatalf("script Kamikaze privo di EFI_ID o timeout originale:\n%s", string(scriptBytes))
+	}
+
+	unitBytes, err := os.ReadFile(filepath.Join(root, kamikazeServiceRel))
+	if err != nil {
+		t.Fatalf("unit Kamikaze mancante: %v", err)
+	}
+	if !strings.Contains(string(unitBytes), "ConditionPathExists=!/.autorelabel") {
+		t.Fatalf("unit Kamikaze priva di ConditionPathExists=!/.autorelabel:\n%s", string(unitBytes))
+	}
+	if linkDest, err := os.Readlink(filepath.Join(root, kamikazeWantRel)); err != nil || linkDest != "/"+kamikazeServiceRel {
+		t.Fatalf("symlink multi-user.target.wants non valido: dest=%q err=%v", linkDest, err)
+	}
+
+	// Esegue realmente lo script generato con binari mockati in un sandbox locale per verificare sed e rigenerazione GRUB
+	mockBin := filepath.Join(root, "mockbin")
+	for _, dir := range []string{mockBin, filepath.Join(root, "boot/grub2"), filepath.Join(root, "boot/efi/EFI/fedora"), filepath.Join(root, "var/log")} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkconfigLog := filepath.Join(root, "mkconfig.calls")
+	_ = os.WriteFile(filepath.Join(mockBin, "grub2-mkconfig"), []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '"+mkconfigLog+"'\n"), 0755)
+	_ = os.WriteFile(filepath.Join(mockBin, "systemctl"), []byte("#!/bin/sh\nexit 0\n"), 0755)
+	_ = os.WriteFile(filepath.Join(mockBin, "wall"), []byte("#!/bin/sh\nexit 0\n"), 0755)
+	_ = os.WriteFile(filepath.Join(mockBin, "sleep"), []byte("#!/bin/sh\nexit 0\n"), 0755)
+
+	sandboxedScript := strings.NewReplacer(
+		"export PATH=", "export PATH="+mockBin+":",
+		"/var/log/krill-selinux-cleanup.log", filepath.Join(root, "var/log/krill-selinux-cleanup.log"),
+		"/etc/default/grub", grubPath,
+		"/boot/grub2", filepath.Join(root, "boot/grub2"),
+		"/boot/efi", filepath.Join(root, "boot/efi"),
+		"/etc/systemd/system", filepath.Join(root, "etc/systemd/system"),
+	).Replace(string(scriptBytes))
+	runnerPath := filepath.Join(root, "run-kamikaze.sh")
+	if err := os.WriteFile(runnerPath, []byte(sandboxedScript), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("/bin/sh", runnerPath).CombinedOutput(); err != nil {
+		t.Fatalf("esecuzione script Kamikaze fallita: %v (%s)", err, string(out))
+	}
+
+	grubPhase2, err := os.ReadFile(grubPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2 := string(grubPhase2)
+	if strings.Contains(p2, "enforcing=0") || !strings.Contains(p2, `GRUB_CMDLINE_LINUX="rhgb quiet"`) || !strings.Contains(p2, "GRUB_TIMEOUT=7") {
+		t.Fatalf("GRUB dopo Fase 2 non ripristinato correttamente:\n%s", p2)
+	}
+	callsRaw, _ := os.ReadFile(mkconfigLog)
+	if !strings.Contains(string(callsRaw), "boot/grub2/grub.cfg") || !strings.Contains(string(callsRaw), "boot/efi/EFI/fedora/grub.cfg") {
+		t.Fatalf("grub2-mkconfig non invocato sui percorsi attesi:\n%s", string(callsRaw))
+	}
+	if _, err := os.Lstat(filepath.Join(root, kamikazeWantRel)); !os.IsNotExist(err) {
+		t.Fatalf("symlink multi-user.target.wants non rimosso dopo Fase 2")
+	}
+
+	// 2. Fallback sicuro su target con SELinux attivo ma privo di selinux-autorelabel.service
+	noRelabelRoot := t.TempDir()
+	for _, dir := range []string{"usr/etc/selinux", "etc/default", "usr/bin"} {
+		if err := os.MkdirAll(filepath.Join(noRelabelRoot, dir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(noRelabelRoot, "etc/os-release"), []byte("ID=opensuse-slowroll\n"), 0644)
+	_ = os.WriteFile(filepath.Join(noRelabelRoot, "usr/bin/zypper"), []byte(""), 0755)
+	_ = os.WriteFile(filepath.Join(noRelabelRoot, "usr/bin/rpm"), []byte(""), 0755)
+	_ = os.WriteFile(filepath.Join(noRelabelRoot, "usr/bin/dracut"), []byte(""), 0755)
+	_ = os.WriteFile(filepath.Join(noRelabelRoot, "usr/etc/selinux/config"), []byte("SELINUX=enforcing\nSELINUXTYPE=targeted\n"), 0644)
+	_ = os.WriteFile(filepath.Join(noRelabelRoot, "etc/default/grub"), []byte("GRUB_CMDLINE_LINUX_DEFAULT=\"splash=silent quiet security=selinux selinux=1\"\n"), 0644)
+
+	profFallback, err := DetectInstalledTarget(noRelabelRoot, "/dev/vda2", "")
+	if err != nil {
+		t.Fatalf("DetectInstalledTarget(fallback): %v", err)
+	}
+	if !profFallback.SELinux.NeedsTargetRelabel() || profFallback.SELinux.HasAutorelabel || canArmSELinuxKamikaze(profFallback) {
+		t.Fatalf("atteso fallback senza autorelabel, ottenuto: %+v", profFallback.SELinux)
+	}
+
+	disableTargetSELinuxFallback(noRelabelRoot)
+	cfgAfter, err := os.ReadFile(filepath.Join(noRelabelRoot, "etc/selinux/config"))
+	if err != nil || !strings.Contains(string(cfgAfter), "SELINUX=disabled") {
+		t.Fatalf("fallback /etc/selinux/config non scritto correttamente: %q (%v)", string(cfgAfter), err)
+	}
+	grubAfter, _ := os.ReadFile(filepath.Join(noRelabelRoot, "etc/default/grub"))
+	if !strings.Contains(string(grubAfter), "selinux=0") || strings.Contains(string(grubAfter), "selinux=1") || strings.Contains(string(grubAfter), "security=selinux") {
+		t.Fatalf("fallback /etc/default/grub non ripulito: %q", string(grubAfter))
 	}
 }
