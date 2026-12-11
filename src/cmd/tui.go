@@ -24,7 +24,16 @@ var (
 	tuiTitle    = lipgloss.NewStyle().Foreground(lipgloss.Color("#C59B27")).Bold(true)
 	tuiError    = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555")).Bold(true)
 	tuiDim      = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
+
+	sharedStdinReader *bufio.Reader
 )
+
+func getStdinReader() *bufio.Reader {
+	if sharedStdinReader == nil {
+		sharedStdinReader = bufio.NewReader(os.Stdin)
+	}
+	return sharedStdinReader
+}
 
 func isStdinTTY() bool {
 	return isatty.IsTerminal(os.Stdin.Fd()) || isatty.IsCygwinTerminal(os.Stdin.Fd())
@@ -111,7 +120,7 @@ func tuiSelect(title string, options []tuiOption, defaultIdx int) (string, error
 			fmt.Printf("  %s [%d] %s\n", defMark, i+1, opt.Label)
 		}
 		fmt.Printf("Scelta [1-%d] (Invio=%d): ", len(options), idx+1)
-		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		line, err := getStdinReader().ReadString('\n')
 		if err != nil && strings.TrimSpace(line) == "" {
 			return "", err
 		}
@@ -205,7 +214,7 @@ func tuiConfirm(prompt string, defaultYes bool) (bool, error) {
 			hint = "[Y/n]"
 		}
 		fmt.Printf("%s %s: ", prompt, hint)
-		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		line, err := getStdinReader().ReadString('\n')
 		if err != nil && strings.TrimSpace(line) == "" {
 			return false, err
 		}
@@ -342,7 +351,7 @@ func (m passwordPairModel) View() string {
 // tuiPasswordConfirm legge e verifica una passphrase con doppia digitazione in un unico form Bubble Tea.
 func tuiPasswordConfirm(title string) (string, error) {
 	if !isStdinTTY() {
-		r := bufio.NewReader(os.Stdin)
+		r := getStdinReader()
 		for {
 			fmt.Printf("%s: ", title)
 			l1, err := r.ReadString('\n')

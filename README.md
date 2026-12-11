@@ -60,7 +60,12 @@ In questo modo basta l'ordine della lista passata a `DetectProfile` per intercet
 │   └── roots/                       # 9 profili filesystem simulati (arch, debian, devuan, fedora, garuda, manjaro, openkylin, opensuse, ubuntu)
 └── src/
     ├── cmd/                         # Comandi CLI di eggs (main, detect, produce, sysinstall, ecc.)
-    │   └── chef/                    # Entrypoint CLI autonomo per l'eseguibile indipendente `chef`
+    │   ├── chef/                    # Entrypoint CLI autonomo per l'eseguibile indipendente `chef`
+    │   └── wizard/                  # Entrypoint CLI autonomo per il frontend TUI indipendente `wizard`
+    ├── wizard/                      # Frontend TUI pure-Go (porting di penguins-gui via os/exec, zero CGO)
+    │   ├── wizard.go                # Loop Bubble Tea, barra di stato (distro/arch/live) e navigazione viste
+    │   ├── runner.go                # Esecutore os/exec con conferma comando CLI, sudo/pkexec e streaming log
+    │   └── view_{produce,install,chef,config}.go
     ├── chef/                        # Motore delle ricette YAML dichiarative (penguins-chef, disaccoppiato da ovary/krill)
     │   ├── types.go                 # Modello ricette, ingredienti/step, variabili, JSON e validazione
     │   ├── yaml.go                  # Parser YAML pure-Go zero-dependency
@@ -124,14 +129,15 @@ sudo go run ./src/cmd cleanup /home/eggs
 Verificare il piano di rimasterizzazione (`--dry-run`), controllare i prerequisiti o produrre una ISO live avviabile (su macchine vergini `eggs` propone di installare i soli pacchetti mancanti, oppure li installa direttamente con `-y` rendendo superflui i pacchetti `.deb`/`.rpm`):
 
 ```bash
-make                        # Compila i binari statici indipendenti ./eggs e ./chef (CGO_ENABLED=0)
-make build-all              # Cross-compila eggs e chef statici per linux/amd64, linux/arm64 e linux/riscv64
+make                        # Compila i binari statici indipendenti ./eggs, ./chef e ./wizard (CGO_ENABLED=0)
+make build-all              # Cross-compila eggs, chef e wizard statici per linux/amd64, linux/arm64 e linux/riscv64
 ./eggs prerequisites
 ./eggs produce --dry-run
 sudo ./eggs produce         # Chiede conferma [S/n] se mancano pacchetti
 sudo ./eggs produce -y      # Non interattivo (ideale per VM vergini e CI)
 ./chef list --json          # Elenca le ricette YAML disponibili in formato JSON
 ./chef cook <ricetta> --dry-run
+./wizard                    # Avvia il frontend TUI autonomo per eggs e chef
 ```
 
 Eseguire la suite di test su tutte le distribuzioni simulate e verificare la pulizia statica:

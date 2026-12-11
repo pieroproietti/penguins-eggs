@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -69,6 +70,9 @@ func TestDispatchSubcommands(t *testing.T) {
 	if code := dispatch([]string{"config", "--show"}); code != 0 {
 		t.Fatalf("dispatch(config --show) = %d, atteso 0", code)
 	}
+	if code := dispatch([]string{"config", "--json"}); code != 0 {
+		t.Fatalf("dispatch(config --json) = %d, atteso 0", code)
+	}
 	if code := dispatch([]string{"mcp", "status"}); code != 0 {
 		t.Fatalf("dispatch(mcp status) = %d, atteso 0", code)
 	}
@@ -88,6 +92,9 @@ func TestDispatchDetectOnSimulatedRoots(t *testing.T) {
 	}
 	if code := dispatch([]string{"detect", "--root", garudaRoot}); code != 0 {
 		t.Fatalf("dispatch(detect --root garuda) = %d, atteso 0", code)
+	}
+	if code := dispatch([]string{"detect", "--json", "--root", garudaRoot}); code != 0 {
+		t.Fatalf("dispatch(detect --json --root garuda) = %d, atteso 0", code)
 	}
 	// Compatibilità posizionale diretta `eggs <rootDir>`
 	if code := dispatch([]string{garudaRoot}); code != 0 {
@@ -190,6 +197,17 @@ func TestConfigBubbleTeaModelTabs(t *testing.T) {
 	built := m.buildSettings()
 	if built.User != "artisan" || built.CompressionAlgo != "zstd" || built.Installer != "krill" {
 		t.Fatalf("buildSettings inatteso: %+v", built)
+	}
+
+	if err := applyConfigSetPairs(&built, []string{"compression=xz", "level=0", "anonymous=true", "ram_mode=false"}); err != nil {
+		t.Fatalf("applyConfigSetPairs fallito: %v", err)
+	}
+	if built.CompressionAlgo != "xz" || !built.Anonymous || built.RamMode {
+		t.Fatalf("applyConfigSetPairs valori inattesi: %+v", built)
+	}
+	var dummy DetectReportJSON
+	if raw, err := json.Marshal(dummy); err != nil || len(raw) == 0 {
+		t.Fatalf("marshal DetectReportJSON fallito: %v", err)
 	}
 }
 

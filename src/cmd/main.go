@@ -4,6 +4,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"penguins-eggs/src/sys"
 )
@@ -82,7 +84,7 @@ func dispatch(args []string) int {
 	}
 
 	// Compatibilità posizionale diretta `eggs <rootDir>` (es. `eggs testdata/roots/garuda`)
-	if st, err := os.Stat(cmd); err == nil && st.IsDir() {
+	if isCandidateRootDir(cmd) {
 		return runDetect(args)
 	}
 
@@ -124,6 +126,20 @@ func runCleanup(args []string) int {
 
 func printVersion() {
 	fmt.Printf("penguins-eggs (eggs) %s\n", AppVersion)
+}
+
+func isCandidateRootDir(arg string) bool {
+	st, err := os.Stat(arg)
+	if err != nil || !st.IsDir() {
+		return false
+	}
+	if strings.ContainsRune(arg, filepath.Separator) || arg == "." || arg == ".." {
+		return true
+	}
+	if etcSt, err := os.Stat(filepath.Join(arg, "etc")); err == nil && etcSt.IsDir() {
+		return true
+	}
+	return false
 }
 
 func printUsage() {

@@ -161,7 +161,7 @@ _eggs_completions() {
             ;;
 
         config)
-            COMPREPLY=( $(compgen -W "--show --help -h" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "--show --json --set --help -h" -- "${cur}") )
             return 0
             ;;
 
@@ -185,7 +185,7 @@ _eggs_completions() {
 
         detect|status)
             if [[ "${cur}" == -* ]]; then
-                COMPREPLY=( $(compgen -W "--root --label --help -h" -- "${cur}") )
+                COMPREPLY=( $(compgen -W "--root --label --json --help -h" -- "${cur}") )
             else
                 _eggs_complete_dirs "${cur}"
             fi
@@ -328,13 +328,13 @@ _eggs() {
                 '1:shell:(bash zsh fish)'
             ;;
         config)
-            _arguments '--show[Print current configuration]' '--help[Show help]'
+            _arguments '--show[Print current configuration]' '--json[Print current configuration as JSON]' '*--set[Set key=value]:pair:' '--help[Show help]'
             ;;
         cleanup|destroy|kill)
             _arguments '--work-dir[Working directory]:dir:_files -/' '--path[Alias for --work-dir]:dir:_files -/' '*:dir:_files -/'
             ;;
         detect|status)
-            _arguments '--root[Root directory]:dir:_files -/' '--label[ISO volume label]:label:' '*:dir:_files -/'
+            _arguments '--root[Root directory]:dir:_files -/' '--label[ISO volume label]:label:' '--json[Output diagnostics as JSON]' '*:dir:_files -/'
             ;;
         prerequisites|deps)
             _arguments '-y[Assume yes]' '--yes[Assume yes]' '--dry-run[Only list missing packages]' '--root[Root directory]:dir:_files -/'
@@ -439,6 +439,9 @@ complete -c eggs -n "__fish_seen_subcommand_from completion; and not __fish_seen
 complete -c eggs -n "__fish_seen_subcommand_from completion" -l install -d "Install completion scripts system-wide"
 complete -c eggs -n "__fish_seen_subcommand_from completion" -l root -r -a "(__fish_complete_directories)" -d "Target root directory for --install"
 complete -c eggs -n "__fish_seen_subcommand_from config" -l show -d "Print current configuration"
+complete -c eggs -n "__fish_seen_subcommand_from config" -l json -d "Print current configuration as JSON"
+complete -c eggs -n "__fish_seen_subcommand_from config" -l set -r -d "Set key=value non-interactively"
+complete -c eggs -n "__fish_seen_subcommand_from detect status" -l json -d "Output diagnostics as JSON"
 complete -c eggs -n "__fish_seen_subcommand_from tools; and not __fish_seen_subcommand_from clean grub40 repo skel" -a "clean grub40 repo skel"
 complete -c eggs -n "__fish_seen_subcommand_from repo" -a "add rm"
 complete -c eggs -n "__fish_seen_subcommand_from export; and not __fish_seen_subcommand_from iso pkg log" -a "iso pkg log"

@@ -3,6 +3,7 @@
 # --- Binaries ---
 /eggs
 /chef
+/wizard
 /dist/
 oa/oa
 coa/coa

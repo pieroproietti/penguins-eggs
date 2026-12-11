@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -17,6 +18,34 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
+
+// ConfigReportJSON rappresenta l'output strutturato di `eggs config --json`.
+type ConfigReportJSON struct {
+	ConfigPath       string `json:"config_path"`
+	ExcludePath      string `json:"exclude_path"`
+	WorkDir          string `json:"work_dir"`
+	TargetDir        string `json:"target_dir"`
+	User             string `json:"user"`
+	Password         string `json:"password"`
+	CompressionAlgo  string `json:"compression_algo"`
+	CompressionLevel int    `json:"compression_level"`
+	ISOPrefix        string `json:"iso_prefix"`
+	AutoISOPrefix    string `json:"auto_iso_prefix"`
+	Installer        string `json:"installer"`
+	RamMode          bool   `json:"ram_mode"`
+	Anonymous        bool   `json:"anonymous"`
+}
+
+type configSetList []string
+
+func (l *configSetList) String() string { return strings.Join(*l, ",") }
+func (l *configSetList) Set(v string) error {
+	if !strings.Contains(v, "=") {
+		return fmt.Errorf("formato non valido %q (atteso chiave=valore)", v)
+	}
+	*l = append(*l, v)
+	return nil
+}
 
 const (
 	cfgTabSettings = iota
@@ -75,9 +104,12 @@ type configModel struct {
 func runConfig(args []string) int {
 	fs := flag.NewFlagSet("config", flag.ContinueOnError)
 	showOnly := fs.Bool("show", false, "Print current configuration without launching the interactive TUI")
+	asJSON := fs.Bool("json", false, "Print current configuration as structured JSON")
+	var setPairs configSetList
+	fs.Var(&setPairs, "set", "Set configuration key=value non-interactively (work_dir, target_dir, user, password, compression, level, iso_prefix, installer, ram_mode, anonymous)")
 	fs.Usage = func() {
 		fmt.Println("Usage:")
-		fmt.Println("  sudo eggs config [--show]")
+		fmt.Println("  sudo eggs config [--show] [--json] [--set key=value ...]")
 		fmt.Println("\nView and edit penguins-eggs configuration (/etc/penguins-eggs.d/custom.yaml and custom.exclude.list).")
 		fmt.Println("\nOptions:")
 		fs.PrintDefaults()
@@ -91,6 +123,31 @@ func runConfig(args []string) int {
 	}
 
 	cfg := config.Load(krill.HasCalamaresBinary())
+
+	if len(setPairs) > 0 {
+		if err := applyConfigSetPairs(&cfg, setPairs); err != nil {
+			fmt.Fprintf(os.Stderr, "Errore config --set: %v\n", err)
+			return 2
+		}
+		if os.Geteuid() != 0 {
+			fmt.Fprintln(os.Stderr, "Errore config: la modifica di /etc/penguins-eggs.d richiede root (esegui con 'sudo eggs config --set ...').")
+			return 1
+		}
+		if err := config.Save(cfg); err != nil {
+			fmt.Fprintf(os.Stderr, "Errore salvataggio configurazione: %v\n", err)
+			return 1
+		}
+		if *asJSON {
+			return printConfigJSON(cfg)
+		}
+		fmt.Printf("==> Configurazione salvata in %s\n", config.CustomYAMLPath)
+		printConfigSummary(cfg)
+		return 0
+	}
+
+	if *asJSON {
+		return printConfigJSON(cfg)
+	}
 	if *showOnly {
 		printConfigSummary(cfg)
 		return 0
@@ -124,9 +181,105 @@ func runConfig(args []string) int {
 	return 0
 }
 
+func autoISOPrefixValue() string {
+	return strings.TrimRight(ovary.FormatISOPrefix(ovary.DetectHostIdentity("/"), "", sys.ModeStandard), "-")
+}
+
 func autoISOPrefixLabel() string {
-	auto := strings.TrimRight(ovary.FormatISOPrefix(ovary.DetectHostIdentity("/"), "", sys.ModeStandard), "-")
-	return fmt.Sprintf("(auto: %s)", auto)
+	return fmt.Sprintf("(auto: %s)", autoISOPrefixValue())
+}
+
+func printConfigJSON(s config.Settings) int {
+	rep := ConfigReportJSON{
+		ConfigPath:       config.CustomYAMLPath,
+		ExcludePath:      config.CustomExcludePath,
+		WorkDir:          s.WorkDir,
+		TargetDir:        s.TargetDir,
+		User:             s.User,
+		Password:         s.Password,
+		CompressionAlgo:  s.CompressionAlgo,
+		CompressionLevel: s.CompressionLevel,
+		ISOPrefix:        s.ISOPrefix,
+		AutoISOPrefix:    autoISOPrefixValue(),
+		Installer:        s.Installer,
+		RamMode:          s.RamMode,
+		Anonymous:        s.Anonymous,
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(rep); err != nil {
+		fmt.Fprintf(os.Stderr, "Errore serializzazione JSON: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func applyConfigSetPairs(s *config.Settings, pairs []string) error {
+	for _, pair := range pairs {
+		rawKey, rawVal, ok := strings.Cut(pair, "=")
+		if !ok {
+			return fmt.Errorf("coppia non valida %q (atteso chiave=valore)", pair)
+		}
+		key := strings.ToLower(strings.TrimSpace(rawKey))
+		val := strings.TrimSpace(rawVal)
+
+		switch key {
+		case "work_dir", "workdir":
+			if val == "" {
+				val = "/home/eggs"
+			}
+			s.WorkDir = val
+		case "target_dir", "targetdir":
+			s.TargetDir = val
+		case "user":
+			if val == "" {
+				val = "live"
+			}
+			s.User = val
+		case "password":
+			if val == "" {
+				val = "evolution"
+			}
+			s.Password = val
+		case "compression", "compression_algo", "algorithm":
+			switch val {
+			case "zstd", "xz", "gzip":
+				s.CompressionAlgo = val
+			default:
+				return fmt.Errorf("algoritmo di compressione non valido %q (valori: zstd, xz, gzip)", val)
+			}
+		case "level", "compression_level":
+			n, err := strconv.Atoi(val)
+			if err != nil || n < 0 || n > 22 {
+				return fmt.Errorf("livello di compressione non valido %q (atteso intero 0..22)", val)
+			}
+			s.CompressionLevel = n
+		case "iso_prefix", "prefix":
+			s.ISOPrefix = val
+		case "installer":
+			switch val {
+			case "krill", "calamares":
+				s.Installer = val
+			default:
+				return fmt.Errorf("installer non valido %q (valori: krill, calamares)", val)
+			}
+		case "ram_mode":
+			b, err := strconv.ParseBool(val)
+			if err != nil {
+				return fmt.Errorf("valore booleano non valido per ram_mode: %q", val)
+			}
+			s.RamMode = b
+		case "anonymous":
+			b, err := strconv.ParseBool(val)
+			if err != nil {
+				return fmt.Errorf("valore booleano non valido per anonymous: %q", val)
+			}
+			s.Anonymous = b
+		default:
+			return fmt.Errorf("chiave sconosciuta %q", rawKey)
+		}
+	}
+	return nil
 }
 
 func printConfigSummary(s config.Settings) {

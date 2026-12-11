@@ -1,9 +1,10 @@
 # Mappa per dominio operativo di `penguins-eggs` (Go)
 
-La codebase è organizzata secondo il vocabolario operativo storico di **penguins-eggs** (`ovary`, `krill`, `chef`, `census`, `detect`, `sys`, `cmd`), con due eseguibili statici indipendenti e disaccoppiati (`eggs` in `src/cmd/` e `chef` in `src/cmd/chef/`):
+La codebase è organizzata secondo il vocabolario operativo storico di **penguins-eggs** (`ovary`, `krill`, `chef`, `wizard`, `census`, `detect`, `sys`, `cmd`), con tre eseguibili statici indipendenti e disaccoppiati (`eggs` in `src/cmd/`, `chef` in `src/cmd/chef/` e `wizard` in `src/cmd/wizard/`):
 
 - Grafo `eggs`: `sys`/`config` → `detect`/`census` → `krill` → `ovary` → `cmd` (`eggs`)
 - Grafo `chef`: `sys` → `detect` → `chef` → `cmd/chef` (`chef`)
+- Grafo `wizard`: `wizard` → `cmd/wizard` (`wizard`, frontend TUI esterno che invoca `eggs` e `chef` nel `PATH` via `os/exec`)
 
 ```text
 src/
@@ -21,10 +22,20 @@ src/
 │   ├── adapt.go          # Adattamento risoluzione video in VM
 │   ├── mcp.go            # Gestione server Model Context Protocol per agenti AI
 │   ├── tui.go            # Primitive TUI condivise per i menu CLI
-│   └── chef/             # Entrypoint CLI autonomo del binario separato `chef`
-│       ├── main.go       # Dispatch CLI indipendente (list, show, cook, get, completion, version)
-│       ├── commands.go   # Implementazione comandi e output strutturato --json / --names
-│       └── completion.go # Comando CLI `chef completion` (bash, zsh, fish e --install)
+│   ├── chef/             # Entrypoint CLI autonomo del binario separato `chef`
+│   │   ├── main.go       # Dispatch CLI indipendente (list, show, cook, get, completion, version)
+│   │   ├── commands.go   # Implementazione comandi e output strutturato --json / --names
+│   │   └── completion.go # Comando CLI `chef completion` (bash, zsh, fish e --install)
+│   └── wizard/           # Entrypoint CLI autonomo del binario TUI separato `wizard`
+│       └── main.go       # Avvio TUI (produce, install, chef, config), --dry-run e version
+│
+├── wizard/               # Frontend TUI pure-Go (sostituisce penguins-gui, zero dipendenze da ovary/krill/chef)
+│   ├── wizard.go         # Loop principale Bubble Tea, barra di stato superiore e navigazione viste
+│   ├── runner.go         # Wrapper os/exec con conferma comando CLI, sudo/pkexec e log streaming live
+│   ├── view_produce.go   # Vista TUI creazione ISO (`eggs produce`) con anteprima CLI dinamica
+│   ├── view_install.go   # Vista TUI installazione sistema in Live (`eggs sysinstall` / Krill)
+│   ├── view_chef.go      # Vista TUI esplorazione ed esecuzione ricette YAML (`chef list/show/cook`)
+│   └── view_config.go    # Vista TUI configurazione rapida (`eggs config --set`, `anonymous`) e diagnostica
 │
 ├── chef/                 # Motore dichiarativo delle ricette YAML (dipende solo da detect e sys)
 │   ├── types.go          # Strutture dati per ricette, step, variabili, JSON e validazione
