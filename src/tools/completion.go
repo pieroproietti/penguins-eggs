@@ -190,17 +190,17 @@ _eggs_completions() {
             ;;
 
         produce)
-            COMPREPLY=( $(compgen -W "--work-dir --path --target-dir -t --output --prefix --label --compression --clone --crypted --wizard -w --user --password -y --yes --dry-run --keep-work --tmpfs --help -h" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "--work-dir --path --target-dir -t --output --prefix --label --compression --clone --crypted --wizard -w --user --password -y --yes --anonymous --dry-run --keep-work --tmpfs --help -h" -- "${cur}") )
             return 0
             ;;
 
         wizard)
-            COMPREPLY=( $(compgen -W "--path --work-dir --help -h" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "--path --work-dir --anonymous --help -h" -- "${cur}") )
             return 0
             ;;
 
         sysinstall|install|krill)
-            local sys_flags="--engine --unattended -u --device --fstype --swap --hostname --user --password --root-password --autologin --squashfs --no-poweroff --no-countdown --finalize --target-root --dry-run --help -h"
+            local sys_flags="--engine --unattended -u --device --fstype --swap --hostname --user --password --root-password --autologin --squashfs --no-poweroff --no-countdown --finalize --target-root --anonymous --dry-run --help -h"
             if [[ "${cur}" == -* ]]; then
                 COMPREPLY=( $(compgen -W "${sys_flags}" -- "${cur}") )
             elif [[ "${cmd}" != "krill" && -z "${subcmd}" ]]; then
@@ -347,6 +347,7 @@ _eggs() {
                 '--user[Live username]:user:' \
                 '--password[Live password]:pass:' \
                 '-y[Assume yes]' \
+                '--anonymous[Opt out of anonymous census telemetry]' \
                 '--dry-run[Preflight only]' \
                 '--keep-work[Keep isodir]' \
                 '--tmpfs[Mount tmpfs on liveroot/tmp]'
@@ -366,6 +367,7 @@ _eggs() {
                 '--no-countdown[Skip initial countdown]' \
                 '--finalize[Finalize installed root]' \
                 '--target-root[Target root path]:dir:_files -/' \
+                '--anonymous[Opt out of anonymous census telemetry]' \
                 '--dry-run[Validate plan without writing]'
             ;;
         export)
@@ -397,7 +399,7 @@ _eggs() {
             fi
             ;;
         wizard)
-            _arguments '--path[Working directory]:dir:_files -/' '--work-dir[Working directory]:dir:_files -/'
+            _arguments '--path[Working directory]:dir:_files -/' '--work-dir[Working directory]:dir:_files -/' '--anonymous[Opt out of anonymous census telemetry]'
             ;;
     esac
 }
@@ -446,13 +448,18 @@ complete -c eggs -n "__fish_seen_subcommand_from produce" -l clone -d "Preserve 
 complete -c eggs -n "__fish_seen_subcommand_from produce" -l crypted -d "Preserve users and /home in a LUKS2-encrypted container"
 complete -c eggs -n "__fish_seen_subcommand_from produce" -l wizard -s w -d "Interactive 3-step wizard"
 complete -c eggs -n "__fish_seen_subcommand_from produce" -l dry-run -d "Preflight check only"
+complete -c eggs -n "__fish_seen_subcommand_from produce" -l anonymous -d "Opt out of anonymous census telemetry"
 complete -c eggs -n "__fish_seen_subcommand_from produce" -s y -l yes -d "Install missing prerequisites automatically"
+
+# Wizard flags
+complete -c eggs -n "__fish_seen_subcommand_from wizard" -l anonymous -d "Opt out of anonymous census telemetry"
 
 # Sysinstall / krill flags
 complete -c eggs -n "__fish_seen_subcommand_from sysinstall krill" -l engine -xa "auto calamares krill"
 complete -c eggs -n "__fish_seen_subcommand_from sysinstall krill" -l fstype -xa "ext4 btrfs xfs f2fs"
 complete -c eggs -n "__fish_seen_subcommand_from sysinstall krill" -l swap -xa "none small suspend file"
 complete -c eggs -n "__fish_seen_subcommand_from sysinstall krill" -l unattended -s u -d "Non-interactive Krill install"
+complete -c eggs -n "__fish_seen_subcommand_from sysinstall krill" -l anonymous -d "Opt out of anonymous census telemetry"
 complete -c eggs -n "__fish_seen_subcommand_from sysinstall krill" -l dry-run -d "Validate plan without modifying disks"
 `
 }

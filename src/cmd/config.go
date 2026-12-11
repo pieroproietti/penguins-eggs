@@ -31,6 +31,7 @@ const (
 	cfgFieldISOPrefix
 	cfgFieldRamMode
 	cfgFieldInstaller
+	cfgFieldAnonymous
 	cfgFieldCount
 )
 
@@ -41,7 +42,7 @@ var (
 	cfgDim        = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
 	cfgWindow     = lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
-			Height(13).
+			Height(14).
 			Padding(0, 1)
 
 	cfgAlgorithms = []string{"zstd", "xz", "gzip"}
@@ -60,6 +61,7 @@ type configModel struct {
 	algoIdx      int
 	ramMode      bool
 	installerIdx int
+	anonymous    bool
 
 	saveFocus int
 	saveErr   string
@@ -136,6 +138,7 @@ func printConfigSummary(s config.Settings) {
 	fmt.Printf("ISO Prefix:       %s\n", prefix)
 	fmt.Printf("RAM Mode:         %v\n", s.RamMode)
 	fmt.Printf("Installer:        %s\n", s.Installer)
+	fmt.Printf("Anonymous:        %v\n", s.Anonymous)
 }
 
 func cfgInputIdx(field int) int {
@@ -193,6 +196,7 @@ func newConfigModel(state config.Settings) configModel {
 		algoIdx:      algoIdx,
 		ramMode:      state.RamMode,
 		installerIdx: instIdx,
+		anonymous:    state.Anonymous,
 	}
 }
 
@@ -292,6 +296,9 @@ func (m configModel) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case cfgFieldInstaller:
 			m.installerIdx = (m.installerIdx + delta + len(cfgInstallers)) % len(cfgInstallers)
 			return m, nil
+		case cfgFieldAnonymous:
+			m.anonymous = !m.anonymous
+			return m, nil
 		}
 	}
 
@@ -367,6 +374,7 @@ func (m configModel) buildSettings() config.Settings {
 	out.ISOPrefix = strings.TrimSpace(m.inputs[3].Value())
 	out.RamMode = m.ramMode
 	out.Installer = cfgInstallers[m.installerIdx]
+	out.Anonymous = m.anonymous
 	return out
 }
 
@@ -432,6 +440,7 @@ func (m configModel) viewSettings() string {
 		fieldDef{cfgFieldISOPrefix, "ISO prefix"},
 		fieldDef{cfgFieldRamMode, "RAM mode"},
 		fieldDef{cfgFieldInstaller, "Installer"},
+		fieldDef{cfgFieldAnonymous, "Anonymous"},
 	)
 
 	var rows []string
@@ -467,6 +476,12 @@ func (m configModel) viewSettings() string {
 			lbl := cfgInstallers[m.installerIdx]
 			if lbl == "calamares" && !krill.HasCalamaresBinary() {
 				lbl = "calamares (fallback krill if absent)"
+			}
+			val = cfgCyan.Render("‹ " + lbl + " ›")
+		case cfgFieldAnonymous:
+			lbl := "disabled (census active)"
+			if m.anonymous {
+				lbl = "enabled (census opt-out)"
 			}
 			val = cfgCyan.Render("‹ " + lbl + " ›")
 		}

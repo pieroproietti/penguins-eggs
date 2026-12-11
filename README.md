@@ -1,5 +1,12 @@
 # penguins-eggs — Branch `devel` (Architettura Modulare)
 
+[![country](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpenguins-eggs.net%2Fapi%2Fcensus&query=%24.total_countries&label=country&color=orange)](https://penguins-eggs.net/api/census#country)
+[![distro](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpenguins-eggs.net%2Fapi%2Fcensus&query=%24.total_distros&label=distro&color=blueviolet)](https://penguins-eggs.net/api/census#distro)
+[![remaster](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpenguins-eggs.net%2Fapi%2Fcensus&query=%24.by_action.remaster&label=remaster&color=007ec6)](https://penguins-eggs.net/api/census#remaster)
+[![sysinstall](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpenguins-eggs.net%2Fapi%2Fcensus&query=%24.by_action.sysinstall&label=sysinstall&color=28a745)](https://penguins-eggs.net/api/census#sysinstall)
+[![recent-events](https://img.shields.io/badge/recent-events-informational)](https://penguins-eggs.net/api/census#recent-events)
+[![donate](https://img.shields.io/badge/Donate-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/penguinseggs)
+
 Questo branch ospita la riscrittura modulare e minimale del motore di **penguins-eggs** (nome interno dell'architettura: *penguins-cells*).
 
 L'obiettivo è ripartire da una base pulita in Go puro (zero dipendenze esterne), lasciando il branch `main` intatto in produzione e usandolo come "cava di pezzi collaudati" (mount/umount, parametri `mksquashfs` e `xorriso`, partizionamento UEFI/BIOS) da trapiantare un mattoncino alla volta solo quando servono.
@@ -79,6 +86,7 @@ In questo modo basta l'ordine della lista passata a `DetectProfile` per intercet
     │   ├── mounts.go                # Bootstrap OverlayFS di liveroot e guardia Eternit
     │   └── exec.go                  # Esecuzione host/chroot, copia file, rilevamento kernel e crypt $6$
     ├── config/                      # Gestione configurazione /etc/penguins-eggs.d
+    ├── census/                      # Telemetria anonima (remaster/sysinstall), lineage parent_id e opt-out --anonymous
     ├── tools/                       # Strumenti di manutenzione (clean, repo, skel, grub40, completion)
     └── mcp/                         # Server Model Context Protocol integrato
 ```

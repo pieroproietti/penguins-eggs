@@ -1,6 +1,6 @@
 # Mappa per dominio operativo di `penguins-eggs` (Go)
 
-La codebase è organizzata secondo il vocabolario operativo storico di **penguins-eggs** (`ovary`, `krill`, `detect`, `sys`, `cmd`), con un grafo di dipendenze lineare (`sys` → `detect` → `krill` → `ovary` → `cmd`):
+La codebase è organizzata secondo il vocabolario operativo storico di **penguins-eggs** (`ovary`, `krill`, `census`, `detect`, `sys`, `cmd`), con un grafo di dipendenze lineare (`sys`/`config` → `detect`/`census` → `krill` → `ovary` → `cmd`):
 
 ```text
 src/
@@ -59,6 +59,7 @@ src/
 │   └── exec.go           # Esecuzione comandi (host/chroot), copia streaming, kernel, crypt $6$
 │
 ├── config/               # Lettura/scrittura configurazione /etc/penguins-eggs.d
+├── census/               # Telemetria anonima (remaster/sysinstall), lineage parent_id e opt-out --anonymous
 ├── tools/                # Utility di manutenzione host (clean/bleach, repo, skel, grub40, completion)
 └── mcp/                  # Server JSON-RPC Model Context Protocol integrato
 ```

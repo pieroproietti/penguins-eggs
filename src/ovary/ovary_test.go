@@ -433,3 +433,30 @@ func TestLuksCryptoConfigAndContainerSize(t *testing.T) {
 		t.Errorf("ComputeLuksContainerSize(%d) = %d (non allineato a 4 MiB o insufficiente)", sqfs, sz)
 	}
 }
+
+func TestSquashfsExcludesHostCensusButPreservesParentID(t *testing.T) {
+	workDir := filepath.Join(t.TempDir(), "eggs-work")
+	if err := os.MkdirAll(workDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	exPath, err := WriteSquashfsExcludeFile(workDir, sys.ModeStandard)
+	if err != nil {
+		t.Fatalf("WriteSquashfsExcludeFile: %v", err)
+	}
+	raw, err := os.ReadFile(exPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(raw)
+	for _, mustExclude := range []string{
+		"etc/penguins-eggs.d/.census_id",
+		"etc/penguins-eggs.d/census.json",
+	} {
+		if !strings.Contains(content, mustExclude) {
+			t.Errorf("excludes.list deve escludere %q", mustExclude)
+		}
+	}
+	if strings.Contains(content, "parent-id") {
+		t.Errorf("excludes.list NON deve escludere parent-id (necessario per lineage nello SquashFS):\n%s", content)
+	}
+}

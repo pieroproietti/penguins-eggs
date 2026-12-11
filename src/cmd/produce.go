@@ -63,6 +63,7 @@ func runProduce(args []string) int {
 	livePass := fs.String("password", defPass, "Live session user password (standard mode)")
 	assumeYes := fs.Bool("y", false, "Automatically install any missing prerequisites without confirmation")
 	assumeYesLong := fs.Bool("yes", false, "Alias for -y")
+	anonymous := fs.Bool("anonymous", cfg.Anonymous, "Opt out of anonymous census telemetry")
 	dryRun := fs.Bool("dry-run", false, "Run preflight and prerequisites check without mounting or requiring root")
 	keepWork := fs.Bool("keep-work", false, "Keep staging isodir after ISO build")
 	useTmpfs := fs.Bool("tmpfs", true, "Mount tmpfs on liveroot/tmp during build")
@@ -84,7 +85,7 @@ func runProduce(args []string) int {
 	}
 
 	if *wizard || *wizardShort {
-		return runRemasterWizard(resolvedWork)
+		return runRemasterWizard(resolvedWork, *anonymous)
 	}
 
 	isCrypted := *crypted || *cryptedClone
@@ -129,6 +130,8 @@ func runProduce(args []string) int {
 		UseTmpfs:         *useTmpfs,
 		KeepWork:         *keepWork,
 		AssumeYes:        isAssumeYes,
+		Anonymous:        *anonymous,
+		AppVersion:       AppVersion,
 		DryRun:           *dryRun,
 	}
 

@@ -217,6 +217,28 @@ func TestSetupCalamaresConfigStandardAndClone(t *testing.T) {
 	if !strings.Contains(string(finalizerMod), "/usr/bin/eggs sysinstall --finalize --target-root @@ROOT@@") {
 		t.Fatalf("comando finalizer inatteso in shellprocess_eggs-finalizer.conf:\n%s", string(finalizerMod))
 	}
+	if strings.Contains(string(finalizerMod), "--anonymous") {
+		t.Fatalf("shellprocess_eggs-finalizer.conf non deve includere --anonymous di default:\n%s", string(finalizerMod))
+	}
+
+	// Verifica propagazione --anonymous a Calamares finalizer
+	cfgAnon := filepath.Join(t.TempDir(), "installer-anon.d")
+	if err := SetupCalamaresConfig(CalamaresOptions{
+		ConfigDir:  cfgAnon,
+		EggsBinary: "/usr/bin/eggs",
+		AppVersion: "test-1.0",
+		Anonymous:  true,
+		RootDir:    fakeRoot,
+	}); err != nil {
+		t.Fatalf("SetupCalamaresConfig anonymous: %v", err)
+	}
+	finalizerAnon, err := os.ReadFile(filepath.Join(cfgAnon, "modules/shellprocess_eggs-finalizer.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(finalizerAnon), "/usr/bin/eggs sysinstall --finalize --target-root @@ROOT@@ --anonymous") {
+		t.Fatalf("Calamares con Anonymous=true deve passare --anonymous al finalizer:\n%s", string(finalizerAnon))
+	}
 	if _, err := os.Stat(filepath.Join(cfgStandard, "krill-chroot-runner.sh")); !os.IsNotExist(err) {
 		t.Fatalf("krill-chroot-runner.sh non dovrebbe più essere generato")
 	}
@@ -314,7 +336,8 @@ func TestDetectFirstFinalizerAndCleanLiveArtifacts(t *testing.T) {
 		t.Fatalf("fstab parsato in modo errato: fs=%s swap=%s", prof.RootFsType, prof.SwapUUID)
 	}
 
-	// Popola artefatti live e verifica CleanLiveArtifacts
+	// Popola artefatti live (incluso parent-id da preservare) e verifica CleanLiveArtifacts
+	_ = os.WriteFile(filepath.Join(target, "etc/penguins-eggs.d/parent-id"), []byte("11111111-2222-5333-8444-555555555555\n"), 0644)
 	_ = os.WriteFile(filepath.Join(target, "etc/penguins-eggs.d/live.conf"), []byte("mode=standard\n"), 0644)
 	_ = os.WriteFile(filepath.Join(target, "etc/sudoers.d/99-live"), []byte("live ALL=(ALL) NOPASSWD: ALL\n"), 0440)
 	_ = os.WriteFile(filepath.Join(target, "usr/local/bin/trust-desktop"), []byte("#!/bin/sh\n"), 0755)
@@ -337,6 +360,9 @@ func TestDetectFirstFinalizerAndCleanLiveArtifacts(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(target, gone)); !os.IsNotExist(err) {
 			t.Fatalf("artefatto live %s non rimosso", gone)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(target, "etc/penguins-eggs.d/parent-id")); err != nil {
+		t.Fatalf("etc/penguins-eggs.d/parent-id non deve essere rimosso da CleanLiveArtifacts: %v", err)
 	}
 
 	inittabRaw, _ := os.ReadFile(filepath.Join(target, "etc/inittab"))

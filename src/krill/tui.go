@@ -30,6 +30,7 @@ type KrillOptions struct {
 	Unattended  bool
 	NoCountdown bool
 	NoPoweroff  bool
+	Anonymous   bool
 	DryRun      bool
 
 	Device     string
@@ -187,6 +188,8 @@ func BuildUnattendedPlan(opts KrillOptions) (*InstallPlan, SystemDefaults, error
 		InitramfsDriverName: initDrvName,
 		TargetRoot:          DefaultKrillTarget,
 		LogPath:             DefaultKrillLog,
+		AppVersion:          opts.AppVersion,
+		Anonymous:           opts.Anonymous,
 	}
 
 	if err := ValidatePlan(plan); err != nil {
@@ -1054,6 +1057,8 @@ func (m krillModel) buildPlan() (*InstallPlan, error) {
 		InitramfsDriverName: m.initDrv,
 		TargetRoot:          DefaultKrillTarget,
 		LogPath:             DefaultKrillLog,
+		AppVersion:          m.opts.AppVersion,
+		Anonymous:           m.opts.Anonymous,
 	}
 	if plan.RootPass == "" {
 		plan.RootPass = plan.UserPass

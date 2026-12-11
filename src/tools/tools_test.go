@@ -121,6 +121,12 @@ func TestBashCompletionScriptExecution(t *testing.T) {
 	if got := runComplete("eggs", "produce", "--cry"); !strings.Contains(got, "--crypted") {
 		t.Errorf("completion 'eggs produce --cry' non contiene --crypted: %q", got)
 	}
+	if got := runComplete("eggs", "produce", "--anon"); !strings.Contains(got, "--anonymous") {
+		t.Errorf("completion 'eggs produce --anon' non contiene --anonymous: %q", got)
+	}
+	if got := runComplete("eggs", "sysinstall", "--anon"); !strings.Contains(got, "--anonymous") {
+		t.Errorf("completion 'eggs sysinstall --anon' non contiene --anonymous: %q", got)
+	}
 	if got := runComplete("eggs", "produce", "--compression", ""); !strings.Contains(got, "zstd") || !strings.Contains(got, "xz") {
 		t.Errorf("completion '--compression' non contiene zstd/xz: %q", got)
 	}

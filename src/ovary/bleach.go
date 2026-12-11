@@ -64,6 +64,8 @@ func WriteSquashfsExcludeFile(workDir string, mode sys.RemasterMode) (string, er
 		"etc/machine-id",
 		"var/lib/dbus/machine-id",
 		"var/lib/systemd/random-seed",
+		"etc/penguins-eggs.d/.census_id",
+		"etc/penguins-eggs.d/census.json",
 		"etc/resolv.conf",
 		"etc/adjtime",
 		"etc/udev/rules.d/70-persistent-cd.rules",

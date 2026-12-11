@@ -21,9 +21,10 @@ func runWizard(args []string) int {
 
 	workPath := fs.String("path", defWork, "Working directory for live ISO build")
 	workDirAlias := fs.String("work-dir", "", "Alias for --path")
+	anonymous := fs.Bool("anonymous", cfg.Anonymous, "Opt out of anonymous census telemetry")
 	fs.Usage = func() {
 		fmt.Println("Usage:")
-		fmt.Println("  sudo eggs wizard [--path /home/eggs]")
+		fmt.Println("  sudo eggs wizard [--path /home/eggs] [--anonymous]")
 		fmt.Println("\nInteractive 3-step wizard to configure remaster mode, compression, and launch ISO production.")
 		fmt.Println("\nOptions:")
 		fs.PrintDefaults()
@@ -40,10 +41,10 @@ func runWizard(args []string) int {
 	if *workDirAlias != "" {
 		destPath = *workDirAlias
 	}
-	return runRemasterWizard(destPath)
+	return runRemasterWizard(destPath, *anonymous)
 }
 
-func runRemasterWizard(destPath string) int {
+func runRemasterWizard(destPath string, anonymous bool) int {
 	cfg := config.Load(krill.HasCalamaresBinary())
 	if destPath == "" {
 		destPath = cfg.WorkDir
@@ -146,6 +147,8 @@ func runRemasterWizard(destPath string) int {
 		LuksPassphrase:   luksPass,
 		LuksConfig:       luksCfg,
 		UseTmpfs:         true,
+		Anonymous:        anonymous || cfg.Anonymous,
+		AppVersion:       AppVersion,
 	}
 	if err := ovary.Produce(opts); err != nil {
 		fmt.Fprintf(os.Stderr, "Errore produce: %v\n", err)

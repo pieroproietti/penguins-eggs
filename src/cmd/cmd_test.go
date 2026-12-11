@@ -110,6 +110,7 @@ func TestDispatchSysinstallDryRunWithKrill(t *testing.T) {
 	args2 := []string{
 		"sysinstall",
 		"--unattended",
+		"--anonymous",
 		"--dry-run",
 		"--device", "/dev/vda",
 		"--squashfs", squash,
@@ -131,6 +132,7 @@ func TestDispatchSysinstallFinalizeDryRun(t *testing.T) {
 		"sysinstall",
 		"--finalize",
 		"--initramfs", "dracut",
+		"--anonymous",
 		"--dry-run",
 		"--target-root", garudaRoot,
 		"--device", "/dev/vda2",

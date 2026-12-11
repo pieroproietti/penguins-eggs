@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"penguins-eggs/src/census"
 	"penguins-eggs/src/detect"
 	"penguins-eggs/src/krill"
 	"penguins-eggs/src/sys"
@@ -32,6 +33,8 @@ type ProduceOptions struct {
 	UseTmpfs         bool             // Monta tmpfs su liveroot/tmp
 	KeepWork         bool             // Conserva isodir/.overlay dopo la creazione della ISO
 	AssumeYes        bool             // Installa automaticamente eventuali prerequisiti mancanti senza chiedere [S/n]
+	Anonymous        bool             // Disattiva la telemetria anonima census (--anonymous)
+	AppVersion       string           // Versione di penguins-eggs inviata al census
 	DryRun           bool             // Esegue solo il preflight di verifica senza montare né richiedere root
 }
 
@@ -293,6 +296,15 @@ func Produce(opts ProduceOptions) error {
 	}
 
 	// 7. Compressione SquashFS di liveroot
+	// Propaga il parent-id (machine-id anonimizzato di questo host) nella ISO e nello SquashFS
+	// per il tracciamento genealogico delle installazioni e rimasterizzazioni derivate.
+	if opts.Mode != sys.ModeCrypted && !census.ShouldSkip(opts.Anonymous) {
+		if parentID, pErr := census.InjectParentIDToLiveRoot(liveRoot); pErr == nil && parentID != "" {
+			_ = os.WriteFile(filepath.Join(report.IsoDir, "parent_id"), []byte(parentID+"\n"), 0644)
+			_ = os.WriteFile(filepath.Join(liveMediaDir, "parent_id"), []byte(parentID+"\n"), 0644)
+		}
+	}
+
 	squashDest := filepath.Join(liveMediaDir, report.Boot.SquashFSName)
 	fmt.Printf("==> [6/7] Compressione SquashFS (%s) -> %s...\n", opts.Compression, squashDest)
 	excludesPath, err := WriteSquashfsExcludeFile(report.WorkDir, opts.Mode)
@@ -352,6 +364,16 @@ func Produce(opts ProduceOptions) error {
 	st, err := os.Stat(report.OutputISO)
 	if err == nil {
 		fmt.Printf("\nISO completata: %s (%.1f MiB)\n", report.OutputISO, float64(st.Size())/(1024*1024))
+	}
+
+	if opts.Mode != sys.ModeCrypted {
+		census.Send(census.EventOptions{
+			Action:      "remaster",
+			EggsVersion: opts.AppVersion,
+			Anonymous:   opts.Anonymous,
+			Clone:       opts.Mode == sys.ModeClone,
+			ParentID:    census.DetectParentIDFromSource(""),
+		})
 	}
 	return nil
 }

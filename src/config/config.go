@@ -24,6 +24,7 @@ type Settings struct {
 	ISOPrefix        string
 	Installer        string
 	RamMode          bool
+	Anonymous        bool
 }
 
 // DefaultSettings restituisce i valori predefiniti quando custom.yaml non esiste o omette campi.
@@ -83,6 +84,12 @@ func parseCustomYAML(content string, s *Settings) {
 
 		switch {
 		case indent == 0:
+			if key == "anonymous" && val != "" {
+				if b, err := strconv.ParseBool(val); err == nil {
+					s.Anonymous = b
+				}
+				continue
+			}
 			section = key
 			subSection = ""
 
@@ -116,6 +123,10 @@ func parseCustomYAML(content string, s *Settings) {
 			case "ram_mode":
 				if b, err := strconv.ParseBool(val); err == nil {
 					s.RamMode = b
+				}
+			case "anonymous":
+				if b, err := strconv.ParseBool(val); err == nil {
+					s.Anonymous = b
 				}
 			}
 
@@ -174,6 +185,9 @@ func SaveTo(path string, s Settings) error {
 	}
 	if !s.RamMode {
 		b.WriteString("  ram_mode: false\n")
+	}
+	if s.Anonymous {
+		b.WriteString("  anonymous: true\n")
 	}
 
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {

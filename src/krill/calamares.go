@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"penguins-eggs/src/census"
 	"penguins-eggs/src/detect"
 	"penguins-eggs/src/sys"
 )
@@ -28,6 +29,7 @@ type CalamaresOptions struct {
 	SquashPath string // Se vuoto, rilevato automaticamente tramite FindSquashfsPathAt
 	EggsBinary string // Percorso eseguibile eggs per il modulo finalizer (default: auto / /usr/bin/eggs)
 	AppVersion string // Versione di eggs mostrata nel branding
+	Anonymous  bool   // Disattiva la telemetria anonima census (--anonymous)
 	RootDir    string // Default: "/"
 }
 
@@ -87,7 +89,7 @@ func SetupCalamaresConfig(opts CalamaresOptions) error {
 	tableType := DefaultTableType()
 	availFS := AvailableFilesystems()
 
-	if err := writeCalamaresModules(rootDir, modulesDir, eggsBin, squashPath, today, tableType, availFS, defaults, meta); err != nil {
+	if err := writeCalamaresModules(rootDir, modulesDir, eggsBin, squashPath, today, tableType, availFS, defaults, meta, opts.Anonymous); err != nil {
 		return err
 	}
 
@@ -127,14 +129,25 @@ func RunCalamares(opts CalamaresOptions) error {
 	}
 	defer logFile.Close()
 
+	_ = os.Remove(census.CalamaresCensusMarker)
+
 	fmt.Printf("==> Avvio installer grafico Calamares (log: %s)...\n", opts.LogPath)
 	cmd := exec.Command(calamaresBin, "-d", "-D", "8", "-c", opts.ConfigDir+"/")
+	env := append(os.Environ(), "EGGS_VERSION="+strings.TrimSpace(opts.AppVersion))
+	if opts.Anonymous {
+		env = append(env, "EGGS_ANONYMOUS=1")
+	}
+	cmd.Env = env
 	mw := io.MultiWriter(os.Stdout, logFile)
 	cmd.Stdout = mw
 	cmd.Stderr = mw
 
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("installazione Calamares interrotta: %w (dettagli in %s)", err, opts.LogPath)
+	}
+
+	if _, err := os.Stat(census.CalamaresCensusMarker); os.IsNotExist(err) {
+		DispatchSysinstallCensus("", opts.SquashPath, opts.AppVersion, opts.Anonymous)
 	}
 	return nil
 }
@@ -286,6 +299,7 @@ func writeCalamaresModules(
 	availFS []string,
 	defaults SystemDefaults,
 	meta LiveMetadata,
+	anonymous bool,
 ) error {
 	hasBtrfs := false
 	var quotedFS []string
@@ -535,6 +549,9 @@ geoip:
 	finalizerCmd := fmt.Sprintf("%s sysinstall --finalize --target-root @@ROOT@@", eggsBin)
 	if usesDracut {
 		finalizerCmd = fmt.Sprintf("%s sysinstall --finalize --initramfs dracut --target-root @@ROOT@@", eggsBin)
+	}
+	if anonymous {
+		finalizerCmd += " --anonymous"
 	}
 
 	files := map[string]string{

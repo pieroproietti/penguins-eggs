@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode"
 
+	"penguins-eggs/src/census"
 	"penguins-eggs/src/detect"
 	"penguins-eggs/src/sys"
 )
@@ -63,6 +64,8 @@ type InstallPlan struct {
 
 	TargetRoot string
 	LogPath    string
+	AppVersion string
+	Anonymous  bool
 }
 
 // ProgressEvent notifica l'avanzamento dei passi di installazione alla TUI o alla console.
@@ -1139,7 +1142,69 @@ func stepFinalizer(c *engineCtx) error {
 }
 
 func stepUmount(c *engineCtx) error {
+	dispatchKrillCensus(c.plan)
 	return sys.EternitDecontaminate(c.plan.TargetRoot)
+}
+
+func dispatchKrillCensus(plan *InstallPlan) {
+	if plan == nil || plan.LiveMeta.Mode == sys.ModeCrypted {
+		return
+	}
+	_, isCrypted, isClone := census.DetectLiveSourceMode(plan.UnpackSource)
+	if isCrypted {
+		return
+	}
+	parentID := census.DetectParentID(plan.TargetRoot)
+	if parentID == "" {
+		parentID = census.DetectParentIDFromSource(plan.UnpackSource)
+	}
+	census.Send(census.EventOptions{
+		Action:      "sysinstall",
+		EggsVersion: plan.AppVersion,
+		Anonymous:   plan.Anonymous,
+		Clone:       plan.LiveMeta.Mode == sys.ModeClone || isClone,
+		TargetRoot:  plan.TargetRoot,
+		TargetUser:  plan.Login,
+		ParentID:    parentID,
+	})
+}
+
+// DispatchSysinstallCensus invia l'evento census "sysinstall" (prima dello smontaggio del target
+// in Calamares --finalize oppure come fallback post-Calamares), rispettando --crypted e --anonymous.
+func DispatchSysinstallCensus(targetRoot string, squashPath string, appVersion string, anonymous bool) {
+	resolvedRoot := ""
+	if r, err := ResolveTargetRoot(targetRoot); err == nil {
+		resolvedRoot = r
+	}
+	sq := strings.TrimSpace(squashPath)
+	if sq == "" {
+		if found, err := FindSquashfsPath(); err == nil {
+			sq = found
+		}
+	}
+	meta := ReadLiveMetadata("/", sq)
+	if meta.Mode == sys.ModeCrypted {
+		return
+	}
+	_, isCrypted, isClone := census.DetectLiveSourceMode(sq)
+	if isCrypted {
+		return
+	}
+	parentID := ""
+	if resolvedRoot != "" {
+		parentID = census.DetectParentID(resolvedRoot)
+	}
+	if parentID == "" {
+		parentID = census.DetectParentIDFromSource(sq)
+	}
+	census.Send(census.EventOptions{
+		Action:      "sysinstall",
+		EggsVersion: appVersion,
+		Anonymous:   anonymous,
+		Clone:       meta.Mode == sys.ModeClone || isClone,
+		TargetRoot:  resolvedRoot,
+		ParentID:    parentID,
+	})
 }
 
 func pathExists(p string) bool {

@@ -17,6 +17,7 @@ func TestSaveAndLoadRoundTrip(t *testing.T) {
 		ISOPrefix:        "colibri",
 		Installer:        "krill",
 		RamMode:          false,
+		Anonymous:        true,
 	}
 
 	if err := SaveTo(path, in); err != nil {

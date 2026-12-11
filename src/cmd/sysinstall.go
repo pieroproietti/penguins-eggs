@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"penguins-eggs/src/census"
 	"penguins-eggs/src/krill"
 )
 
@@ -55,6 +56,7 @@ func runSysinstall(args []string) int {
 	finalize := fs.Bool("finalize", false, "Finalizza un sistema già estratto (Detect-first: pulizia live, initramfs e bootloader)")
 	targetRoot := fs.String("target-root", "", "Percorso mount root del sistema installato per --finalize (default: $ROOT o /tmp/calamares-root-*)")
 	initramfsFlag := fs.String("initramfs", "", "Driver initramfs per --finalize (es. dracut; default: auto-rilevato)")
+	anonymous := fs.Bool("anonymous", false, "Disattiva l'invio della telemetria anonima census")
 	dryRun := fs.Bool("dry-run", false, "Valida ambiente, motore e piano senza modificare dischi né richiedere root")
 
 	if err := fs.Parse(args); err != nil {
@@ -79,6 +81,10 @@ func runSysinstall(args []string) int {
 		}); err != nil {
 			fmt.Fprintf(os.Stderr, "Errore finalizzazione sistema installato: %v\n", err)
 			return 1
+		}
+		if !*dryRun {
+			krill.DispatchSysinstallCensus(strings.TrimSpace(*targetRoot), strings.TrimSpace(*squashPath), AppVersion, *anonymous)
+			_ = os.WriteFile(census.CalamaresCensusMarker, []byte("ok\n"), 0644)
 		}
 		return 0
 	}
@@ -141,6 +147,7 @@ func runSysinstall(args []string) int {
 				ConfigDir:  tmpCfg,
 				SquashPath: sq,
 				AppVersion: AppVersion,
+				Anonymous:  *anonymous,
 			}); err != nil {
 				fmt.Fprintf(os.Stderr, "Errore generazione configurazione Calamares: %v\n", err)
 				return 1
@@ -153,6 +160,7 @@ func runSysinstall(args []string) int {
 		if err := krill.RunCalamares(krill.CalamaresOptions{
 			SquashPath: strings.TrimSpace(*squashPath),
 			AppVersion: AppVersion,
+			Anonymous:  *anonymous,
 		}); err != nil {
 			fmt.Fprintf(os.Stderr, "Errore Calamares: %v\n", err)
 			return 1
@@ -164,6 +172,7 @@ func runSysinstall(args []string) int {
 			Unattended:  isUnattended,
 			NoCountdown: *noCountdown,
 			NoPoweroff:  *noPoweroff,
+			Anonymous:   *anonymous,
 			DryRun:      *dryRun,
 			Device:      strings.TrimSpace(*device),
 			FsType:      strings.TrimSpace(*fsType),
