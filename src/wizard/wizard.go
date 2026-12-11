@@ -18,7 +18,7 @@ import (
 	"github.com/mattn/go-isatty"
 )
 
-// ViewID identifica le viste principali del frontend TUI `wizard`.
+// ViewID identifica le schermate principali della TUI `wizard`.
 type ViewID int
 
 const (
@@ -30,13 +30,14 @@ const (
 	viewCount
 )
 
-// Options configura l'avvio del binario autonomo `wizard`.
+// Options configura l'avvio dell'eseguibile autonomo `wizard`.
 type Options struct {
-	AppVersion  string
-	EggsBin     string
-	ChefBin     string
-	DryRun      bool
-	InitialView ViewID
+	AppVersion     string
+	EggsBin        string
+	ChefBin        string
+	DryRun         bool
+	InitialView    ViewID
+	AutoSelectLive bool
 }
 
 // SystemStatus contiene lo stato host/live e i binari esterni rilevati nel PATH.
@@ -71,7 +72,7 @@ type SystemStatus struct {
 	Disks                []string `json:"disks"`
 }
 
-// EggsConfig rappresenta la configurazione letta tramite `eggs config --json` (o `--show`).
+// EggsConfig rappresenta la configurazione letta tramite `eggs config --json` (o fallback `--show`).
 type EggsConfig struct {
 	ConfigPath       string `json:"config_path"`
 	ExcludePath      string `json:"exclude_path"`
@@ -88,33 +89,32 @@ type EggsConfig struct {
 	Anonymous        bool   `json:"anonymous"`
 }
 
-// Palette TUI coerente con Krill (CGO_ENABLED=0, compatibile TTY/SSH/terminali moderni).
+// Palette colori identica a `src/krill/tui.go` (pure-Go, compatibile console Linux/SSH/terminali moderni).
 var (
-	styleTitle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#C59B27")).Bold(true)
-	styleSection = lipgloss.NewStyle().Foreground(lipgloss.Color("#C59B27")).Bold(true)
-	styleBold    = lipgloss.NewStyle().Bold(true)
-	styleCyan    = lipgloss.NewStyle().Foreground(lipgloss.Color("#00FFFF"))
-	styleGreen   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00FF00"))
-	styleWarn    = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFA550")).Bold(true)
-	styleErr     = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555")).Bold(true)
-	styleDim     = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
+	wizTitleStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#C59B27")).Bold(true).MarginBottom(1)
+	wizCyan       = lipgloss.NewStyle().Foreground(lipgloss.Color("#00FFFF"))
+	wizGreen      = lipgloss.NewStyle().Foreground(lipgloss.Color("#00FF00"))
+	wizOrangeWarn = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFA550")).Bold(true)
+	wizRedBanner  = lipgloss.NewStyle().Background(lipgloss.Color("#FF0000")).Foreground(lipgloss.Color("#FFFFFF")).Bold(true)
+	wizRedText    = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555")).Bold(true)
+	wizDim        = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
 
-	styleBadgeLive = lipgloss.NewStyle().Background(lipgloss.Color("#00875F")).Foreground(lipgloss.Color("#FFFFFF")).Bold(true).Padding(0, 1)
-	styleBadgeHost = lipgloss.NewStyle().Background(lipgloss.Color("#5F5F00")).Foreground(lipgloss.Color("#FFFFFF")).Bold(true).Padding(0, 1)
-
-	styleTabActive = lipgloss.NewStyle().Foreground(lipgloss.Color("#000000")).Background(lipgloss.Color("#00FFFF")).Bold(true).Padding(0, 1)
-	styleTabIdle   = lipgloss.NewStyle().Foreground(lipgloss.Color("248")).Padding(0, 1)
-
-	styleButtonActive = lipgloss.NewStyle().Foreground(lipgloss.Color("#000000")).Background(lipgloss.Color("#00FFFF")).Bold(true).Padding(0, 1)
-	styleButtonIdle   = lipgloss.NewStyle().Foreground(lipgloss.Color("250")).Border(lipgloss.NormalBorder(), false, true, false, true).Padding(0, 1)
-
-	styleHeaderBox = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("#C59B27")).Padding(0, 1)
-	stylePanelBox  = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1)
-	styleModalBox  = lipgloss.NewStyle().Border(lipgloss.DoubleBorder()).BorderForeground(lipgloss.Color("#00FFFF")).Padding(1, 2)
-	styleCmdBox    = lipgloss.NewStyle().Border(lipgloss.NormalBorder()).BorderForeground(lipgloss.Color("240")).Padding(0, 1)
+	wizMinWindowWidth = 76
 )
 
-// Model è il modello principale Bubble Tea di `wizard`.
+func isBasicTTY() bool {
+	term := os.Getenv("TERM")
+	return term == "linux" || term == "dumb" || term == ""
+}
+
+func arrowMarker() string {
+	if isBasicTTY() {
+		return "> "
+	}
+	return "→ "
+}
+
+// Model è il modello principale Bubble Tea di `wizard`, modellato su `krillModel` (`src/krill/tui.go`).
 type Model struct {
 	opts       Options
 	sys        SystemStatus
@@ -181,15 +181,21 @@ func NewModel(opts Options) Model {
 	sys := ProbeSystemStatus(opts.EggsBin, opts.ChefBin)
 	cfg := ProbeEggsConfig(sys)
 
+	initial := opts.InitialView
+	if opts.AutoSelectLive && sys.IsLive {
+		initial = ViewInstall
+	}
+
 	m := Model{
 		opts:       opts,
 		sys:        sys,
 		cfg:        cfg,
-		activeView: opts.InitialView,
-		termWidth:  92,
-		termHeight: 28,
+		activeView: initial,
+		termWidth:  90,
+		termHeight: 26,
 		runner:     newRunnerState(),
 	}
+	m.runner.syncViewportSize(m.innerWidth()-2, m.logViewportHeight())
 	m.produce = newProduceViewState(sys, cfg)
 	m.install = newInstallViewState(sys, cfg)
 	m.chef = newChefViewState(sys)
@@ -454,6 +460,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.termWidth = msg.Width
 		m.termHeight = msg.Height
+		m.runner.syncViewportSize(m.innerWidth()-2, m.logViewportHeight())
 		return m, nil
 
 	case spinner.TickMsg:
@@ -472,7 +479,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.runner.appendLog(LogEntry{
 				Text:     fmt.Sprintf("Autenticazione sudo annullata o fallita: %v", msg.err),
 				IsStderr: true,
-			}, m.logViewportHeight())
+			})
 			return m, nil
 		}
 		return m, m.startStreamingProcess(msg.cmd)
@@ -483,18 +490,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.runner.exitCode = extractExitCode(msg.err)
 		m.runner.runErr = msg.err
 		if msg.err == nil {
-			m.runner.appendLog(LogEntry{Text: "==> Sessione interattiva completata con successo (exit 0)."}, m.logViewportHeight())
+			m.runner.appendLog(LogEntry{Text: "==> Sessione interattiva completata con successo (exit 0)."})
 			m.applyPostRunHook(msg.cmd.Spec.OnSuccess)
 		} else {
 			m.runner.appendLog(LogEntry{
 				Text:     fmt.Sprintf("Sessione interattiva terminata con errore (exit %d): %v", m.runner.exitCode, msg.err),
 				IsStderr: true,
-			}, m.logViewportHeight())
+			})
 		}
 		return m, nil
 
 	case runnerLogMsg:
-		m.runner.appendLog(msg.entry, m.logViewportHeight())
+		m.runner.appendLog(msg.entry)
 		if m.runner.msgCh != nil {
 			return m, waitForRunnerMsg(m.runner.msgCh)
 		}
@@ -512,7 +519,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
-		if msg.String() == "ctrl+c" {
+		key := msg.String()
+		if key == "ctrl+c" {
 			if m.runner.stage == runnerRunning {
 				m.runner.interruptProcess()
 			}
@@ -520,18 +528,26 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 
-		// Finestra modale di conferma esecuzione comando
+		// Schermata di conferma esecuzione comando
 		if m.runner.stage == runnerConfirming {
 			return m.updateConfirmModal(msg)
 		}
 
-		// Mentre un comando è in streaming, la vista Log gestisce scroll e SIGINT
+		// Mentre un comando è in streaming, la vista Output gestisce scroll e SIGINT (Ctrl+X)
 		if m.runner.stage == runnerRunning && m.activeView == ViewLogs {
+			if key == "tab" {
+				next := ViewID(wrapIdx(int(m.activeView)+1, int(viewCount)))
+				return m.switchView(next)
+			}
+			if key == "shift+tab" {
+				prev := ViewID(wrapIdx(int(m.activeView)-1, int(viewCount)))
+				return m.switchView(prev)
+			}
 			return m.updateLogsView(msg)
 		}
 
-		// Scorciatoie globali di navigazione viste
-		switch msg.String() {
+		// Navigazione globale tra le schermate (coerente con Krill / eggs config)
+		switch key {
 		case "f1":
 			return m.switchView(ViewProduce)
 		case "f2":
@@ -547,16 +563,25 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.bannerInfo = "Stato di sistema, configurazione e ricette ricaricati."
 			return m, nil
 		case "tab":
-			next := ViewID((int(m.activeView) + 1) % int(viewCount))
+			next := ViewID(wrapIdx(int(m.activeView)+1, int(viewCount)))
 			return m.switchView(next)
 		case "shift+tab":
-			prev := ViewID((int(m.activeView) - 1 + int(viewCount)) % int(viewCount))
+			prev := ViewID(wrapIdx(int(m.activeView)-1, int(viewCount)))
 			return m.switchView(prev)
+		case "esc":
+			if m.activeView == ViewLogs {
+				return m.updateLogsView(msg)
+			}
+			if m.runner.stage != runnerRunning {
+				m.quitting = true
+				return m, tea.Quit
+			}
+			return m, nil
 		}
 
-		// Tasti rapidi numerici e 'q' attivi solo quando nessun campo textinput sta ricevendo testo
+		// Scorciatoie numeriche e 'q' attive quando nessun textinput sta ricevendo testo
 		if !m.isEditingTextInput() {
-			switch msg.String() {
+			switch key {
 			case "1":
 				return m.switchView(ViewProduce)
 			case "2":
@@ -572,6 +597,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.quitting = true
 					return m, tea.Quit
 				}
+				return m, nil
 			}
 		}
 
@@ -644,6 +670,7 @@ func (m *Model) applyPostRunHook(h postRunHook) {
 	case hookReloadAll:
 		m.reloadAllExternalState()
 	}
+	m.syncFocusForActiveView()
 }
 
 func (m *Model) reloadAllExternalState() {
@@ -653,6 +680,25 @@ func (m *Model) reloadAllExternalState() {
 	m.produce.applyConfigDefaults(m.cfg)
 	m.install = newInstallViewState(m.sys, m.cfg)
 	m.chef.reload(m.sys)
+	m.syncFocusForActiveView()
+}
+
+// --- RENDERING LIPGLOSS (STILE CLASSICO KRILL CON CORNICE ARROTONDATA) ---
+
+func (m Model) windowWidth() int {
+	w := m.termWidth - 4
+	if w < wizMinWindowWidth {
+		w = wizMinWindowWidth
+	}
+	return w
+}
+
+func (m Model) innerWidth() int {
+	w := m.windowWidth() - 4
+	if w < 68 {
+		w = 68
+	}
+	return w
 }
 
 func (m Model) View() string {
@@ -660,84 +706,85 @@ func (m Model) View() string {
 		return ""
 	}
 
-	width := m.termWidth - 2
-	if width < 76 {
-		width = 76
-	}
+	ver := orFallback(m.opts.AppVersion, "devel")
+	title := wizTitleStyle.Render(fmt.Sprintf("PENGUINS-EGGS WIZARD (%s)", ver))
 
-	header := m.renderStatusBar(width)
-	nav := m.renderNavBar(width)
+	topBar := m.renderHeaderAndTabs()
 
 	var body string
 	if m.runner.stage == runnerConfirming {
-		body = m.renderConfirmModal(width)
+		body = m.renderConfirmScreen()
 	} else {
 		switch m.activeView {
 		case ViewProduce:
-			body = m.renderProduceView(width)
+			body = m.renderProduceView()
 		case ViewInstall:
-			body = m.renderInstallView(width)
+			body = m.renderInstallView()
 		case ViewChef:
-			body = m.renderChefView(width)
+			body = m.renderChefView()
 		case ViewConfig:
-			body = m.renderConfigView(width)
+			body = m.renderConfigView()
 		case ViewLogs:
-			body = m.renderLogsView(width)
+			body = m.renderLogsView()
 		}
 	}
 
-	var alerts []string
+	inside := lipgloss.JoinVertical(lipgloss.Left, topBar, "", body)
 	if m.bannerErr != "" {
-		alerts = append(alerts, styleErr.Render("  ✗ "+m.bannerErr))
-	}
-	if m.bannerInfo != "" {
-		alerts = append(alerts, styleGreen.Render("  ✓ "+m.bannerInfo))
+		inside = lipgloss.JoinVertical(lipgloss.Left, inside, "", wizRedText.Render("Error: "+m.bannerErr))
+	} else if m.bannerInfo != "" {
+		inside = lipgloss.JoinVertical(lipgloss.Left, inside, "", wizGreen.Render(m.bannerInfo))
 	}
 
-	footer := styleDim.Render("  Tab/F1..F5 (o 1..5): cambia vista · Ctrl+R: ricarica stato · q / Ctrl+C: esci")
+	border := lipgloss.RoundedBorder()
+	if isBasicTTY() {
+		border = lipgloss.ASCIIBorder()
+	}
+	winStyle := lipgloss.NewStyle().
+		Border(border).
+		Padding(0, 1).
+		Width(m.windowWidth())
 
-	sections := []string{header, nav, body}
-	sections = append(sections, alerts...)
-	sections = append(sections, footer)
-	return lipgloss.JoinVertical(lipgloss.Left, sections...)
+	mainWindow := winStyle.Render(inside)
+	finalView := lipgloss.JoinVertical(lipgloss.Center, title, mainWindow)
+
+	footer := m.renderFooterBar()
+	return "\n" + finalView + "\n\n" + wizDim.Render(footer) + "\n"
 }
 
-func (m Model) renderStatusBar(width int) string {
-	modeBadge := styleBadgeHost.Render("HOST")
+func (m Model) renderHeaderAndTabs() string {
+	okIcon, failIcon := "✓", "✗"
+	ruleChar := "─"
+	if isBasicTTY() {
+		okIcon, failIcon = "*", "X"
+		ruleChar = "-"
+	}
+
+	var envLabel string
 	if m.sys.IsLive {
-		lbl := "LIVE"
-		if m.sys.LiveMode != "" {
-			lbl = "LIVE:" + strings.ToUpper(m.sys.LiveMode)
+		mode := strings.TrimSpace(m.sys.LiveMode)
+		if mode != "" {
+			envLabel = wizGreen.Bold(true).Render("LIVE (" + mode + ")")
+		} else {
+			envLabel = wizGreen.Bold(true).Render("LIVE")
 		}
-		modeBadge = styleBadgeLive.Render(lbl)
+	} else {
+		envLabel = wizCyan.Render("Installed")
 	}
 
-	eggsBadge := styleGreen.Render("eggs:✓")
+	eggsInfo := wizGreen.Render("eggs:" + okIcon)
 	if !m.sys.EggsFound {
-		eggsBadge = styleErr.Render("eggs:✗")
+		eggsInfo = wizRedText.Render("eggs:" + failIcon)
 	}
-	chefBadge := styleGreen.Render("chef:✓")
+	chefInfo := wizGreen.Render("chef:" + okIcon)
 	if !m.sys.ChefFound {
-		chefBadge = styleWarn.Render("chef:assente")
+		chefInfo = wizDim.Render("chef:n/a")
 	}
-	privBadge := styleCyan.Render("root")
+	privInfo := wizCyan.Render("root")
 	if m.sys.EUID != 0 {
-		privBadge = styleDim.Render("priv:" + orFallback(m.sys.Elevator, "user"))
+		privInfo = wizDim.Render("priv:" + orFallback(m.sys.Elevator, "user"))
 	}
 
-	line1 := fmt.Sprintf("%s %s   %s   %s · %s · %s",
-		styleTitle.Render("PENGUINS-WIZARD"),
-		styleDim.Render(m.opts.AppVersion),
-		modeBadge,
-		eggsBadge,
-		chefBadge,
-		privBadge,
-	)
-
-	kernelPart := ""
-	if m.sys.KernelVersion != "" {
-		kernelPart = " · kernel " + m.sys.KernelVersion
-	}
 	fwPart := ""
 	if m.sys.Firmware != "" {
 		fwPart = " · " + m.sys.Firmware
@@ -750,50 +797,134 @@ func (m Model) renderStatusBar(width int) string {
 		}
 	}
 
-	line2 := styleDim.Render(fmt.Sprintf("%s (%s)%s%s%s",
-		m.sys.Distro, m.sys.Arch, fwPart, kernelPart, drvPart))
+	sysHeader := fmt.Sprintf("%s (%s)%s%s · %s · %s · %s · %s",
+		wizCyan.Render(m.sys.Distro),
+		wizCyan.Render(m.sys.Arch),
+		wizDim.Render(fwPart),
+		wizDim.Render(drvPart),
+		envLabel,
+		eggsInfo,
+		chefInfo,
+		privInfo,
+	)
 
-	return styleHeaderBox.Width(width).Render(line1 + "\n" + line2)
-}
+	installLabel := "Install"
+	if m.sys.IsLive {
+		installLabel = "Install [LIVE]"
+	}
+	logsLabel := "Output"
+	if m.runner.stage == runnerRunning {
+		logsLabel = "Output *"
+	}
 
-func (m Model) renderNavBar(width int) string {
 	tabs := []struct {
 		id    ViewID
 		label string
 	}{
-		{ViewProduce, "1:Produce ISO"},
-		{ViewInstall, "2:Installa"},
-		{ViewChef, "3:Chef"},
-		{ViewConfig, "4:Config & Sistema"},
-		{ViewLogs, "5:Log"},
+		{ViewProduce, "Produce"},
+		{ViewInstall, installLabel},
+		{ViewChef, "Chef"},
+		{ViewConfig, "Config"},
+		{ViewLogs, logsLabel},
 	}
 
 	var rendered []string
 	for _, t := range tabs {
-		lbl := t.label
-		if t.id == ViewLogs && m.runner.stage == runnerRunning {
-			lbl += " ●"
-		}
-		if m.activeView == t.id {
-			rendered = append(rendered, styleTabActive.Render(lbl))
-		} else {
-			rendered = append(rendered, styleTabIdle.Render(lbl))
+		switch {
+		case m.activeView == t.id:
+			rendered = append(rendered, wizCyan.Bold(true).Render(t.label))
+		case t.id == ViewInstall && m.sys.IsLive:
+			rendered = append(rendered, wizGreen.Bold(true).Render(t.label))
+		case t.id == ViewLogs && m.runner.stage == runnerRunning:
+			rendered = append(rendered, wizOrangeWarn.Render(t.label))
+		default:
+			rendered = append(rendered, wizDim.Render(t.label))
 		}
 	}
-	return " " + strings.Join(rendered, " ")
+
+	tabsLine := strings.Join(rendered, "   ")
+	rule := wizDim.Render(strings.Repeat(ruleChar, m.innerWidth()))
+	return lipgloss.JoinVertical(lipgloss.Left, sysHeader, tabsLine, rule)
 }
 
-func renderToggle(on bool, trueLabel, falseLabel string) string {
-	if on {
-		return styleGreen.Bold(true).Render("[x] " + trueLabel)
+func (m Model) renderFooterBar() string {
+	switch {
+	case m.runner.stage == runnerConfirming:
+		return "←/→ select option | Enter: confirm | y: execute now | Esc/n: cancel | Ctrl+C: quit"
+	case m.activeView == ViewLogs && m.runner.stage == runnerRunning:
+		return "↑/↓/PgUp/PgDn: scroll output | Ctrl+X: interrupt process | Tab: switch screen | Ctrl+C: quit"
+	case m.activeView == ViewLogs:
+		return "↑/↓/PgUp/PgDn: scroll output | Enter/Esc: back | Tab: switch screen | q/Ctrl+C: quit"
+	default:
+		return "Tab: switch screen | ↑/↓: select field | ←/→/Space: change value | Enter: next/run | Ctrl+R: reload | Esc/q: quit"
 	}
-	return styleDim.Render("[ ] " + falseLabel)
 }
 
-func renderCommandPreviewBox(width int, cmdLine string) string {
-	boxW := maxInt(44, width-6)
-	content := styleDim.Render("CLI: ") + styleCyan.Render(cmdLine)
-	return styleCmdBox.Width(boxW).Render(content)
+// --- COMPONENTI TUI IN STILE KRILL ---
+
+func selectorRow(active bool, width int, label, value string) string {
+	marker := "  "
+	if active {
+		marker = wizCyan.Render(arrowMarker())
+	}
+	lBrace, rBrace := "‹ ", " ›"
+	if isBasicTTY() {
+		lBrace, rBrace = "< ", " >"
+	}
+	return fmt.Sprintf("%s%-*s: %s", marker, width, label, wizCyan.Render(lBrace+value+rBrace))
+}
+
+func inputRow(active bool, width int, label, inputView string) string {
+	marker := "  "
+	if active {
+		marker = wizCyan.Render(arrowMarker())
+	}
+	return fmt.Sprintf("%s%-*s: %s", marker, width, label, inputView)
+}
+
+func checkboxRow(active bool, width int, label string, checked bool, desc string) string {
+	marker := "  "
+	if active {
+		marker = wizCyan.Render(arrowMarker())
+	}
+	box := "[ ]"
+	descRendered := wizDim.Render(desc)
+	if checked {
+		box = "[x]"
+		descRendered = wizGreen.Render(desc)
+	}
+	return fmt.Sprintf("%s%-*s: %s %s", marker, width, label, wizCyan.Render(box), descRendered)
+}
+
+func renderActionRow(focused bool, selectedIdx int, actions []string) string {
+	arrow := arrowMarker()
+	var parts []string
+	for i, lbl := range actions {
+		text := "[ " + lbl + " ]"
+		switch {
+		case focused && selectedIdx == i:
+			parts = append(parts, wizCyan.Bold(true).Render(arrow+text))
+		case selectedIdx == i:
+			parts = append(parts, wizCyan.Render("  "+text))
+		default:
+			parts = append(parts, wizDim.Render("  "+text))
+		}
+	}
+	return strings.Join(parts, "   ")
+}
+
+func renderCommandPreview(cmdLine string) string {
+	return fmt.Sprintf("  %s %s", wizDim.Render("CLI:"), wizCyan.Render("$ "+cmdLine))
+}
+
+func wrapIdx(idx, length int) int {
+	if length <= 0 {
+		return 0
+	}
+	for idx < 0 {
+		idx += length
+	}
+	return idx % length
 }
 
 func truncateLine(s string, maxRunes int) string {

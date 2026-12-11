@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -109,7 +110,7 @@ func (h *processHandle) interrupt() {
 	}
 }
 
-// RunnerState gestisce conferma, streaming stdout/stderr in tempo reale, scroll ed exit code.
+// RunnerState gestisce conferma, streaming stdout/stderr in tempo reale nel viewport Bubble Tea ed exit code.
 type RunnerState struct {
 	stage         runnerStage
 	pending       ResolvedCommand
@@ -122,22 +123,84 @@ type RunnerState struct {
 	exitCode   int
 	runErr     error
 	logs       []LogEntry
-	scrollTop  int
 	autoFollow bool
 	msgCh      chan tea.Msg
 	spinner    spinner.Model
+	viewport   viewport.Model
+	vpWidth    int
+	vpHeight   int
 	proc       *processHandle
 }
 
 func newRunnerState() RunnerState {
 	sp := spinner.New()
-	sp.Spinner = spinner.Dot
-	sp.Style = styleCyan
-	return RunnerState{
+	if isBasicTTY() {
+		sp.Spinner = spinner.Line
+	} else {
+		sp.Spinner = spinner.Dot
+	}
+	sp.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("205"))
+
+	vp := viewport.New(72, 10)
+	st := RunnerState{
 		stage:      runnerIdle,
 		autoFollow: true,
 		spinner:    sp,
+		viewport:   vp,
+		vpWidth:    72,
+		vpHeight:   10,
 		proc:       &processHandle{},
+	}
+	st.refreshViewportContent()
+	return st
+}
+
+func (r *RunnerState) syncViewportSize(width, height int) {
+	if width < 40 {
+		width = 40
+	}
+	if height < 6 {
+		height = 6
+	}
+	if r.vpWidth == width && r.vpHeight == height {
+		return
+	}
+	r.vpWidth = width
+	r.vpHeight = height
+	r.viewport.Width = width
+	r.viewport.Height = height
+	r.refreshViewportContent()
+}
+
+func (r *RunnerState) refreshViewportContent() {
+	w := r.vpWidth
+	if w <= 0 {
+		w = 72
+	}
+	if len(r.logs) == 0 {
+		r.viewport.SetContent(wizDim.Render("Nessun output registrato. Avvia un comando da Produce, Install, Chef o Config."))
+		return
+	}
+
+	rendered := make([]string, 0, len(r.logs))
+	for _, entry := range r.logs {
+		txt := truncateLine(entry.Text, w)
+		switch {
+		case strings.HasPrefix(txt, "$ "):
+			rendered = append(rendered, wizCyan.Bold(true).Render(txt))
+		case strings.HasPrefix(txt, "# "):
+			rendered = append(rendered, wizDim.Render(txt))
+		case entry.IsStderr:
+			rendered = append(rendered, wizOrangeWarn.Render(txt))
+		case strings.HasPrefix(txt, "==>"):
+			rendered = append(rendered, wizGreen.Render(txt))
+		default:
+			rendered = append(rendered, txt)
+		}
+	}
+	r.viewport.SetContent(strings.Join(rendered, "\n"))
+	if r.autoFollow {
+		r.viewport.GotoBottom()
 	}
 }
 
@@ -260,6 +323,7 @@ func (m *Model) requestCommand(spec CommandSpec) tea.Cmd {
 		return nil
 	}
 	m.bannerErr = ""
+	m.bannerInfo = ""
 	m.runner.returnView = m.activeView
 	m.runner.pending = resolved
 	m.runner.confirmChoice = 0
@@ -280,9 +344,10 @@ func (m *Model) launchConfirmedCommand(rc ResolvedCommand) tea.Cmd {
 	if rc.Spec.RedactedNote != "" {
 		m.runner.logs = append(m.runner.logs, LogEntry{Text: "# " + rc.Spec.RedactedNote})
 	}
-	m.runner.scrollTop = 0
 	m.runner.autoFollow = true
 	m.runner.stage = runnerRunning
+	m.runner.syncViewportSize(m.innerWidth()-2, m.logViewportHeight())
+	m.runner.refreshViewportContent()
 
 	// 1. Handoff diretto del terminale per TUI interattive full-screen (es. Krill TUI)
 	if rc.Spec.InteractiveTTY {
@@ -380,7 +445,7 @@ func (r *RunnerState) interruptProcess() {
 }
 
 // streamLines legge sia righe terminate da '\n' sia avanzamenti su '\r' (es. mksquashfs/xorriso)
-// inviandoli subito in tempo reale al pannello di log.
+// inviandoli subito in tempo reale al viewport di output.
 func streamLines(rd io.Reader, isStderr bool, ch chan<- tea.Msg) {
 	buf := make([]byte, 2048)
 	var line strings.Builder
@@ -462,42 +527,24 @@ func waitForRunnerMsg(ch <-chan tea.Msg) tea.Cmd {
 	}
 }
 
-func (r *RunnerState) appendLog(entry LogEntry, viewHeight int) {
+func (r *RunnerState) appendLog(entry LogEntry) {
 	r.logs = append(r.logs, entry)
 	if len(r.logs) > maxRunnerLogLines {
 		excess := len(r.logs) - maxRunnerLogLines
 		r.logs = append([]LogEntry(nil), r.logs[excess:]...)
-		if r.scrollTop >= excess {
-			r.scrollTop -= excess
-		} else {
-			r.scrollTop = 0
-		}
 	}
-	if r.autoFollow {
-		r.scrollToBottom(viewHeight)
-	}
-}
-
-func (r *RunnerState) scrollToBottom(viewHeight int) {
-	if viewHeight <= 0 {
-		viewHeight = 12
-	}
-	maxTop := len(r.logs) - viewHeight
-	if maxTop < 0 {
-		maxTop = 0
-	}
-	r.scrollTop = maxTop
+	r.refreshViewportContent()
 }
 
 func (m Model) updateConfirmModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
-	case "left", "right", "tab", "shift+tab", "h", "l":
+	case "left", "right", "up", "down", "tab", "shift+tab", "h", "l":
 		m.runner.confirmChoice = 1 - m.runner.confirmChoice
 		return m, nil
 	case "y", "Y", "s", "S":
 		rc := m.runner.pending
 		return m, m.launchConfirmedCommand(rc)
-	case "n", "N", "esc":
+	case "n", "N", "esc", "q":
 		m.runner.stage = runnerIdle
 		return m, nil
 	case "enter":
@@ -512,63 +559,46 @@ func (m Model) updateConfirmModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) updateLogsView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	vh := m.logViewportHeight()
-	maxTop := len(m.runner.logs) - vh
-	if maxTop < 0 {
-		maxTop = 0
-	}
-
 	switch msg.String() {
 	case "up", "k":
-		if m.runner.scrollTop > 0 {
-			m.runner.scrollTop--
-			m.runner.autoFollow = false
-		}
+		m.runner.viewport.LineUp(1)
+		m.runner.autoFollow = m.runner.viewport.AtBottom()
 	case "down", "j":
-		if m.runner.scrollTop < maxTop {
-			m.runner.scrollTop++
-		}
-		if m.runner.scrollTop >= maxTop {
-			m.runner.autoFollow = true
-		}
+		m.runner.viewport.LineDown(1)
+		m.runner.autoFollow = m.runner.viewport.AtBottom()
 	case "pgup", "ctrl+u":
-		step := vh / 2
-		if step < 1 {
-			step = 5
-		}
-		m.runner.scrollTop -= step
-		if m.runner.scrollTop < 0 {
-			m.runner.scrollTop = 0
-		}
-		m.runner.autoFollow = false
+		m.runner.viewport.HalfViewUp()
+		m.runner.autoFollow = m.runner.viewport.AtBottom()
 	case "pgdown", "ctrl+d":
-		step := vh / 2
-		if step < 1 {
-			step = 5
-		}
-		m.runner.scrollTop += step
-		if m.runner.scrollTop >= maxTop {
-			m.runner.scrollTop = maxTop
-			m.runner.autoFollow = true
-		}
+		m.runner.viewport.HalfViewDown()
+		m.runner.autoFollow = m.runner.viewport.AtBottom()
 	case "home", "g":
-		m.runner.scrollTop = 0
-		m.runner.autoFollow = false
+		m.runner.viewport.GotoTop()
+		m.runner.autoFollow = m.runner.viewport.AtBottom()
 	case "end", "G":
-		m.runner.scrollTop = maxTop
+		m.runner.viewport.GotoBottom()
 		m.runner.autoFollow = true
 	case "ctrl+x":
 		if m.runner.stage == runnerRunning {
-			m.runner.appendLog(LogEntry{Text: "==> Invio SIGINT al processo in esecuzione...", IsStderr: true}, vh)
+			m.runner.appendLog(LogEntry{Text: "==> Invio SIGINT al processo in esecuzione...", IsStderr: true})
 			m.runner.interruptProcess()
 		}
-	case "esc", "b", "enter":
+	case "esc", "enter":
 		if m.runner.stage != runnerRunning {
-			target := m.runner.returnView
-			if target == ViewLogs {
-				target = ViewProduce
+			if m.runner.returnView != ViewLogs && m.runner.active.DisplayLine != "" {
+				target := m.runner.returnView
+				m.runner.returnView = ViewLogs
+				return m.switchView(target)
 			}
-			m.activeView = target
+			if msg.String() == "esc" {
+				m.quitting = true
+				return m, tea.Quit
+			}
+		}
+	case "q":
+		if m.runner.stage != runnerRunning {
+			m.quitting = true
+			return m, tea.Quit
 		}
 	}
 	return m, nil
@@ -582,118 +612,95 @@ func (m Model) logViewportHeight() int {
 	return h
 }
 
-func (m Model) renderConfirmModal(width int) string {
+func (m Model) renderConfirmScreen() string {
 	rc := m.runner.pending
-	var lines []string
-	lines = append(lines, styleTitle.Render("CONFERMA ESECUZIONE COMANDO ESTERNO"))
-	lines = append(lines, fmt.Sprintf("Operazione: %s", styleBold.Render(rc.Spec.Title)))
-	lines = append(lines, "")
-	lines = append(lines, styleDim.Render("Comando CLI che verrà eseguito:"))
-	lines = append(lines, styleCmdBox.Width(maxInt(44, width-8)).Render(styleCyan.Bold(true).Render(rc.DisplayLine)))
+	arrow := arrowMarker()
+
+	var rows []string
+	rows = append(rows, wizCyan.Bold(true).Render("CONFERMA ESECUZIONE COMANDO ESTERNO"))
+	rows = append(rows, "")
+	rows = append(rows, fmt.Sprintf("  %-14s: %s", "Operazione", wizGreen.Render(rc.Spec.Title)))
+	rows = append(rows, fmt.Sprintf("  %-14s: %s", "Comando CLI", wizCyan.Bold(true).Render("$ "+rc.DisplayLine)))
 
 	if rc.Spec.RedactedNote != "" {
-		lines = append(lines, styleDim.Render("Nota: "+rc.Spec.RedactedNote))
+		rows = append(rows, fmt.Sprintf("  %-14s: %s", "Sicurezza", wizDim.Render(rc.Spec.RedactedNote)))
 	}
 	if rc.ElevatedVia != "" {
-		lines = append(lines, styleWarn.Render(fmt.Sprintf("Elevazione privilegi attiva tramite '%s'.", rc.ElevatedVia)))
+		rows = append(rows, "", "  "+wizOrangeWarn.Render(fmt.Sprintf("(*) Privilegi di root richiesti: esecuzione tramite '%s'.", rc.ElevatedVia)))
 	} else if !rc.Spec.NeedsRoot {
-		lines = append(lines, styleGreen.Render("Nessun privilegio di root richiesto per questa operazione."))
+		rows = append(rows, "", "  "+wizGreen.Render("(*) Nessun privilegio di root richiesto per questa operazione."))
 	}
 	if rc.Spec.InteractiveTTY {
-		lines = append(lines, styleDim.Render("Il terminale verrà ceduto temporaneamente alla TUI/GUI esterna e ripristinato al termine."))
+		rows = append(rows, "  "+wizDim.Render("Il controllo del terminale verrà ceduto alla TUI figlia e ripristinato al termine."))
 	}
 
-	btnRun := styleButtonIdle.Render("  Esegui Comando  ")
-	btnCancel := styleButtonIdle.Render("  Annulla  ")
+	var runOpt, cancelOpt string
 	if m.runner.confirmChoice == 0 {
-		btnRun = styleButtonActive.Render("▶ Esegui Comando ◀")
+		runOpt = wizCyan.Bold(true).Render(arrow + "[ Sì, esegui comando ]")
+		cancelOpt = wizDim.Render("  [ No, annulla e torna indietro ]")
 	} else {
-		btnCancel = styleButtonActive.Render("▶ Annulla ◀")
+		runOpt = wizDim.Render("  [ Sì, esegui comando ]")
+		cancelOpt = wizCyan.Bold(true).Render(arrow + "[ No, annulla e torna indietro ]")
 	}
-	lines = append(lines, "", lipgloss.JoinHorizontal(lipgloss.Center, btnRun, "   ", btnCancel))
-	lines = append(lines, styleDim.Render("←/→ scegli · Enter conferma · Y esegui subito · Esc/N annulla"))
 
-	return styleModalBox.Width(width).Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
+	rows = append(rows, "", fmt.Sprintf("  %s    %s", runOpt, cancelOpt))
+	return lipgloss.JoinVertical(lipgloss.Left, rows...)
 }
 
-func (m Model) renderLogsView(width int) string {
-	vh := m.logViewportHeight()
-	innerW := maxInt(48, width-6)
+func (m Model) renderLogsView() string {
+	innerW := m.innerWidth()
+	ruleChar := "─"
+	if isBasicTTY() {
+		ruleChar = "-"
+	}
+	okIcon, failIcon := "✓", "✗"
+	if isBasicTTY() {
+		okIcon, failIcon = "*", "X"
+	}
 
-	var statusBadge string
+	var statusLine string
 	switch m.runner.stage {
 	case runnerRunning:
 		elapsed := time.Since(m.runner.startedAt).Round(100 * time.Millisecond)
-		statusBadge = styleCyan.Bold(true).Render(fmt.Sprintf("%s IN ESECUZIONE (%s)", m.runner.spinner.View(), elapsed))
+		statusLine = fmt.Sprintf("Stato: %s %s",
+			wizCyan.Render(fmt.Sprintf("In esecuzione (%s)", elapsed)),
+			m.runner.spinner.View(),
+		)
 	case runnerFinished:
+		dur := m.runner.duration.Round(10 * time.Millisecond)
 		if m.runner.exitCode == 0 && m.runner.runErr == nil {
-			statusBadge = styleGreen.Bold(true).Render(fmt.Sprintf("✓ COMPLETATO (exit 0 · %s)", m.runner.duration.Round(10*time.Millisecond)))
+			statusLine = fmt.Sprintf("Stato: %s %s",
+				wizGreen.Bold(true).Render(fmt.Sprintf("Completato con successo (exit 0 · %s)", dur)),
+				wizGreen.Bold(true).Render(okIcon),
+			)
 		} else {
-			statusBadge = styleErr.Render(fmt.Sprintf("✗ TERMINATO CON ERRORE (exit %d · %s)", m.runner.exitCode, m.runner.duration.Round(10*time.Millisecond)))
+			statusLine = fmt.Sprintf("Stato: %s %s",
+				wizRedBanner.Render(fmt.Sprintf(" Terminato con errore (exit %d · %s) ", m.runner.exitCode, dur)),
+				wizRedText.Render(failIcon),
+			)
 		}
 	default:
-		statusBadge = styleDim.Render("Nessun comando eseguito in questa sessione")
+		statusLine = "Stato: " + wizDim.Render("In attesa (nessun comando eseguito in questa sessione)")
 	}
 
-	headerTitle := "PANNELLO LOG & STREAMING COMANDI"
+	title := "Output esecuzione esterna (stdout / stderr)"
 	if m.runner.active.Spec.Title != "" {
-		headerTitle = fmt.Sprintf("LOG: %s", strings.ToUpper(m.runner.active.Spec.Title))
+		title = m.runner.active.Spec.Title
 	}
-	head := fmt.Sprintf("%s   %s", styleSection.Render(headerTitle), statusBadge)
 
-	cmdLine := ""
+	var rows []string
+	rows = append(rows, fmt.Sprintf("%s — %s", wizCyan.Bold(true).Render(title), statusLine))
 	if m.runner.active.DisplayLine != "" {
-		cmdLine = styleDim.Render("CLI: ") + styleCyan.Render(m.runner.active.DisplayLine)
+		rows = append(rows, fmt.Sprintf("CLI:   %s", wizCyan.Render("$ "+m.runner.active.DisplayLine)))
 	}
+	rows = append(rows, wizDim.Render(strings.Repeat(ruleChar, innerW)))
+	rows = append(rows, m.runner.viewport.View())
+	rows = append(rows, wizDim.Render(strings.Repeat(ruleChar, innerW)))
 
-	var visible []string
-	total := len(m.runner.logs)
-	if total == 0 {
-		visible = append(visible, styleDim.Render("  Avvia un'azione dalle schede Produce, Install, Chef o Config per seguire qui stdout/stderr in tempo reale."))
-	} else {
-		start := m.runner.scrollTop
-		if start < 0 {
-			start = 0
-		}
-		if start > total {
-			start = total
-		}
-		end := start + vh
-		if end > total {
-			end = total
-		}
-		for _, entry := range m.runner.logs[start:end] {
-			txt := truncateLine(entry.Text, innerW)
-			switch {
-			case strings.HasPrefix(txt, "$ "):
-				visible = append(visible, styleCyan.Bold(true).Render(txt))
-			case entry.IsStderr:
-				visible = append(visible, styleWarn.Render(txt))
-			case strings.HasPrefix(txt, "==>"):
-				visible = append(visible, styleGreen.Render(txt))
-			default:
-				visible = append(visible, txt)
-			}
-		}
-	}
-	for len(visible) < vh {
-		visible = append(visible, "")
-	}
+	pct := int(m.runner.viewport.ScrollPercent() * 100)
+	meta := wizDim.Render(fmt.Sprintf("Righe: %d · Scroll: %d%% · Auto-follow: %v",
+		len(m.runner.logs), pct, m.runner.autoFollow))
+	rows = append(rows, meta)
 
-	logBox := styleCmdBox.Width(width - 4).Render(strings.Join(visible, "\n"))
-
-	scrollInfo := fmt.Sprintf("Righe: %d · Follow: %v", total, m.runner.autoFollow)
-	var help string
-	if m.runner.stage == runnerRunning {
-		help = fmt.Sprintf("%s   |   ↑/↓/PgUp/PgDn/Home/End scorri log · Ctrl+X interrompi (SIGINT)", scrollInfo)
-	} else {
-		help = fmt.Sprintf("%s   |   ↑/↓/PgUp/PgDn scorri log · Enter/Esc torna alla vista precedente", scrollInfo)
-	}
-
-	parts := []string{head}
-	if cmdLine != "" {
-		parts = append(parts, cmdLine)
-	}
-	parts = append(parts, logBox, styleDim.Render(help))
-	return stylePanelBox.Width(width).Render(lipgloss.JoinVertical(lipgloss.Left, parts...))
+	return lipgloss.JoinVertical(lipgloss.Left, rows...)
 }

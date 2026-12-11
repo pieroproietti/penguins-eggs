@@ -248,15 +248,20 @@ func (m Model) updateChefView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch key {
 		case "up", "k":
 			if len(m.chef.recipes) > 0 {
-				m.chef.selectedIdx = (m.chef.selectedIdx - 1 + len(m.chef.recipes)) % len(m.chef.recipes)
+				m.chef.selectedIdx = wrapIdx(m.chef.selectedIdx-1, len(m.chef.recipes))
 				m.chef.ensureSelectedDetailLoaded()
 			}
 		case "down", "j":
 			if len(m.chef.recipes) > 0 {
-				m.chef.selectedIdx = (m.chef.selectedIdx + 1) % len(m.chef.recipes)
+				m.chef.selectedIdx = wrapIdx(m.chef.selectedIdx+1, len(m.chef.recipes))
 				m.chef.ensureSelectedDetailLoaded()
 			}
-		case "right", "enter":
+		case "left", "h":
+			if len(m.chef.recipes) > 0 {
+				m.chef.selectedIdx = wrapIdx(m.chef.selectedIdx-1, len(m.chef.recipes))
+				m.chef.ensureSelectedDetailLoaded()
+			}
+		case "right", "l", "enter":
 			m.chef.focus = chefFocusActions
 			return m, m.chef.syncFocus()
 		case "r", "R":
@@ -293,9 +298,9 @@ func (m Model) updateChefView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				return m, m.chef.syncFocus()
 			}
 		case "left", "h":
-			m.chef.actionIdx = (m.chef.actionIdx - 1 + chefActionCount) % chefActionCount
+			m.chef.actionIdx = wrapIdx(m.chef.actionIdx-1, chefActionCount)
 		case "right", "l":
-			m.chef.actionIdx = (m.chef.actionIdx + 1) % chefActionCount
+			m.chef.actionIdx = wrapIdx(m.chef.actionIdx+1, chefActionCount)
 		case "enter", " ":
 			switch m.chef.actionIdx {
 			case chefActionDryRun:
@@ -326,49 +331,49 @@ func (m Model) updateChefView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) renderChefView(width int) string {
+func (m Model) renderChefView() string {
 	c := m.chef
-	var rows []string
-	rows = append(rows, styleSection.Render("GESTIONE RICETTE & COSTUMI (PENGUINS-CHEF)"))
-	rows = append(rows, "")
+	innerW := m.innerWidth()
 
 	if !c.available {
-		rows = append(rows,
-			styleWarn.Render("Il binario 'chef' non è installato su questo sistema (non trovato nel PATH)."),
+		rows := []string{
+			"  " + wizOrangeWarn.Render("(*) Il binario 'chef' non è installato su questo sistema (non trovato nel PATH)."),
 			"",
-			"La sezione Chef è opzionale e completamente disaccoppiata: tutte le funzioni di `eggs`",
-			"(Produce ISO, Installazione Sistema, Configurazione) restano pienamente operative.",
+			"  La vista Chef è opzionale e completamente disaccoppiata: tutte le funzioni di `eggs`",
+			"  (Produce, Install, Config) restano pienamente operative.",
 			"",
-			styleDim.Render("Per abilitare questa scheda installa l'eseguibile autonomo `chef` in /usr/bin/chef"),
-			styleDim.Render("(es. `make chef && sudo make install-chef`) e premi Invio per ricontrollare il PATH."),
+			"  " + wizDim.Render("Installa l'eseguibile autonomo `chef` (es. /usr/bin/chef) e premi Invio per ricontrollare."),
 			"",
-			"  "+styleButtonActive.Render("▶ Ricontrolla PATH ◀"),
-		)
-		return stylePanelBox.Width(width).Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
+			"  " + renderActionRow(true, 0, []string{"Ricontrolla PATH"}),
+		}
+		return lipgloss.JoinVertical(lipgloss.Left, rows...)
 	}
 
+	var rows []string
 	if c.loadErr != "" {
-		rows = append(rows, styleErr.Render(c.loadErr), "")
+		rows = append(rows, "  "+wizRedText.Render(c.loadErr), "")
 	}
 
-	// Lista ricette + Dettaglio ricetta selezionata
 	if len(c.recipes) == 0 {
 		rows = append(rows,
-			styleDim.Render("Nessuna ricetta YAML trovata nelle dispense locali (~/.chef/recipes, /etc/penguins-chef/recipes)."),
-			styleDim.Render("Usa 'Scarica Dispensa (chef get)' qui sotto per sincronizzare il repository remoto."),
+			"  "+wizDim.Render("Nessuna ricetta YAML trovata nelle dispense locali (~/.chef/recipes, /etc/penguins-chef/recipes)."),
+			"  "+wizDim.Render("Seleziona 'Scarica Dispensa (get)' qui sotto per sincronizzare il repository ricette."),
 		)
 	} else {
-		listW := maxInt(28, (width-10)/3)
-		detW := maxInt(36, width-listW-10)
+		listW := maxInt(26, (innerW-4)/3)
+		detW := maxInt(34, innerW-listW-4)
+		arrow := arrowMarker()
 
 		var listLines []string
-		listTitle := "Ricette disponibili"
+		listHdr := "  Ricette disponibili"
 		if c.focus == chefFocusList {
-			listTitle = "→ Ricette disponibili"
+			listHdr = wizCyan.Bold(true).Render(arrow + "Ricette disponibili")
+		} else {
+			listHdr = wizDim.Render(listHdr)
 		}
-		listLines = append(listLines, styleBold.Render(listTitle))
+		listLines = append(listLines, listHdr)
 
-		start, end := visibleWindow(c.selectedIdx, len(c.recipes), 8)
+		start, end := visibleWindow(c.selectedIdx, len(c.recipes), 7)
 		for i := start; i < end; i++ {
 			r := c.recipes[i]
 			label := r.ID
@@ -378,12 +383,12 @@ func (m Model) renderChefView(width int) string {
 			label = truncateLine(label, listW-4)
 			if i == c.selectedIdx {
 				if c.focus == chefFocusList {
-					listLines = append(listLines, styleCyan.Bold(true).Render("▶ "+label))
+					listLines = append(listLines, wizCyan.Bold(true).Render(arrow+label))
 				} else {
-					listLines = append(listLines, styleBold.Render("• "+label))
+					listLines = append(listLines, wizCyan.Render("  "+label))
 				}
 			} else {
-				listLines = append(listLines, styleDim.Render("  "+label))
+				listLines = append(listLines, wizDim.Render("  "+label))
 			}
 		}
 
@@ -392,17 +397,17 @@ func (m Model) renderChefView(width int) string {
 		det, hasDet := c.details[sel.ID]
 		if !hasDet {
 			detLines = append(detLines,
-				styleBold.Render(sel.ID),
+				wizCyan.Bold(true).Render(sel.ID),
 				orFallback(sel.Description, "(nessuna descrizione)"),
-				styleDim.Render("Path: "+sel.Path),
+				wizDim.Render("Path: "+sel.Path),
 			)
 		} else {
 			title := fmt.Sprintf("%s (v%d)", orFallback(det.Name, sel.ID), maxInt(1, det.Version))
-			detLines = append(detLines, styleCyan.Bold(true).Render(title))
+			detLines = append(detLines, wizCyan.Bold(true).Render(title))
 			if det.Description != "" {
 				detLines = append(detLines, truncateLine(det.Description, detW-2))
 			}
-			metaParts := []string{}
+			var metaParts []string
 			if det.Category != "" {
 				metaParts = append(metaParts, "cat:"+det.Category)
 			}
@@ -410,7 +415,7 @@ func (m Model) renderChefView(width int) string {
 				metaParts = append(metaParts, "distro:"+strings.Join(det.Distros, ","))
 			}
 			if len(metaParts) > 0 {
-				detLines = append(detLines, styleDim.Render(strings.Join(metaParts, " · ")))
+				detLines = append(detLines, wizDim.Render(strings.Join(metaParts, " · ")))
 			}
 			if len(det.Variables) > 0 {
 				keys := make([]string, 0, len(det.Variables))
@@ -422,14 +427,14 @@ func (m Model) renderChefView(width int) string {
 				for _, k := range keys {
 					kv = append(kv, fmt.Sprintf("%s=%s", k, det.Variables[k]))
 				}
-				detLines = append(detLines, styleDim.Render("Vars: "+truncateLine(strings.Join(kv, ", "), detW-8)))
+				detLines = append(detLines, wizDim.Render("Vars: "+truncateLine(strings.Join(kv, ", "), detW-8)))
 			}
 
-			detLines = append(detLines, styleBold.Render(fmt.Sprintf("Step (%d):", len(det.Steps))))
+			detLines = append(detLines, wizGreen.Render(fmt.Sprintf("Step (%d):", len(det.Steps))))
 			maxSteps := 5
 			for i, st := range det.Steps {
 				if i >= maxSteps {
-					detLines = append(detLines, styleDim.Render(fmt.Sprintf("  … +%d altri step", len(det.Steps)-maxSteps)))
+					detLines = append(detLines, wizDim.Render(fmt.Sprintf("  ... +%d altri step", len(det.Steps)-maxSteps)))
 					break
 				}
 				line := fmt.Sprintf("  [%s] %s", st.Kind, st.Target)
@@ -440,18 +445,12 @@ func (m Model) renderChefView(width int) string {
 			}
 		}
 
-		leftBox := styleCmdBox.Width(listW).Render(strings.Join(listLines, "\n"))
-		rightBox := styleCmdBox.Width(detW).Render(strings.Join(detLines, "\n"))
-		rows = append(rows, lipgloss.JoinHorizontal(lipgloss.Top, leftBox, "  ", rightBox))
+		leftCol := lipgloss.NewStyle().Width(listW).Render(strings.Join(listLines, "\n"))
+		rightCol := lipgloss.NewStyle().Width(detW).Render(strings.Join(detLines, "\n"))
+		rows = append(rows, lipgloss.JoinHorizontal(lipgloss.Top, leftCol, "   ", rightCol))
 	}
 
-	rootCur := "  "
-	rootLbl := styleDim.Render("Target Root (--root):")
-	if c.focus == chefFocusRoot {
-		rootCur = styleCyan.Bold(true).Render("→ ")
-		rootLbl = styleBold.Render("Target Root (--root):")
-	}
-	rows = append(rows, "", fmt.Sprintf("%s%-24s %s", rootCur, rootLbl, c.rootInput.View()))
+	rows = append(rows, "", inputRow(c.focus == chefFocusRoot, 22, "Target root (--root)", c.rootInput.View()))
 
 	actions := []string{
 		"Simula (--dry-run)",
@@ -459,26 +458,10 @@ func (m Model) renderChefView(width int) string {
 		"Scarica Dispensa (get)",
 		"Ricarica Lista",
 	}
-	var btns []string
-	for i, a := range actions {
-		if c.focus == chefFocusActions && c.actionIdx == i {
-			btns = append(btns, styleButtonActive.Render("▶ "+a+" ◀"))
-		} else if c.actionIdx == i {
-			btns = append(btns, styleCyan.Render("[ "+a+" ]"))
-		} else {
-			btns = append(btns, styleButtonIdle.Render(a))
-		}
-	}
-	actCur := "  "
-	if c.focus == chefFocusActions {
-		actCur = styleCyan.Bold(true).Render("→ ")
-	}
-	rows = append(rows, "", actCur+strings.Join(btns, "  "))
+	rows = append(rows, "", "  "+renderActionRow(c.focus == chefFocusActions, c.actionIdx, actions))
+	rows = append(rows, "", renderCommandPreview(c.previewLine(m.sys)))
 
-	rows = append(rows, "", renderCommandPreviewBox(width, c.previewLine(m.sys)))
-	rows = append(rows, styleDim.Render("↑/↓ seleziona ricetta/campo · ←/→ scegli azione · Enter conferma"))
-
-	return stylePanelBox.Width(width).Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
+	return lipgloss.JoinVertical(lipgloss.Left, rows...)
 }
 
 func visibleWindow(selected, total, size int) (int, int) {

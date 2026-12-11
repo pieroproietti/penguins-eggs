@@ -96,12 +96,12 @@ func newConfigViewState(sys SystemStatus, cfg EggsConfig) configViewState {
 	return configViewState{
 		focus:          cfgViewWorkDir,
 		actionIdx:      cfgActionSave,
-		workDirInput:   mk("/home/eggs", cfg.WorkDir, 32),
-		targetDirInput: mk("(opzionale)", cfg.TargetDir, 32),
-		userInput:      mk("live", cfg.User, 24),
-		passInput:      mk("evolution", cfg.Password, 24),
-		levelInput:     mk("3", strconv.Itoa(lvl), 8),
-		prefixInput:    mk(autoPrefix, cfg.ISOPrefix, 32),
+		workDirInput:   mk("/home/eggs", cfg.WorkDir, 28),
+		targetDirInput: mk("(opzionale)", cfg.TargetDir, 28),
+		userInput:      mk("live", cfg.User, 22),
+		passInput:      mk("evolution", cfg.Password, 22),
+		levelInput:     mk("3", strconv.Itoa(lvl), 6),
+		prefixInput:    mk(autoPrefix, cfg.ISOPrefix, 28),
 		algoIdx:        algoIdx,
 		installerIdx:   instIdx,
 		ramMode:        cfg.RamMode,
@@ -155,7 +155,7 @@ func (c configViewState) isTextFocused() bool {
 
 func (c *configViewState) moveFocus(delta int) tea.Cmd {
 	for {
-		c.focus = (c.focus + delta + cfgViewFieldCount) % cfgViewFieldCount
+		c.focus = wrapIdx(c.focus+delta, cfgViewFieldCount)
 		if c.focus == cfgViewLevel && !c.showLevel() {
 			continue
 		}
@@ -257,9 +257,9 @@ func (m Model) updateConfigView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case cfgViewAlgo:
 		switch key {
 		case "left", "h":
-			m.config.algoIdx = (m.config.algoIdx - 1 + len(configAlgos)) % len(configAlgos)
+			m.config.algoIdx = wrapIdx(m.config.algoIdx-1, len(configAlgos))
 		case "right", "l", " ":
-			m.config.algoIdx = (m.config.algoIdx + 1) % len(configAlgos)
+			m.config.algoIdx = wrapIdx(m.config.algoIdx+1, len(configAlgos))
 		case "enter":
 			return m, m.config.moveFocus(1)
 		}
@@ -268,32 +268,38 @@ func (m Model) updateConfigView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case cfgViewInstaller:
 		switch key {
 		case "left", "h":
-			m.config.installerIdx = (m.config.installerIdx - 1 + len(configInstallers)) % len(configInstallers)
+			m.config.installerIdx = wrapIdx(m.config.installerIdx-1, len(configInstallers))
 		case "right", "l", " ":
-			m.config.installerIdx = (m.config.installerIdx + 1) % len(configInstallers)
+			m.config.installerIdx = wrapIdx(m.config.installerIdx+1, len(configInstallers))
 		case "enter":
 			return m, m.config.moveFocus(1)
 		}
 		return m, nil
 
 	case cfgViewRamMode:
-		if key == " " || key == "left" || key == "right" || key == "enter" {
+		switch key {
+		case " ", "left", "right", "h", "l":
 			m.config.ramMode = !m.config.ramMode
+		case "enter":
+			return m, m.config.moveFocus(1)
 		}
 		return m, nil
 
 	case cfgViewAnonymous:
-		if key == " " || key == "left" || key == "right" || key == "enter" {
+		switch key {
+		case " ", "left", "right", "h", "l":
 			m.config.anonymous = !m.config.anonymous
+		case "enter":
+			return m, m.config.moveFocus(1)
 		}
 		return m, nil
 
 	case cfgViewActions:
 		switch key {
 		case "left", "h":
-			m.config.actionIdx = (m.config.actionIdx - 1 + cfgActionCount) % cfgActionCount
+			m.config.actionIdx = wrapIdx(m.config.actionIdx-1, cfgActionCount)
 		case "right", "l":
-			m.config.actionIdx = (m.config.actionIdx + 1) % cfgActionCount
+			m.config.actionIdx = wrapIdx(m.config.actionIdx+1, cfgActionCount)
 		case "enter", " ":
 			return m, m.requestCommand(m.config.currentActionSpec())
 		}
@@ -326,95 +332,72 @@ func (m Model) updateConfigView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-func (m Model) renderConfigView(width int) string {
+func (m Model) renderConfigView() string {
 	c := m.config
-	row := func(id int, label, val string) string {
-		cur := "  "
-		lblStyle := styleDim
-		if c.focus == id {
-			cur = styleCyan.Bold(true).Render("→ ")
-			lblStyle = styleBold
-		}
-		return fmt.Sprintf("%s%-20s %s", cur, lblStyle.Render(label+":"), val)
-	}
+	innerW := m.innerWidth()
+	const lw = 16
 
 	var left []string
-	left = append(left, styleBold.Render("Parametri custom.yaml"))
 	left = append(left,
-		row(cfgViewWorkDir, "Work Dir", c.workDirInput.View()),
-		row(cfgViewTargetDir, "Target Dir", c.targetDirInput.View()),
-		row(cfgViewUser, "Live User", c.userInput.View()),
-		row(cfgViewPassword, "Live Password", c.passInput.View()),
-		row(cfgViewAlgo, "Compressione", styleCyan.Render("‹ "+configAlgos[c.algoIdx]+" ›")),
+		inputRow(c.focus == cfgViewWorkDir, lw, "Work dir", c.workDirInput.View()),
+		inputRow(c.focus == cfgViewTargetDir, lw, "Target dir", c.targetDirInput.View()),
+		inputRow(c.focus == cfgViewUser, lw, "Live user", c.userInput.View()),
+		inputRow(c.focus == cfgViewPassword, lw, "Live password", c.passInput.View()),
+		selectorRow(c.focus == cfgViewAlgo, lw, "Algorithm", configAlgos[c.algoIdx]),
 	)
 	if c.showLevel() {
-		left = append(left, row(cfgViewLevel, "Livello (zstd)", c.levelInput.View()))
+		left = append(left, inputRow(c.focus == cfgViewLevel, lw, "Level (zstd)", c.levelInput.View()))
 	}
 	left = append(left,
-		row(cfgViewPrefix, "ISO Prefix", c.prefixInput.View()),
-		row(cfgViewInstaller, "Installer", styleCyan.Render("‹ "+configInstallers[c.installerIdx]+" ›")),
-		row(cfgViewRamMode, "RAM Mode", renderToggle(c.ramMode, "true", "false")),
-		row(cfgViewAnonymous, "Anonymous", renderToggle(c.anonymous, "true (census opt-out)", "false (census attivo)")),
+		inputRow(c.focus == cfgViewPrefix, lw, "ISO prefix", c.prefixInput.View()),
+		selectorRow(c.focus == cfgViewInstaller, lw, "Installer", configInstallers[c.installerIdx]),
+		checkboxRow(c.focus == cfgViewRamMode, lw, "RAM mode", c.ramMode, "boot live in RAM"),
+		checkboxRow(c.focus == cfgViewAnonymous, lw, "Anonymous", c.anonymous, "census opt-out"),
 	)
 
-	prereqLine := styleGreen.Render("✓ tutti presenti")
+	okIcon := "✓"
+	if isBasicTTY() {
+		okIcon = "*"
+	}
+	prereqLine := wizGreen.Render(okIcon + " soddisfatti")
 	if len(m.sys.MissingPrerequisites) > 0 {
-		prereqLine = styleWarn.Render("mancanti: " + strings.Join(m.sys.MissingPrerequisites, ", "))
+		prereqLine = wizOrangeWarn.Render("mancanti: " + strings.Join(m.sys.MissingPrerequisites, ", "))
 	}
 
 	diag := []string{
-		styleBold.Render("Diagnostica di Sistema"),
-		fmt.Sprintf("File config:    %s", orFallback(m.cfg.ConfigPath, "/etc/penguins-eggs.d/custom.yaml")),
-		fmt.Sprintf("Hostname:       %s", orFallback(m.sys.Hostname, "-")),
-		fmt.Sprintf("Distro / Arch:  %s (%s)", m.sys.Distro, m.sys.Arch),
-		fmt.Sprintf("Kernel:         %s", orFallback(m.sys.KernelVersion, "-")),
-		fmt.Sprintf("Driver:         %s / %s", orFallback(m.sys.PkgManager, "-"), orFallback(m.sys.InitramfsDriver, "non installato")),
-		fmt.Sprintf("SELinux:        %s", orFallback(m.sys.SELinux, "-")),
-		fmt.Sprintf("Firmware:       %s", orFallback(m.sys.Firmware, "-")),
-		fmt.Sprintf("Prerequisiti:   %s", prereqLine),
+		wizCyan.Bold(true).Render("Diagnostica Host"),
+		fmt.Sprintf("%-13s: %s", "Config file", wizDim.Render(orFallback(m.cfg.ConfigPath, "/etc/penguins-eggs.d/custom.yaml"))),
+		fmt.Sprintf("%-13s: %s", "Hostname", wizGreen.Render(orFallback(m.sys.Hostname, "-"))),
+		fmt.Sprintf("%-13s: %s (%s)", "Distro", wizGreen.Render(m.sys.Distro), m.sys.Arch),
+		fmt.Sprintf("%-13s: %s", "Kernel", wizGreen.Render(orFallback(m.sys.KernelVersion, "-"))),
+		fmt.Sprintf("%-13s: %s / %s", "Drivers", wizCyan.Render(orFallback(m.sys.PkgManager, "-")), wizCyan.Render(orFallback(m.sys.InitramfsDriver, "n/a"))),
+		fmt.Sprintf("%-13s: %s", "SELinux", wizCyan.Render(orFallback(m.sys.SELinux, "-"))),
+		fmt.Sprintf("%-13s: %s", "Firmware", wizCyan.Render(orFallback(m.sys.Firmware, "-"))),
+		fmt.Sprintf("%-13s: %s", "Prerequisiti", prereqLine),
 	}
 
-	leftW := maxInt(44, (width-8)/2)
-	rightW := maxInt(30, width-leftW-8)
-	diagBox := styleCmdBox.Width(rightW).Render(strings.Join(diag, "\n"))
+	leftW := maxInt(44, (innerW-4)/2)
+	rightW := maxInt(26, innerW-leftW-4)
 	columns := lipgloss.JoinHorizontal(lipgloss.Top,
 		lipgloss.NewStyle().Width(leftW).Render(strings.Join(left, "\n")),
-		"  ",
-		diagBox,
+		"   ",
+		lipgloss.NewStyle().Width(rightW).Render(strings.Join(diag, "\n")),
 	)
 
 	actions := []string{
 		"Salva Config",
 		"Diagnostica (detect)",
-		"Installa Prerequisiti",
-		"Pulizia (tools clean)",
+		"Prerequisiti (-y)",
+		"Pulizia (clean)",
 	}
-	var btns []string
-	for i, a := range actions {
-		if c.focus == cfgViewActions && c.actionIdx == i {
-			btns = append(btns, styleButtonActive.Render("▶ "+a+" ◀"))
-		} else if c.actionIdx == i {
-			btns = append(btns, styleCyan.Render("[ "+a+" ]"))
-		} else {
-			btns = append(btns, styleButtonIdle.Render(a))
-		}
-	}
-	actCur := "  "
-	if c.focus == cfgViewActions {
-		actCur = styleCyan.Bold(true).Render("→ ")
-	}
-
 	preview := PreviewCommandLine(c.currentActionSpec(), m.sys)
 
 	rows := []string{
-		styleSection.Render("IMPOSTAZIONI & DIAGNOSTICA DI SISTEMA (EGGS CONFIG / DETECT)"),
-		"",
 		columns,
 		"",
-		actCur + strings.Join(btns, "  "),
+		"  " + renderActionRow(c.focus == cfgViewActions, c.actionIdx, actions),
 		"",
-		renderCommandPreviewBox(width, preview),
-		styleDim.Render("↑/↓ sposta · ←/→/Spazio modifica valore o azione · Enter conferma"),
+		renderCommandPreview(preview),
 	}
-	return stylePanelBox.Width(width).Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
+	return lipgloss.JoinVertical(lipgloss.Left, rows...)
 }

@@ -12,7 +12,7 @@ var installEngines = []struct {
 	Value string
 	Label string
 }{
-	{"auto", "auto (Calamares GUI se disponibile, altrimenti Krill TUI)"},
+	{"auto", "auto (Calamares GUI se attiva, altrimenti Krill TUI)"},
 	{"krill", "krill (Installer TUI pure-Go in terminale)"},
 	{"calamares", "calamares (Installer grafico desktop)"},
 }
@@ -107,7 +107,7 @@ func (v installViewState) currentPreviewSpec(sys SystemStatus) CommandSpec {
 func (m Model) updateInstallView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 
-	// Se il sistema non è Live, gestiamo la scheda informativa di sicurezza host
+	// Se il sistema non è Live, gestiamo la schermata informativa di sicurezza host
 	if !m.sys.IsLive {
 		switch key {
 		case "left", "right", "up", "down", "h", "l":
@@ -118,7 +118,7 @@ func (m Model) updateInstallView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.reloadAllExternalState()
 			if m.sys.IsLive {
-				m.bannerInfo = "Sessione Live rilevata: installer abilitato."
+				m.bannerInfo = "Sessione Live rilevata: installer di sistema abilitato."
 			} else {
 				m.bannerInfo = "Sistema confermato in modalità Host installato."
 			}
@@ -128,10 +128,10 @@ func (m Model) updateInstallView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch key {
 	case "up", "k":
-		m.install.focus = (m.install.focus - 1 + instFieldCount) % instFieldCount
+		m.install.focus = wrapIdx(m.install.focus-1, instFieldCount)
 		return m, nil
 	case "down", "j":
-		m.install.focus = (m.install.focus + 1) % instFieldCount
+		m.install.focus = wrapIdx(m.install.focus+1, instFieldCount)
 		return m, nil
 	}
 
@@ -139,22 +139,25 @@ func (m Model) updateInstallView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case instFieldEngine:
 		switch key {
 		case "left", "h":
-			m.install.engineIdx = (m.install.engineIdx - 1 + len(installEngines)) % len(installEngines)
+			m.install.engineIdx = wrapIdx(m.install.engineIdx-1, len(installEngines))
 		case "right", "l", " ":
-			m.install.engineIdx = (m.install.engineIdx + 1) % len(installEngines)
+			m.install.engineIdx = wrapIdx(m.install.engineIdx+1, len(installEngines))
 		case "enter":
 			m.install.focus = instFieldAnonymous
 		}
 	case instFieldAnonymous:
-		if key == " " || key == "left" || key == "right" || key == "enter" {
+		switch key {
+		case " ", "left", "right", "h", "l":
 			m.install.anonymous = !m.install.anonymous
+		case "enter":
+			m.install.focus = instFieldActions
 		}
 	case instFieldActions:
 		switch key {
 		case "left", "h":
-			m.install.actionIdx = (m.install.actionIdx - 1 + instActionCount) % instActionCount
+			m.install.actionIdx = wrapIdx(m.install.actionIdx-1, instActionCount)
 		case "right", "l":
-			m.install.actionIdx = (m.install.actionIdx + 1) % instActionCount
+			m.install.actionIdx = wrapIdx(m.install.actionIdx+1, instActionCount)
 		case "enter", " ":
 			spec := m.install.currentPreviewSpec(m.sys)
 			return m, m.requestCommand(spec)
@@ -164,88 +167,59 @@ func (m Model) updateInstallView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) renderInstallView(width int) string {
-	var rows []string
-	rows = append(rows, styleSection.Render("INSTALLAZIONE SISTEMA SU DISCO (EGGS SYSINSTALL / KRILL)"))
-	rows = append(rows, "")
+func (m Model) renderInstallView() string {
+	const lw = 22
 
 	if !m.sys.IsLive {
-		rows = append(rows,
-			styleWarn.Render("Sistema corrente in modalità HOST INSTALLATO (nessuna sessione Live attiva)."),
+		hostActions := []string{"Vai a Produce ISO", "Ricontrolla Stato Live"}
+		rows := []string{
+			"  " + wizOrangeWarn.Render("(*) Sistema in modalità Host installato (nessuna sessione Live attiva)."),
 			"",
-			"Per sicurezza l'installazione su disco (`eggs sysinstall` / `krill`) può essere avviata",
-			"esclusivamente eseguendo il boot da un supporto ISO Live generato con `eggs produce`.",
+			"  Per sicurezza l'installazione su disco (`eggs sysinstall` / `krill`) è disponibile",
+			"  esclusivamente eseguendo il boot da un supporto ISO Live generato con `eggs produce`.",
 			"",
-			fmt.Sprintf("  Firmware rilevato:   %s", orFallback(m.sys.Firmware, "-")),
-			fmt.Sprintf("  Filesystem pronti:   %s", orFallback(strings.Join(m.sys.Filesystems, ", "), "-")),
-			fmt.Sprintf("  Dischi rilevati:     %s", orFallback(strings.Join(m.sys.Disks, ", "), "nessuno")),
+			fmt.Sprintf("  %-18s: %s", "Firmware", wizCyan.Render(orFallback(m.sys.Firmware, "-"))),
+			fmt.Sprintf("  %-18s: %s", "Filesystem pronti", wizCyan.Render(orFallback(strings.Join(m.sys.Filesystems, ", "), "-"))),
+			fmt.Sprintf("  %-18s: %s", "Dischi rilevati", wizCyan.Render(orFallback(strings.Join(m.sys.Disks, ", "), "nessuno"))),
 			"",
-		)
-
-		btnProd := styleButtonIdle.Render("Vai a Produce ISO")
-		btnRefresh := styleButtonIdle.Render("Ricontrolla Stato Live")
-		if m.install.hostActionIdx == 0 {
-			btnProd = styleButtonActive.Render("▶ Vai a Produce ISO ◀")
-		} else {
-			btnRefresh = styleButtonActive.Render("▶ Ricontrolla Stato Live ◀")
+			"  " + renderActionRow(true, m.install.hostActionIdx, hostActions),
 		}
-		rows = append(rows, "  "+btnProd+"   "+btnRefresh)
-		rows = append(rows, "", styleDim.Render("←/→ seleziona · Enter conferma"))
-		return stylePanelBox.Width(width).Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
+		return lipgloss.JoinVertical(lipgloss.Left, rows...)
 	}
 
-	// Vista attiva in modalità Live
 	v := m.install
-	rows = append(rows,
-		styleGreen.Bold(true).Render("✓ Sessione Live attiva — sistema pronto per l'installazione su disco"),
-		fmt.Sprintf("  SquashFS sorgente:    %s", orFallback(m.sys.LiveSquashFS, "(auto)")),
-		fmt.Sprintf("  Modalità Live:        %s", orFallback(m.sys.LiveMode, "standard")),
-		fmt.Sprintf("  Firmware:             %s", orFallback(m.sys.Firmware, "-")),
-		fmt.Sprintf("  Motore consigliato:   %s (Calamares=%v, Display=%v)",
-			orFallback(m.sys.RecommendedInstaller, "krill"), m.sys.HasCalamares, m.sys.HasDisplay),
-		fmt.Sprintf("  Dischi disponibili:   %s", orFallback(strings.Join(m.sys.Disks, ", "), "(rilevati da Krill/Calamares)")),
-		"",
-	)
-
-	row := func(id int, label, val string) string {
-		cur := "  "
-		lblStyle := styleDim
-		if v.focus == id {
-			cur = styleCyan.Bold(true).Render("→ ")
-			lblStyle = styleBold
-		}
-		return fmt.Sprintf("%s%-24s %s", cur, lblStyle.Render(label+":"), val)
+	okIcon := "✓"
+	if isBasicTTY() {
+		okIcon = "*"
 	}
 
-	rows = append(rows,
-		row(instFieldEngine, "Motore Installer", styleCyan.Render("‹ "+installEngines[v.engineIdx].Label+" ›")),
-		row(instFieldAnonymous, "Anonymous (--anonymous)", renderToggle(v.anonymous, "attivo (opt-out census)", "disattivo (telemetria anonima attiva)")),
-	)
+	rows := []string{
+		"  " + wizGreen.Bold(true).Render(okIcon+" Sessione Live attiva — pronta per l'installazione su disco fisso"),
+		"",
+		fmt.Sprintf("  %-22s: %s", "SquashFS sorgente", wizCyan.Render(orFallback(m.sys.LiveSquashFS, "(auto)"))),
+		fmt.Sprintf("  %-22s: %s", "Modalità Live", wizGreen.Render(orFallback(m.sys.LiveMode, "standard"))),
+		fmt.Sprintf("  %-22s: %s", "Firmware", wizCyan.Render(orFallback(m.sys.Firmware, "-"))),
+		fmt.Sprintf("  %-22s: %s (Calamares=%v, Display=%v)",
+			"Motore consigliato",
+			wizCyan.Render(orFallback(m.sys.RecommendedInstaller, "krill")),
+			m.sys.HasCalamares,
+			m.sys.HasDisplay,
+		),
+		fmt.Sprintf("  %-22s: %s", "Dischi disponibili", wizCyan.Render(orFallback(strings.Join(m.sys.Disks, ", "), "(rilevati dall'installer)"))),
+		"",
+		selectorRow(v.focus == instFieldEngine, lw, "Motore installer", installEngines[v.engineIdx].Label),
+		checkboxRow(v.focus == instFieldAnonymous, lw, "Anonymous", v.anonymous, "opt-out telemetria census (--anonymous)"),
+	}
 
 	actions := []string{
 		"Preflight (--dry-run)",
 		"Avvia Installer",
-		"Apri Krill TUI",
+		"Avvia Krill TUI",
 	}
-	var btns []string
-	for i, a := range actions {
-		if v.focus == instFieldActions && v.actionIdx == i {
-			btns = append(btns, styleButtonActive.Render("▶ "+a+" ◀"))
-		} else if v.actionIdx == i {
-			btns = append(btns, styleCyan.Render("[ "+a+" ]"))
-		} else {
-			btns = append(btns, styleButtonIdle.Render(a))
-		}
-	}
-	actCur := "  "
-	if v.focus == instFieldActions {
-		actCur = styleCyan.Bold(true).Render("→ ")
-	}
-	rows = append(rows, "", actCur+strings.Join(btns, "  "))
+	rows = append(rows, "", "  "+renderActionRow(v.focus == instFieldActions, v.actionIdx, actions))
 
 	preview := PreviewCommandLine(v.currentPreviewSpec(m.sys), m.sys)
-	rows = append(rows, "", renderCommandPreviewBox(width, preview))
-	rows = append(rows, styleDim.Render("↑/↓ sposta · ←/→ cambia motore/azione · Enter conferma e lancia"))
+	rows = append(rows, "", renderCommandPreview(preview))
 
-	return stylePanelBox.Width(width).Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
+	return lipgloss.JoinVertical(lipgloss.Left, rows...)
 }

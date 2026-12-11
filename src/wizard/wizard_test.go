@@ -16,17 +16,11 @@ func TestWizardZeroInternalEngineDependencies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("go list fallito: %v\n%s", err, string(out))
 	}
-	deps := string(out)
-	forbidden := []string{
-		"penguins-eggs/src/ovary",
-		"penguins-eggs/src/krill",
-		"penguins-eggs/src/chef",
-		"penguins-eggs/src/census",
-		"penguins-eggs/src/mcp",
-	}
-	for _, pkg := range forbidden {
-		if strings.Contains(deps, pkg) {
-			t.Fatalf("violazione disaccoppiamento: wizard non deve dipendere da %s", pkg)
+	deps := strings.Split(strings.TrimSpace(string(out)), "\n")
+	for _, pkg := range deps {
+		pkg = strings.TrimSpace(pkg)
+		if strings.HasPrefix(pkg, "penguins-eggs/") && pkg != "penguins-eggs/src/wizard" {
+			t.Fatalf("violazione disaccoppiamento: wizard dipende dal pacchetto interno %s", pkg)
 		}
 	}
 }
@@ -60,7 +54,7 @@ esac
 		t.Fatal("il flag anonymous=true letto da eggs config --json doveva propagarsi alle viste")
 	}
 
-	// Tutte le viste (inclusa Chef assente) devono renderizzarsi senza errori o panic
+	// Tutte le viste (inclusa Chef assente) devono renderizzarsi in stile Krill senza errori
 	for _, v := range []ViewID{ViewProduce, ViewInstall, ViewChef, ViewConfig, ViewLogs} {
 		next, _ := m.switchView(v)
 		m = next.(Model)
@@ -68,13 +62,87 @@ esac
 		if rendered == "" {
 			t.Fatalf("View() vuota per scheda %d", v)
 		}
+		if !strings.Contains(rendered, "PENGUINS-EGGS WIZARD") {
+			t.Fatalf("titolo stile Krill mancante nella scheda %d:\n%s", v, rendered)
+		}
 		if v == ViewChef && !strings.Contains(rendered, "non è installato") {
 			t.Fatalf("la vista Chef doveva segnalare garbatamente l'assenza di chef:\n%s", rendered)
 		}
 	}
 }
 
-func TestChefIntegrationAndViewsWithFakeBinaries(t *testing.T) {
+func TestKrillStyleBasicTTYAndKeyboardNavigation(t *testing.T) {
+	t.Setenv("TERM", "linux")
+
+	sys := SystemStatus{
+		EggsPath:  "/usr/bin/eggs",
+		EggsFound: true,
+		Distro:    "Debian",
+		Arch:      "amd64",
+		Firmware:  "UEFI",
+		IsLive:    true,
+		LiveMode:  "standard",
+		EUID:      0,
+	}
+	cfg := EggsConfig{
+		WorkDir:         "/home/eggs",
+		CompressionAlgo: "zstd",
+		Installer:       "krill",
+	}
+
+	m := Model{
+		opts:       Options{AppVersion: "v-test"},
+		sys:        sys,
+		cfg:        cfg,
+		activeView: ViewProduce,
+		termWidth:  90,
+		termHeight: 26,
+		runner:     newRunnerState(),
+		produce:    newProduceViewState(sys, cfg),
+		install:    newInstallViewState(sys, cfg),
+		chef:       newChefViewState(sys),
+		config:     newConfigViewState(sys, cfg),
+	}
+	m.syncFocusForActiveView()
+
+	rendered := m.View()
+	// Con TERM=linux deve usare ASCIIBorder ('+'/'-') e selettori ASCII ('< ' / ' >') come src/krill/tui.go
+	if !strings.Contains(rendered, "+---") || !strings.Contains(rendered, "< zstd") {
+		t.Fatalf("fallback BasicTTY non coerente con src/krill/tui.go:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "Install [LIVE]") {
+		t.Fatalf("la scheda Install deve essere in evidenza quando l'ambiente è Live:\n%s", rendered)
+	}
+
+	// Tab passa da Produce -> Install
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = next.(Model)
+	if m.activeView != ViewInstall {
+		t.Fatalf("Tab doveva passare a ViewInstall, got %v", m.activeView)
+	}
+
+	// 'q' fuori da un textinput esce pulitamente
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
+	m = next.(Model)
+	if !m.quitting || cmd == nil {
+		t.Fatal("tasto 'q' fuori da textinput doveva chiudere wizard")
+	}
+
+	// Esc esce pulitamente anche quando un textinput ha il focus (es. in ViewProduce)
+	m.quitting = false
+	next, _ = m.switchView(ViewProduce)
+	m = next.(Model)
+	if !m.isEditingTextInput() {
+		t.Fatal("il primo campo di ViewProduce doveva avere il focus testuale")
+	}
+	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = next.(Model)
+	if !m.quitting || cmd == nil {
+		t.Fatal("tasto Esc doveva chiudere wizard anche con un campo textinput focalizzato")
+	}
+}
+
+func TestLiveAutoSelectAndChefIntegration(t *testing.T) {
 	tmpBin := t.TempDir()
 	fakeEggs := writeFakeScript(t, tmpBin, "eggs", `#!/bin/sh
 if [ "$1" = "detect" ] && [ "$2" = "--json" ]; then
@@ -83,15 +151,19 @@ if [ "$1" = "detect" ] && [ "$2" = "--json" ]; then
 EOF
   exit 0
 fi
-if [ "$1" = "config" ] && [ "$2" = "--json" ]; then
+if [ "$1" = "config" ] && [ "$2" = "--show" ]; then
   cat <<'EOF'
-{"work_dir":"/srv/eggs","user":"artisan","password":"evolution","compression_algo":"xz","compression_level":0,"installer":"krill","ram_mode":true,"anonymous":false}
+WorkDir: /srv/eggs
+Live User: artisan
+Compression: xz (level 0)
+Installer: krill
+Anonymous: true
 EOF
   exit 0
 fi
-echo "==> [fake-eggs] eseguito: $*"
-printf "Avanzamento squashfs 50%%\rAvanzamento squashfs 100%%\n"
-echo "avviso su stderr" >&2
+if [ "$1" = "config" ] && [ "$2" = "--json" ]; then
+  exit 1
+fi
 exit 0
 `)
 
@@ -112,16 +184,23 @@ echo "==> [fake-chef] cook: $*"
 exit 0
 `)
 
-	m := NewModel(Options{
-		AppVersion:  "v-test",
-		EggsBin:     fakeEggs,
-		ChefBin:     fakeChef,
-		InitialView: ViewChef,
+	// Con AutoSelectLive=true in sessione Live apre direttamente ViewInstall
+	mLive := NewModel(Options{
+		AppVersion:     "v-test",
+		EggsBin:        fakeEggs,
+		ChefBin:        fakeChef,
+		AutoSelectLive: true,
 	})
-
-	if !m.sys.IsLive || m.sys.LiveMode != "standard" {
-		t.Fatalf("stato Live non rilevato da eggs detect --json: %+v", m.sys)
+	if mLive.activeView != ViewInstall {
+		t.Fatalf("AutoSelectLive in ambiente Live doveva selezionare ViewInstall, got %v", mLive.activeView)
 	}
+	// Verifica fallback `eggs config --show` quando `--json` non è supportato
+	if mLive.cfg.WorkDir != "/srv/eggs" || mLive.cfg.CompressionAlgo != "xz" || !mLive.cfg.Anonymous {
+		t.Fatalf("fallback eggs config --show non applicato: %+v", mLive.cfg)
+	}
+
+	next, _ := mLive.switchView(ViewChef)
+	m := next.(Model)
 	if len(m.chef.recipes) != 1 || m.chef.recipes[0].ID != "costumes/colibri" {
 		t.Fatalf("ricette chef non caricate: %+v", m.chef.recipes)
 	}
@@ -133,6 +212,15 @@ exit 0
 	chefOut := m.View()
 	if !strings.Contains(chefOut, "colibri") || !strings.Contains(chefOut, "xfce4") {
 		t.Fatalf("la vista Chef non mostra i dettagli e gli step della ricetta:\n%s", chefOut)
+	}
+
+	cookDry, err := m.chef.BuildChefCookSpec(true)
+	if err != nil || cookDry.NeedsRoot || strings.Join(cookDry.Args, " ") != "cook costumes/colibri --dry-run" {
+		t.Fatalf("chef cook --dry-run inatteso: %+v (err=%v)", cookDry, err)
+	}
+	cookYes, err := m.chef.BuildChefCookSpec(false)
+	if err != nil || !cookYes.NeedsRoot || strings.Join(cookYes.Args, " ") != "cook costumes/colibri --yes" {
+		t.Fatalf("chef cook --yes inatteso: %+v (err=%v)", cookYes, err)
 	}
 
 	// Verifica vista Install in modalità Live: Krill richiede InteractiveTTY=true
@@ -228,9 +316,13 @@ func TestProduceCloneCryptedExclusivityAndPrivilegeResolution(t *testing.T) {
 	}
 }
 
-func TestRunnerConfirmationAndRealTimeStreaming(t *testing.T) {
+func TestRunnerConfirmationViewportStreamingAndExitCode(t *testing.T) {
 	tmpBin := t.TempDir()
 	fakeEggs := writeFakeScript(t, tmpBin, "eggs", `#!/bin/sh
+if [ "$1" = "fail-test" ]; then
+  echo "errore simulato" >&2
+  exit 42
+fi
 echo "==> Step 1 avvio"
 printf "progresso 10%%\rprogresso 100%%\n"
 echo "warning di test su stderr" >&2
@@ -248,19 +340,46 @@ exit 0
 	if m.runner.stage != runnerConfirming {
 		t.Fatalf("stage atteso runnerConfirming, got %v", m.runner.stage)
 	}
-	modalView := m.View()
-	if !strings.Contains(modalView, "CONFERMA ESECUZIONE") || !strings.Contains(modalView, "eggs produce") {
-		t.Fatalf("modale conferma non mostra il comando CLI in chiaro:\n%s", modalView)
+	confirmView := m.View()
+	if !strings.Contains(confirmView, "CONFERMA ESECUZIONE") || !strings.Contains(confirmView, "eggs produce") {
+		t.Fatalf("schermata conferma non mostra il comando CLI in chiaro:\n%s", confirmView)
 	}
 
-	// Conferma con tasto 'y' -> avvia streaming
+	// Conferma con tasto 'y' -> avvia streaming nel viewport
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 	m = next.(Model)
 	if cmd == nil {
 		t.Fatal("atteso tea.Cmd di avvio streaming")
 	}
 
-	// Drena il canale di streaming finché arriva runnerExitMsg
+	drainRunnerChannel(t, &m)
+
+	if m.runner.stage != runnerFinished || m.runner.exitCode != 0 {
+		t.Fatalf("esecuzione non completata con exit 0: stage=%v code=%d err=%v", m.runner.stage, m.runner.exitCode, m.runner.runErr)
+	}
+
+	vpOut := m.View()
+	if !strings.Contains(vpOut, "==> Step 1 avvio") || !strings.Contains(vpOut, "progresso 100%") || !strings.Contains(vpOut, "warning di test su stderr") {
+		t.Fatalf("viewport TUI non mostra l'output in streaming completo:\n%s", vpOut)
+	}
+
+	// Verifica cattura exit code != 0
+	_ = m.requestCommand(CommandSpec{
+		Title:     "Test Exit Code",
+		Binary:    "eggs",
+		Args:      []string{"fail-test"},
+		NeedsRoot: false,
+	})
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = next.(Model)
+	drainRunnerChannel(t, &m)
+	if m.runner.stage != runnerFinished || m.runner.exitCode != 42 {
+		t.Fatalf("atteso exitCode=42, got stage=%v code=%d", m.runner.stage, m.runner.exitCode)
+	}
+}
+
+func drainRunnerChannel(t *testing.T, m *Model) {
+	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for m.runner.stage == runnerRunning && time.Now().Before(deadline) {
 		if m.runner.msgCh == nil {
@@ -272,28 +391,11 @@ exit 0
 				m.runner.msgCh = nil
 				break
 			}
-			next, _ = m.Update(msg)
-			m = next.(Model)
+			next, _ := m.Update(msg)
+			*m = next.(Model)
 		case <-time.After(2 * time.Second):
 			t.Fatal("timeout in attesa dello streaming dal processo os/exec")
 		}
-	}
-
-	if m.runner.stage != runnerFinished || m.runner.exitCode != 0 {
-		t.Fatalf("esecuzione non completata con exit 0: stage=%v code=%d err=%v", m.runner.stage, m.runner.exitCode, m.runner.runErr)
-	}
-
-	var allLogs []string
-	hasStderr := false
-	for _, entry := range m.runner.logs {
-		allLogs = append(allLogs, entry.Text)
-		if entry.IsStderr && strings.Contains(entry.Text, "warning di test su stderr") {
-			hasStderr = true
-		}
-	}
-	joined := strings.Join(allLogs, "\n")
-	if !strings.Contains(joined, "==> Step 1 avvio") || !strings.Contains(joined, "progresso 100%") || !hasStderr {
-		t.Fatalf("log streaming incompleto (stdout/\\r/stderr):\n%s", joined)
 	}
 }
 

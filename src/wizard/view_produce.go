@@ -86,7 +86,7 @@ func newProduceViewState(sys SystemStatus, cfg EggsConfig) produceViewState {
 		workDir = "/home/eggs"
 	}
 
-	luksIn := mkInput("(vuoto = default con -y)", "", 36)
+	luksIn := mkInput("vuoto = passphrase default con -y", "", 36)
 	luksIn.EchoMode = textinput.EchoPassword
 	luksIn.EchoCharacter = '*'
 
@@ -101,9 +101,9 @@ func newProduceViewState(sys SystemStatus, cfg EggsConfig) produceViewState {
 	return produceViewState{
 		focus:        prodFieldPrefix,
 		actionIdx:    prodActionProduce,
-		prefixInput:  mkInput(autoPrefix, cfg.ISOPrefix, 44),
+		prefixInput:  mkInput(autoPrefix, cfg.ISOPrefix, 42),
 		labelInput:   mkInput(autoVol, "", 36),
-		workDirInput: mkInput("/home/eggs", workDir, 44),
+		workDirInput: mkInput("/home/eggs", workDir, 42),
 		luksInput:    luksIn,
 		compIdx:      compIdx,
 		anonymous:    cfg.Anonymous,
@@ -160,7 +160,7 @@ func (p produceViewState) isTextFocused() bool {
 
 func (p *produceViewState) moveFocus(delta int) tea.Cmd {
 	for {
-		p.focus = (p.focus + delta + prodFieldCount) % prodFieldCount
+		p.focus = wrapIdx(p.focus+delta, prodFieldCount)
 		if p.focus == prodFieldLuksPass && !p.crypted {
 			continue
 		}
@@ -268,56 +268,71 @@ func (m Model) updateProduceView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case prodFieldCompression:
 		switch key {
 		case "left", "h":
-			m.produce.compIdx = (m.produce.compIdx - 1 + len(produceCompressions)) % len(produceCompressions)
+			m.produce.compIdx = wrapIdx(m.produce.compIdx-1, len(produceCompressions))
 		case "right", "l", " ":
-			m.produce.compIdx = (m.produce.compIdx + 1) % len(produceCompressions)
+			m.produce.compIdx = wrapIdx(m.produce.compIdx+1, len(produceCompressions))
 		case "enter":
 			return m, m.produce.moveFocus(1)
 		}
 		return m, nil
 
 	case prodFieldClone:
-		if key == " " || key == "left" || key == "right" || key == "enter" {
+		switch key {
+		case " ", "left", "right", "h", "l":
 			m.produce.clone = !m.produce.clone
 			if m.produce.clone {
 				m.produce.crypted = false
 			}
+		case "enter":
+			return m, m.produce.moveFocus(1)
 		}
 		return m, nil
 
 	case prodFieldCrypted:
-		if key == " " || key == "left" || key == "right" || key == "enter" {
+		switch key {
+		case " ", "left", "right", "h", "l":
 			m.produce.crypted = !m.produce.crypted
 			if m.produce.crypted {
 				m.produce.clone = false
 			}
+		case "enter":
+			return m, m.produce.moveFocus(1)
 		}
 		return m, nil
 
 	case prodFieldAnonymous:
-		if key == " " || key == "left" || key == "right" || key == "enter" {
+		switch key {
+		case " ", "left", "right", "h", "l":
 			m.produce.anonymous = !m.produce.anonymous
+		case "enter":
+			return m, m.produce.moveFocus(1)
 		}
 		return m, nil
 
 	case prodFieldAssumeYes:
-		if key == " " || key == "left" || key == "right" || key == "enter" {
+		switch key {
+		case " ", "left", "right", "h", "l":
 			m.produce.assumeYes = !m.produce.assumeYes
+		case "enter":
+			return m, m.produce.moveFocus(1)
 		}
 		return m, nil
 
 	case prodFieldKeepWork:
-		if key == " " || key == "left" || key == "right" || key == "enter" {
+		switch key {
+		case " ", "left", "right", "h", "l":
 			m.produce.keepWork = !m.produce.keepWork
+		case "enter":
+			return m, m.produce.moveFocus(1)
 		}
 		return m, nil
 
 	case prodFieldActions:
 		switch key {
 		case "left", "h":
-			m.produce.actionIdx = (m.produce.actionIdx - 1 + prodActionCount) % prodActionCount
+			m.produce.actionIdx = wrapIdx(m.produce.actionIdx-1, prodActionCount)
 		case "right", "l":
-			m.produce.actionIdx = (m.produce.actionIdx + 1) % prodActionCount
+			m.produce.actionIdx = wrapIdx(m.produce.actionIdx+1, prodActionCount)
 		case "enter", " ":
 			spec := m.produce.currentPreviewSpec()
 			return m, m.requestCommand(spec)
@@ -343,40 +358,32 @@ func (m Model) updateProduceView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-func (m Model) renderProduceView(width int) string {
+func (m Model) renderProduceView() string {
 	p := m.produce
-	row := func(id int, label, val string) string {
-		cur := "  "
-		lblStyle := styleDim
-		if p.focus == id {
-			cur = styleCyan.Bold(true).Render("→ ")
-			lblStyle = styleBold
-		}
-		return fmt.Sprintf("%s%-24s %s", cur, lblStyle.Render(label+":"), val)
-	}
+	const lw = 22
 
 	var rows []string
-	rows = append(rows, styleSection.Render("CREAZIONE IMMAGINE ISO LIVE (EGGS PRODUCE)"))
 	if !m.sys.EggsFound {
-		rows = append(rows, styleWarn.Render("Attenzione: binario 'eggs' non rilevato nel PATH. Installa eggs per eseguire la produzione."))
+		rows = append(rows, "  "+wizOrangeWarn.Render("(*) Binario 'eggs' non rilevato nel PATH: installa eggs per produrre la ISO."), "")
+	} else if m.sys.IsLive {
+		rows = append(rows, "  "+wizGreen.Render("(*) Sessione Live attiva: per installare il sistema su disco apri la scheda 'Install [LIVE]' (Tab / F2)."), "")
 	}
-	rows = append(rows, "")
 
 	rows = append(rows,
-		row(prodFieldPrefix, "Prefisso ISO (--prefix)", p.prefixInput.View()),
-		row(prodFieldLabel, "Volume ID (--label)", p.labelInput.View()),
-		row(prodFieldWorkDir, "Work Dir (--work-dir)", p.workDirInput.View()),
-		row(prodFieldCompression, "Compressione", styleCyan.Render("‹ "+produceCompressions[p.compIdx].Desc+" ›")),
-		row(prodFieldClone, "System Clone (--clone)", renderToggle(p.clone, "attivo (preserva utenti e /home)", "disattivo (live standard pulita)")),
-		row(prodFieldCrypted, "Crypted Clone (--crypted)", renderToggle(p.crypted, "attivo (contenitore cifrato LUKS2)", "disattivo")),
+		inputRow(p.focus == prodFieldPrefix, lw, "ISO prefix (--prefix)", p.prefixInput.View()),
+		inputRow(p.focus == prodFieldLabel, lw, "Volume ID (--label)", p.labelInput.View()),
+		inputRow(p.focus == prodFieldWorkDir, lw, "Work dir (--work-dir)", p.workDirInput.View()),
+		selectorRow(p.focus == prodFieldCompression, lw, "Compression", produceCompressions[p.compIdx].Desc),
+		checkboxRow(p.focus == prodFieldClone, lw, "Clone (--clone)", p.clone, "preserva utenti e /home"),
+		checkboxRow(p.focus == prodFieldCrypted, lw, "Crypted (--crypted)", p.crypted, "contenitore cifrato LUKS2"),
 	)
 	if p.crypted {
-		rows = append(rows, row(prodFieldLuksPass, "Passphrase LUKS2", p.luksInput.View()))
+		rows = append(rows, inputRow(p.focus == prodFieldLuksPass, lw, "Passphrase LUKS2", p.luksInput.View()))
 	}
 	rows = append(rows,
-		row(prodFieldAnonymous, "Anonymous (--anonymous)", renderToggle(p.anonymous, "attivo (opt-out telemetria census)", "disattivo (telemetria anonima attiva)")),
-		row(prodFieldAssumeYes, "Auto-prerequisiti (-y)", renderToggle(p.assumeYes, "attivo (installa pacchetti mancanti)", "disattivo")),
-		row(prodFieldKeepWork, "Mantieni staging", renderToggle(p.keepWork, "attivo (--keep-work)", "disattivo")),
+		checkboxRow(p.focus == prodFieldAnonymous, lw, "Anonymous", p.anonymous, "opt-out telemetria census (--anonymous)"),
+		checkboxRow(p.focus == prodFieldAssumeYes, lw, "Auto-deps (-y)", p.assumeYes, "installa automaticamente pacchetti mancanti"),
+		checkboxRow(p.focus == prodFieldKeepWork, lw, "Keep staging", p.keepWork, "mantieni directory di lavoro (--keep-work)"),
 	)
 
 	actions := []string{
@@ -384,25 +391,10 @@ func (m Model) renderProduceView(width int) string {
 		"Crea ISO Live",
 		"Libera Nido (destroy)",
 	}
-	var btns []string
-	for i, a := range actions {
-		if p.focus == prodFieldActions && p.actionIdx == i {
-			btns = append(btns, styleButtonActive.Render("▶ "+a+" ◀"))
-		} else if p.actionIdx == i {
-			btns = append(btns, styleCyan.Render("[ "+a+" ]"))
-		} else {
-			btns = append(btns, styleButtonIdle.Render(a))
-		}
-	}
-	actCursor := "  "
-	if p.focus == prodFieldActions {
-		actCursor = styleCyan.Bold(true).Render("→ ")
-	}
-	rows = append(rows, "", actCursor+strings.Join(btns, "  "))
+	rows = append(rows, "", "  "+renderActionRow(p.focus == prodFieldActions, p.actionIdx, actions))
 
 	preview := PreviewCommandLine(p.currentPreviewSpec(), m.sys)
-	rows = append(rows, "", renderCommandPreviewBox(width, preview))
-	rows = append(rows, styleDim.Render("↑/↓ sposta · ←/→/Spazio cambia opzione · Enter conferma/avvia"))
+	rows = append(rows, "", renderCommandPreview(preview))
 
-	return stylePanelBox.Width(width).Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
+	return lipgloss.JoinVertical(lipgloss.Left, rows...)
 }

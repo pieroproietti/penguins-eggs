@@ -52,7 +52,7 @@ func dispatch(args []string, out io.Writer, errOut io.Writer) int {
 
 	fs := flag.NewFlagSet("wizard", flag.ContinueOnError)
 	fs.SetOutput(errOut)
-	viewFlag := fs.String("view", "", "Initial TUI tab: produce, install, chef, config")
+	viewFlag := fs.String("view", "", "Initial TUI screen: produce, install, chef, config, output")
 	eggsBin := fs.String("eggs-bin", "", "Explicit path to eggs binary (default: lookup in PATH)")
 	chefBin := fs.String("chef-bin", "", "Explicit path to chef binary (default: lookup in PATH)")
 	dryRun := fs.Bool("dry-run", false, "Probe external binaries and system status without launching the interactive TUI")
@@ -79,25 +79,27 @@ func dispatch(args []string, out io.Writer, errOut io.Writer) int {
 	if chosenView == "" {
 		chosenView = positionalView
 	}
-	if chosenView != "" {
+	explicitView := chosenView != ""
+	if explicitView {
 		v, ok := parseViewName(chosenView)
 		if !ok {
-			fmt.Fprintf(errOut, "Vista non valida %q (valori supportati: produce, install, chef, config)\n", chosenView)
+			fmt.Fprintf(errOut, "Vista non valida %q (valori supportati: produce, install, chef, config, output)\n", chosenView)
 			return 2
 		}
 		initialView = v
 	}
 
+	opts := wizard.Options{
+		AppVersion:     AppVersion,
+		EggsBin:        *eggsBin,
+		ChefBin:        *chefBin,
+		DryRun:         *dryRun,
+		InitialView:    initialView,
+		AutoSelectLive: !explicitView,
+	}
+
 	if *dryRun {
-		m := wizard.NewModel(wizard.Options{
-			AppVersion:  AppVersion,
-			EggsBin:     *eggsBin,
-			ChefBin:     *chefBin,
-			DryRun:      true,
-			InitialView: initialView,
-		})
-		_ = m
-		// Stampa sul writer `out` (testabile senza catturare os.Stdout globale)
+		_ = wizard.NewModel(opts)
 		sys := wizard.ProbeSystemStatus(*eggsBin, *chefBin)
 		fmt.Fprintf(out, "penguins-wizard (wizard) %s\n", AppVersion)
 		fmt.Fprintf(out, "Distro / Arch:   %s (%s)\n", sys.Distro, sys.Arch)
@@ -115,12 +117,7 @@ func dispatch(args []string, out io.Writer, errOut io.Writer) int {
 		return 0
 	}
 
-	if err := wizard.Run(wizard.Options{
-		AppVersion:  AppVersion,
-		EggsBin:     *eggsBin,
-		ChefBin:     *chefBin,
-		InitialView: initialView,
-	}); err != nil {
+	if err := wizard.Run(opts); err != nil {
 		fmt.Fprintf(errOut, "Errore wizard: %v\n", err)
 		return 1
 	}
@@ -137,6 +134,8 @@ func parseViewName(raw string) (wizard.ViewID, bool) {
 		return wizard.ViewChef, true
 	case "config", "settings", "detect":
 		return wizard.ViewConfig, true
+	case "output", "logs", "log":
+		return wizard.ViewLogs, true
 	default:
 		return wizard.ViewProduce, false
 	}
@@ -148,16 +147,17 @@ func printVersion(out io.Writer) {
 
 func printUsage(out io.Writer) {
 	printVersion(out)
-	fmt.Fprintln(out, "Interactive TUI frontend for penguins-eggs and penguins-chef (pure Go, zero GUI/CGO dependencies).")
+	fmt.Fprintln(out, "Interactive Krill-style TUI frontend for penguins-eggs and penguins-chef (pure Go, zero GUI/CGO dependencies).")
 	fmt.Fprintln(out, "\nUsage:")
-	fmt.Fprintln(out, "  wizard [produce|install|chef|config] [options]")
-	fmt.Fprintln(out, "\nViews:")
+	fmt.Fprintln(out, "  wizard [produce|install|chef|config|output] [options]")
+	fmt.Fprintln(out, "\nScreens:")
 	fmt.Fprintln(out, "  produce     Configure and launch live ISO creation via 'eggs produce'")
-	fmt.Fprintln(out, "  install     Launch system disk installation in Live mode via 'eggs sysinstall' / Krill")
+	fmt.Fprintln(out, "  install     Launch system disk installation in Live mode via 'eggs sysinstall'")
 	fmt.Fprintln(out, "  chef        Browse and apply declarative YAML recipes via 'chef' (if installed)")
 	fmt.Fprintln(out, "  config      Edit /etc/penguins-eggs.d settings and run host diagnostics")
+	fmt.Fprintln(out, "  output      Inspect real-time command output and exit status")
 	fmt.Fprintln(out, "\nOptions:")
-	fmt.Fprintln(out, "  --view <name>      Open directly on produce, install, chef, or config")
+	fmt.Fprintln(out, "  --view <name>      Open directly on produce, install, chef, config, or output")
 	fmt.Fprintln(out, "  --eggs-bin <path>  Override path to 'eggs' executable (default: lookup in PATH)")
 	fmt.Fprintln(out, "  --chef-bin <path>  Override path to 'chef' executable (default: lookup in PATH)")
 	fmt.Fprintln(out, "  --dry-run          Probe external tools and system status without requiring a TTY")
