@@ -177,6 +177,119 @@ func TestResolveEggsBinary(t *testing.T) {
 	}
 }
 
+func TestResolveAndExportPkgBinaries(t *testing.T) {
+	suiteDir := t.TempDir()
+	for _, name := range []string{"eggs", "chef", "wizard"} {
+		p := filepath.Join(suiteDir, name)
+		if err := os.WriteFile(p, []byte("#!/bin/sh\necho "+name+"\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Risoluzione da directory esplicita (--bin <dir>)
+	targetsFromDir, err := resolvePkgBinaries(suiteDir)
+	if err != nil {
+		t.Fatalf("resolvePkgBinaries(dir) fallita: %v", err)
+	}
+	if len(targetsFromDir) != 3 {
+		t.Fatalf("attesi 3 binari, ottenuti %d", len(targetsFromDir))
+	}
+	wantNames := []string{"eggs", "chef", "wizard"}
+	for i, want := range wantNames {
+		if targetsFromDir[i].Name != want {
+			t.Errorf("targets[%d].Name = %q, atteso %q", i, targetsFromDir[i].Name, want)
+		}
+		wantPath := filepath.Join(suiteDir, want)
+		if targetsFromDir[i].LocalPath != wantPath {
+			t.Errorf("targets[%d].LocalPath = %q, atteso %q", i, targetsFromDir[i].LocalPath, wantPath)
+		}
+	}
+
+	// 2. Risoluzione da file eggs esplicito (--bin <dir>/eggs) trova i fratelli chef e wizard nella stessa directory
+	targetsFromFile, err := resolvePkgBinaries(filepath.Join(suiteDir, "eggs"))
+	if err != nil {
+		t.Fatalf("resolvePkgBinaries(file) fallita: %v", err)
+	}
+	for i, want := range wantNames {
+		wantPath := filepath.Join(suiteDir, want)
+		if targetsFromFile[i].LocalPath != wantPath {
+			t.Errorf("targetsFromFile[%d].LocalPath = %q, atteso %q", i, targetsFromFile[i].LocalPath, wantPath)
+		}
+	}
+
+	// 3. Directory incompleta (manca wizard) -> errore esplicito
+	incompleteDir := t.TempDir()
+	for _, name := range []string{"eggs", "chef"} {
+		if err := os.WriteFile(filepath.Join(incompleteDir, name), []byte("bin"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := resolvePkgBinaries(incompleteDir); err == nil {
+		t.Fatal("resolvePkgBinaries su directory priva di wizard doveva fallire")
+	}
+
+	// 4. Comandi remoti di preparazione (--clean) e chmod
+	cleanDir, prepNoClean := buildRemotePrepPkgCommand("/eggs/", false)
+	if cleanDir != "/eggs" || prepNoClean != "mkdir -p /eggs" {
+		t.Errorf("prepNoClean = (%q, %q), atteso (/eggs, mkdir -p /eggs)", cleanDir, prepNoClean)
+	}
+	_, prepClean := buildRemotePrepPkgCommand("/eggs/", true)
+	wantClean := "mkdir -p /eggs && rm -f /eggs/eggs /eggs/chef /eggs/wizard /eggs/penguins-eggs*"
+	if prepClean != wantClean {
+		t.Errorf("prepClean = %q, atteso %q", prepClean, wantClean)
+	}
+	gotChmod := buildRemoteChmodPkgCommand("/eggs/")
+	wantChmod := "chmod 0755 /eggs/eggs /eggs/chef /eggs/wizard"
+	if gotChmod != wantChmod {
+		t.Errorf("chmodCmd = %q, atteso %q", gotChmod, wantChmod)
+	}
+
+	// 5. Esecuzione completa exportPkgBinaries con mock ssh e scp
+	mockBin := t.TempDir()
+	logFile := filepath.Join(t.TempDir(), "calls.log")
+	mockScript := "#!/bin/sh\nprintf '%s %s\\n' \"$(basename \"$0\")\" \"$*\" >> " + logFile + "\n"
+	for _, tool := range []string{"ssh", "scp"} {
+		p := filepath.Join(mockBin, tool)
+		if err := os.WriteFile(p, []byte(mockScript), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", mockBin+":"+os.Getenv("PATH"))
+
+	if err := exportPkgBinaries(suiteDir, "root@192.168.1.2", "/eggs/", true); err != nil {
+		t.Fatalf("exportPkgBinaries con mock ssh/scp fallita: %v", err)
+	}
+	rawLog, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := string(rawLog)
+	for _, expected := range []string{
+		"rm -f /eggs/eggs /eggs/chef /eggs/wizard /eggs/penguins-eggs*",
+		"root@192.168.1.2:/eggs/eggs",
+		"root@192.168.1.2:/eggs/chef",
+		"root@192.168.1.2:/eggs/wizard",
+		"chmod 0755 /eggs/eggs /eggs/chef /eggs/wizard",
+	} {
+		if !containsSubstring(calls, expected) {
+			t.Errorf("log chiamate ssh/scp non contiene %q:\n%s", expected, calls)
+		}
+	}
+}
+
+func containsSubstring(s, sub string) bool {
+	return len(sub) == 0 || (len(s) >= len(sub) && indexOfSubstring(s, sub) >= 0)
+}
+
+func indexOfSubstring(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
+}
+
 func TestConfigBubbleTeaModelTabs(t *testing.T) {
 	m := newConfigModel(config.Settings{
 		WorkDir:          "/home/eggs",

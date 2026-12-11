@@ -382,7 +382,7 @@ _eggs() {
             else
                 case "${words[3]}" in
                     iso) _arguments '--clean[Remove previous matching ISOs]' '--host[Remote SSH host]:host:' '--dest[Remote destination]:dir:' '--prefix[Custom ISO prefix]:prefix:' ;;
-                    pkg) _arguments '--clean[Remove previous binaries]' '--host[Remote SSH host]:host:' '--dest[Remote destination]:dir:' '--bin[Local eggs binary]:file:_files' ;;
+                    pkg) _arguments '--clean[Remove previous binaries]' '--host[Remote SSH host]:host:' '--dest[Remote destination]:dir:' '--bin[Local binary or directory containing eggs, chef, wizard]:file:_files' ;;
                     log) _arguments '--user[SSH user]:user:' '--ip[Remote IP]:ip:' '--dir[Remote directory]:dir:' ;;
                 esac
             fi
