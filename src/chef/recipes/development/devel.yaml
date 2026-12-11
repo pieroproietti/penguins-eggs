@@ -1,0 +1,49 @@
+version: 1
+name: devel
+description: Core development tools, compilers, and build essentials
+
+include:
+  - ../base/base.yaml
+  - golang.yaml
+  - vscode.yaml
+
+profiles:
+  debian:
+    packages:
+      - jq
+      - ripgrep
+    files:
+      - path: /etc/profile.d/devel.sh
+        content: |
+          export GOPATH=$HOME/go
+          export PATH=$PATH:$GOPATH/bin
+
+  archlinux:
+    packages:
+      - jq
+      - ripgrep
+    files:
+      - path: /etc/profile.d/devel.sh
+        content: |
+          export GOPATH=$HOME/go
+          export PATH=$PATH:$GOPATH/bin
+
+  fedora:
+    packages:
+      - jq
+      - ripgrep
+    files:
+      - path: /etc/profile.d/devel.sh
+        content: |
+          export GOPATH=$HOME/go
+          export PATH=$PATH:$GOPATH/bin
+
+  opensuse:
+    packages:
+      - jq
+      - ripgrep
+    files:
+      - path: /etc/profile.d/devel.sh
+        content: |
+          export GOPATH=$HOME/go
+          export PATH=$PATH:$GOPATH/bin

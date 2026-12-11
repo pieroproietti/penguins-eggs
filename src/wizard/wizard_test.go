@@ -25,7 +25,7 @@ func TestWizardZeroInternalEngineDependencies(t *testing.T) {
 	}
 }
 
-func TestChefGracefulAbsenceDoesNotBlockWizard(t *testing.T) {
+func TestEggsProbeAndAllScreensRenderWithoutChef(t *testing.T) {
 	tmpBin := t.TempDir()
 	fakeEggs := writeFakeScript(t, tmpBin, "eggs", `#!/bin/sh
 case "$1 $2" in
@@ -38,7 +38,7 @@ case "$1 $2" in
 esac
 `)
 
-	t.Setenv("PATH", tmpBin) // Nessun `chef` in questo PATH isolato
+	t.Setenv("PATH", tmpBin)
 
 	m := NewModel(Options{
 		AppVersion: "v-test",
@@ -47,15 +47,12 @@ esac
 	if !m.sys.EggsFound {
 		t.Fatal("eggs doveva essere rilevato")
 	}
-	if m.sys.ChefFound {
-		t.Fatalf("chef NON doveva essere rilevato nel PATH isolato (trovato %q)", m.sys.ChefPath)
-	}
-	if !m.produce.anonymous || !m.config.anonymous {
-		t.Fatal("il flag anonymous=true letto da eggs config --json doveva propagarsi alle viste")
+	if !m.produce.anonymous || !m.config.anonymous || !m.install.anonymous {
+		t.Fatal("il flag anonymous=true letto da eggs config --json doveva propagarsi a tutte le viste")
 	}
 
-	// Tutte le viste (inclusa Chef assente) devono renderizzarsi in stile Krill senza errori
-	for _, v := range []ViewID{ViewProduce, ViewInstall, ViewChef, ViewConfig, ViewLogs} {
+	// Tutte le viste essenziali (Produce, Install, Config, Output) devono renderizzarsi in stile Krill senza alcun riferimento a chef
+	for _, v := range []ViewID{ViewProduce, ViewInstall, ViewConfig, ViewLogs} {
 		next, _ := m.switchView(v)
 		m = next.(Model)
 		rendered := m.View()
@@ -65,9 +62,14 @@ esac
 		if !strings.Contains(rendered, "PENGUINS-EGGS WIZARD") {
 			t.Fatalf("titolo stile Krill mancante nella scheda %d:\n%s", v, rendered)
 		}
-		if v == ViewChef && !strings.Contains(rendered, "non è installato") {
-			t.Fatalf("la vista Chef doveva segnalare garbatamente l'assenza di chef:\n%s", rendered)
+		if strings.Contains(strings.ToLower(rendered), "chef") {
+			t.Fatalf("la scheda %d contiene ancora un riferimento a chef:\n%s", v, rendered)
 		}
+	}
+
+	// ResolveInvocation rifiuta esplicitamente binari diversi da 'eggs'
+	if _, err := ResolveInvocation(CommandSpec{Binary: "chef", Args: []string{"list"}}, m.sys); err == nil {
+		t.Fatal("ResolveInvocation doveva rifiutare binari diversi da 'eggs'")
 	}
 }
 
@@ -100,7 +102,6 @@ func TestKrillStyleBasicTTYAndKeyboardNavigation(t *testing.T) {
 		runner:     newRunnerState(),
 		produce:    newProduceViewState(sys, cfg),
 		install:    newInstallViewState(sys, cfg),
-		chef:       newChefViewState(sys),
 		config:     newConfigViewState(sys, cfg),
 	}
 	m.syncFocusForActiveView()
@@ -114,14 +115,19 @@ func TestKrillStyleBasicTTYAndKeyboardNavigation(t *testing.T) {
 		t.Fatalf("la scheda Install deve essere in evidenza quando l'ambiente è Live:\n%s", rendered)
 	}
 
-	// Tab passa da Produce -> Install
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
-	m = next.(Model)
-	if m.activeView != ViewInstall {
-		t.Fatalf("Tab doveva passare a ViewInstall, got %v", m.activeView)
+	// Tab passa da Produce -> Install -> Config -> Output -> Produce
+	expectedOrder := []ViewID{ViewInstall, ViewConfig, ViewLogs, ViewProduce}
+	for _, exp := range expectedOrder {
+		next, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+		m = next.(Model)
+		if m.activeView != exp {
+			t.Fatalf("Tab doveva passare a %v, got %v", exp, m.activeView)
+		}
 	}
 
-	// 'q' fuori da un textinput esce pulitamente
+	// Passa a ViewInstall (senza textinput attivo): 'q' esce pulitamente
+	next, _ := m.switchView(ViewInstall)
+	m = next.(Model)
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
 	m = next.(Model)
 	if !m.quitting || cmd == nil {
@@ -142,7 +148,7 @@ func TestKrillStyleBasicTTYAndKeyboardNavigation(t *testing.T) {
 	}
 }
 
-func TestLiveAutoSelectAndChefIntegration(t *testing.T) {
+func TestLiveAutoSelectAndConfigFallback(t *testing.T) {
 	tmpBin := t.TempDir()
 	fakeEggs := writeFakeScript(t, tmpBin, "eggs", `#!/bin/sh
 if [ "$1" = "detect" ] && [ "$2" = "--json" ]; then
@@ -167,28 +173,10 @@ fi
 exit 0
 `)
 
-	fakeChef := writeFakeScript(t, tmpBin, "chef", `#!/bin/sh
-if [ "$1" = "list" ] && [ "$2" = "--json" ]; then
-  cat <<'EOF'
-[{"id":"costumes/colibri","name":"colibri","category":"costumes","description":"Desktop XFCE leggero","path":"/etc/penguins-chef/recipes/costumes/colibri.yaml","version":1}]
-EOF
-  exit 0
-fi
-if [ "$1" = "show" ]; then
-  cat <<'EOF'
-{"version":1,"name":"colibri","category":"costumes","description":"Desktop XFCE leggero","variables":{"DESKTOP_USER":"artisan"},"steps":[{"kind":"packages:install","target":"common","detail":"xfce4, lightdm"},{"kind":"service","target":"lightdm","detail":"enable"}]}
-EOF
-  exit 0
-fi
-echo "==> [fake-chef] cook: $*"
-exit 0
-`)
-
 	// Con AutoSelectLive=true in sessione Live apre direttamente ViewInstall
 	mLive := NewModel(Options{
 		AppVersion:     "v-test",
 		EggsBin:        fakeEggs,
-		ChefBin:        fakeChef,
 		AutoSelectLive: true,
 	})
 	if mLive.activeView != ViewInstall {
@@ -199,36 +187,12 @@ exit 0
 		t.Fatalf("fallback eggs config --show non applicato: %+v", mLive.cfg)
 	}
 
-	next, _ := mLive.switchView(ViewChef)
-	m := next.(Model)
-	if len(m.chef.recipes) != 1 || m.chef.recipes[0].ID != "costumes/colibri" {
-		t.Fatalf("ricette chef non caricate: %+v", m.chef.recipes)
-	}
-	det, ok := m.chef.details["costumes/colibri"]
-	if !ok || len(det.Steps) != 2 {
-		t.Fatalf("dettagli chef show --json non caricati: %+v", det)
-	}
-
-	chefOut := m.View()
-	if !strings.Contains(chefOut, "colibri") || !strings.Contains(chefOut, "xfce4") {
-		t.Fatalf("la vista Chef non mostra i dettagli e gli step della ricetta:\n%s", chefOut)
-	}
-
-	cookDry, err := m.chef.BuildChefCookSpec(true)
-	if err != nil || cookDry.NeedsRoot || strings.Join(cookDry.Args, " ") != "cook costumes/colibri --dry-run" {
-		t.Fatalf("chef cook --dry-run inatteso: %+v (err=%v)", cookDry, err)
-	}
-	cookYes, err := m.chef.BuildChefCookSpec(false)
-	if err != nil || !cookYes.NeedsRoot || strings.Join(cookYes.Args, " ") != "cook costumes/colibri --yes" {
-		t.Fatalf("chef cook --yes inatteso: %+v (err=%v)", cookYes, err)
-	}
-
 	// Verifica vista Install in modalità Live: Krill richiede InteractiveTTY=true
-	instSpec := m.install.BuildInstallSpec(m.sys, "krill", false)
+	instSpec := mLive.install.BuildInstallSpec(mLive.sys, "krill", false)
 	if !instSpec.InteractiveTTY || !instSpec.NeedsRoot {
 		t.Fatalf("sysinstall krill doveva richiedere InteractiveTTY e NeedsRoot: %+v", instSpec)
 	}
-	dryInstSpec := m.install.BuildInstallSpec(m.sys, "krill", true)
+	dryInstSpec := mLive.install.BuildInstallSpec(mLive.sys, "krill", true)
 	if dryInstSpec.InteractiveTTY || dryInstSpec.NeedsRoot {
 		t.Fatalf("sysinstall --dry-run NON doveva richiedere root né InteractiveTTY: %+v", dryInstSpec)
 	}
@@ -238,8 +202,6 @@ func TestProduceCloneCryptedExclusivityAndPrivilegeResolution(t *testing.T) {
 	sysUserSudo := SystemStatus{
 		EggsPath:  "/usr/bin/eggs",
 		EggsFound: true,
-		ChefPath:  "/usr/bin/chef",
-		ChefFound: true,
 		Elevator:  "sudo",
 		EUID:      1000,
 	}

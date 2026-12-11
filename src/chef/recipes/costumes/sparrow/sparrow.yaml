@@ -1,0 +1,11 @@
+version: 1
+name: sparrow
+description: "Sparrow costume: MATE desktop with LightDM and customized theme"
+hostname: sparrow
+
+include:
+  - ../../base/base.yaml
+  - ../../dm/lightdm.yaml
+  - ../../de/mate.yaml
+
+sysroot: sysroot

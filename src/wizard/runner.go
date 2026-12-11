@@ -23,14 +23,13 @@ type postRunHook int
 const (
 	hookNone postRunHook = iota
 	hookReloadConfig
-	hookReloadChef
 	hookReloadAll
 )
 
-// CommandSpec descrive un comando esterno (`eggs` o `chef`) da confermare ed eseguire via os/exec.
+// CommandSpec descrive un comando `eggs` da confermare ed eseguire via os/exec.
 type CommandSpec struct {
 	Title          string
-	Binary         string // "eggs" oppure "chef" (risolto dal PATH)
+	Binary         string // "eggs" (default)
 	Args           []string
 	NeedsRoot      bool
 	InteractiveTTY bool // true per TUI figlie full-screen (es. `eggs sysinstall krill`)
@@ -178,7 +177,7 @@ func (r *RunnerState) refreshViewportContent() {
 		w = 72
 	}
 	if len(r.logs) == 0 {
-		r.viewport.SetContent(wizDim.Render("Nessun output registrato. Avvia un comando da Produce, Install, Chef o Config."))
+		r.viewport.SetContent(wizDim.Render("Nessun output registrato. Avvia un comando da Produce, Install o Config."))
 		return
 	}
 
@@ -204,30 +203,23 @@ func (r *RunnerState) refreshViewportContent() {
 	}
 }
 
-// ResolveInvocation risolve il binario nel PATH, applica `sudo` o `pkexec` solo se richiesto
-// e costruisce la stringa CLI in chiaro da mostrare all'utente.
+// ResolveInvocation risolve esclusivamente l'eseguibile `eggs` nel PATH, applica `sudo` o `pkexec`
+// quando richiesto e costruisce la stringa CLI in chiaro da mostrare all'utente.
 func ResolveInvocation(spec CommandSpec, sys SystemStatus) (ResolvedCommand, error) {
-	var binPath string
-	displayBin := spec.Binary
-
-	switch spec.Binary {
-	case "eggs":
-		if !sys.EggsFound || sys.EggsPath == "" {
-			return ResolvedCommand{}, fmt.Errorf("il binario 'eggs' non è presente nel PATH")
-		}
-		binPath = sys.EggsPath
-	case "chef":
-		if !sys.ChefFound || sys.ChefPath == "" {
-			return ResolvedCommand{}, fmt.Errorf("il binario 'chef' non è installato nel PATH")
-		}
-		binPath = sys.ChefPath
-	default:
-		p, err := exec.LookPath(spec.Binary)
-		if err != nil {
-			return ResolvedCommand{}, fmt.Errorf("binario %q non trovato nel PATH", spec.Binary)
-		}
-		binPath = p
+	targetBin := strings.TrimSpace(spec.Binary)
+	if targetBin == "" {
+		targetBin = "eggs"
+		spec.Binary = "eggs"
 	}
+	if targetBin != "eggs" {
+		return ResolvedCommand{}, fmt.Errorf("wizard supporta esclusivamente il binario 'eggs' (richiesto: %q)", targetBin)
+	}
+	if !sys.EggsFound || sys.EggsPath == "" {
+		return ResolvedCommand{}, fmt.Errorf("il binario 'eggs' non è presente nel PATH")
+	}
+
+	binPath := sys.EggsPath
+	displayBin := "eggs"
 
 	if !spec.NeedsRoot || sys.EUID == 0 {
 		return ResolvedCommand{
@@ -274,18 +266,22 @@ func ResolveInvocation(spec CommandSpec, sys SystemStatus) (ResolvedCommand, err
 	}
 }
 
-// PreviewCommandLine genera l'anteprima in chiaro del comando CLI (con eventuale sudo/pkexec)
+// PreviewCommandLine genera l'anteprima in chiaro del comando CLI `eggs` (con eventuale sudo/pkexec)
 // anche quando il binario non è ancora stato eseguito.
 func PreviewCommandLine(spec CommandSpec, sys SystemStatus) string {
+	bin := strings.TrimSpace(spec.Binary)
+	if bin == "" {
+		bin = "eggs"
+	}
 	args := spec.Args
 	if spec.NeedsRoot && sys.EUID != 0 {
 		elev := sys.Elevator
 		if elev == "" || elev == "none" {
 			elev = "sudo"
 		}
-		return FormatCommandLine(elev, append([]string{spec.Binary}, args...))
+		return FormatCommandLine(elev, append([]string{bin}, args...))
 	}
-	return FormatCommandLine(spec.Binary, args)
+	return FormatCommandLine(bin, args)
 }
 
 // FormatCommandLine formatta un comando e i suoi argomenti con quoting shell leggibile e sicuro.
@@ -617,7 +613,7 @@ func (m Model) renderConfirmScreen() string {
 	arrow := arrowMarker()
 
 	var rows []string
-	rows = append(rows, wizCyan.Bold(true).Render("CONFERMA ESECUZIONE COMANDO ESTERNO"))
+	rows = append(rows, wizCyan.Bold(true).Render("CONFERMA ESECUZIONE COMANDO EGGS"))
 	rows = append(rows, "")
 	rows = append(rows, fmt.Sprintf("  %-14s: %s", "Operazione", wizGreen.Render(rc.Spec.Title)))
 	rows = append(rows, fmt.Sprintf("  %-14s: %s", "Comando CLI", wizCyan.Bold(true).Render("$ "+rc.DisplayLine)))
@@ -683,7 +679,7 @@ func (m Model) renderLogsView() string {
 		statusLine = "Stato: " + wizDim.Render("In attesa (nessun comando eseguito in questa sessione)")
 	}
 
-	title := "Output esecuzione esterna (stdout / stderr)"
+	title := "Output esecuzione eggs (stdout / stderr)"
 	if m.runner.active.Spec.Title != "" {
 		title = m.runner.active.Spec.Title
 	}

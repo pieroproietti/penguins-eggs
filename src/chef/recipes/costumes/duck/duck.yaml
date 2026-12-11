@@ -1,0 +1,11 @@
+version: 1
+name: duck
+description: "Duck costume: Cinnamon desktop with LightDM and customized theme"
+hostname: duck
+
+include:
+  - ../../base/base.yaml
+  - ../../dm/lightdm.yaml
+  - ../../de/cinnamon.yaml
+
+sysroot: sysroot

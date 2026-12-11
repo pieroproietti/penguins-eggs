@@ -20,7 +20,6 @@ var produceCompressions = []struct {
 
 const (
 	prodFieldPrefix = iota
-	prodFieldLabel
 	prodFieldWorkDir
 	prodFieldCompression
 	prodFieldClone
@@ -28,7 +27,6 @@ const (
 	prodFieldLuksPass
 	prodFieldAnonymous
 	prodFieldAssumeYes
-	prodFieldKeepWork
 	prodFieldActions
 	prodFieldCount
 )
@@ -45,7 +43,6 @@ type produceViewState struct {
 	actionIdx int
 
 	prefixInput  textinput.Model
-	labelInput   textinput.Model
 	workDirInput textinput.Model
 	luksInput    textinput.Model
 
@@ -54,7 +51,6 @@ type produceViewState struct {
 	crypted   bool
 	anonymous bool
 	assumeYes bool
-	keepWork  bool
 }
 
 func newProduceViewState(sys SystemStatus, cfg EggsConfig) produceViewState {
@@ -74,11 +70,6 @@ func newProduceViewState(sys SystemStatus, cfg EggsConfig) produceViewState {
 	}
 	if autoPrefix == "" {
 		autoPrefix = "auto (egg-of-<distro>-<codename>-<host>-<arch>)"
-	}
-
-	autoVol := sys.VolID
-	if autoVol == "" {
-		autoVol = "auto (Volume ID dinamico)"
 	}
 
 	workDir := cfg.WorkDir
@@ -102,7 +93,6 @@ func newProduceViewState(sys SystemStatus, cfg EggsConfig) produceViewState {
 		focus:        prodFieldPrefix,
 		actionIdx:    prodActionProduce,
 		prefixInput:  mkInput(autoPrefix, cfg.ISOPrefix, 42),
-		labelInput:   mkInput(autoVol, "", 36),
 		workDirInput: mkInput("/home/eggs", workDir, 42),
 		luksInput:    luksIn,
 		compIdx:      compIdx,
@@ -126,7 +116,6 @@ func (p *produceViewState) applyConfigDefaults(cfg EggsConfig) {
 
 func (p *produceViewState) blurAll() {
 	p.prefixInput.Blur()
-	p.labelInput.Blur()
 	p.workDirInput.Blur()
 	p.luksInput.Blur()
 }
@@ -136,8 +125,6 @@ func (p *produceViewState) syncFocus() tea.Cmd {
 	switch p.focus {
 	case prodFieldPrefix:
 		return p.prefixInput.Focus()
-	case prodFieldLabel:
-		return p.labelInput.Focus()
 	case prodFieldWorkDir:
 		return p.workDirInput.Focus()
 	case prodFieldLuksPass:
@@ -150,7 +137,7 @@ func (p *produceViewState) syncFocus() tea.Cmd {
 
 func (p produceViewState) isTextFocused() bool {
 	switch p.focus {
-	case prodFieldPrefix, prodFieldLabel, prodFieldWorkDir:
+	case prodFieldPrefix, prodFieldWorkDir:
 		return true
 	case prodFieldLuksPass:
 		return p.crypted
@@ -180,9 +167,6 @@ func (p produceViewState) BuildProduceSpec(dryRun bool) CommandSpec {
 	if prefix := strings.TrimSpace(p.prefixInput.Value()); prefix != "" {
 		args = append(args, "--prefix", prefix)
 	}
-	if label := strings.TrimSpace(p.labelInput.Value()); label != "" {
-		args = append(args, "--label", label)
-	}
 
 	algo := produceCompressions[p.compIdx].Algo
 	args = append(args, "--compression", algo)
@@ -208,9 +192,6 @@ func (p produceViewState) BuildProduceSpec(dryRun bool) CommandSpec {
 		args = append(args, "-y")
 	}
 
-	if p.keepWork && !dryRun {
-		args = append(args, "--keep-work")
-	}
 	if dryRun {
 		args = append(args, "--dry-run")
 	}
@@ -262,6 +243,14 @@ func (m Model) updateProduceView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.produce.moveFocus(-1)
 	case "down":
 		return m, m.produce.moveFocus(1)
+	case "k":
+		if !m.produce.isTextFocused() {
+			return m, m.produce.moveFocus(-1)
+		}
+	case "j":
+		if !m.produce.isTextFocused() {
+			return m, m.produce.moveFocus(1)
+		}
 	}
 
 	switch m.produce.focus {
@@ -318,15 +307,6 @@ func (m Model) updateProduceView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case prodFieldKeepWork:
-		switch key {
-		case " ", "left", "right", "h", "l":
-			m.produce.keepWork = !m.produce.keepWork
-		case "enter":
-			return m, m.produce.moveFocus(1)
-		}
-		return m, nil
-
 	case prodFieldActions:
 		switch key {
 		case "left", "h":
@@ -348,8 +328,6 @@ func (m Model) updateProduceView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch m.produce.focus {
 	case prodFieldPrefix:
 		m.produce.prefixInput, cmd = m.produce.prefixInput.Update(msg)
-	case prodFieldLabel:
-		m.produce.labelInput, cmd = m.produce.labelInput.Update(msg)
 	case prodFieldWorkDir:
 		m.produce.workDirInput, cmd = m.produce.workDirInput.Update(msg)
 	case prodFieldLuksPass:
@@ -371,7 +349,6 @@ func (m Model) renderProduceView() string {
 
 	rows = append(rows,
 		inputRow(p.focus == prodFieldPrefix, lw, "ISO prefix (--prefix)", p.prefixInput.View()),
-		inputRow(p.focus == prodFieldLabel, lw, "Volume ID (--label)", p.labelInput.View()),
 		inputRow(p.focus == prodFieldWorkDir, lw, "Work dir (--work-dir)", p.workDirInput.View()),
 		selectorRow(p.focus == prodFieldCompression, lw, "Compression", produceCompressions[p.compIdx].Desc),
 		checkboxRow(p.focus == prodFieldClone, lw, "Clone (--clone)", p.clone, "preserva utenti e /home"),
@@ -383,13 +360,12 @@ func (m Model) renderProduceView() string {
 	rows = append(rows,
 		checkboxRow(p.focus == prodFieldAnonymous, lw, "Anonymous", p.anonymous, "opt-out telemetria census (--anonymous)"),
 		checkboxRow(p.focus == prodFieldAssumeYes, lw, "Auto-deps (-y)", p.assumeYes, "installa automaticamente pacchetti mancanti"),
-		checkboxRow(p.focus == prodFieldKeepWork, lw, "Keep staging", p.keepWork, "mantieni directory di lavoro (--keep-work)"),
 	)
 
 	actions := []string{
 		"Simula (--dry-run)",
 		"Crea ISO Live",
-		"Libera Nido (destroy)",
+		"Destroy Nido",
 	}
 	rows = append(rows, "", "  "+renderActionRow(p.focus == prodFieldActions, p.actionIdx, actions))
 

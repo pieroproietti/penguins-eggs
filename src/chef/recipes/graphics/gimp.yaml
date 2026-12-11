@@ -1,0 +1,20 @@
+version: 1
+name: gimp
+description: GNU Image Manipulation Program (GIMP) image editor
+
+profiles:
+  debian:
+    packages:
+      - gimp
+
+  archlinux:
+    packages:
+      - gimp
+
+  fedora:
+    packages:
+      - gimp
+
+  opensuse:
+    packages:
+      - gimp

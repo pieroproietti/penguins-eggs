@@ -52,7 +52,10 @@ install-eggs: eggs
 
 install-chef: chef
 	install -m 0755 chef /usr/bin/chef
-	/usr/bin/chef completion --install
+	mkdir -p /usr/share/bash-completion/completions /usr/share/zsh/vendor-completions /usr/share/fish/vendor_completions.d
+	/usr/bin/chef completion bash > /usr/share/bash-completion/completions/chef
+	/usr/bin/chef completion zsh > /usr/share/zsh/vendor-completions/_chef
+	/usr/bin/chef completion fish > /usr/share/fish/vendor_completions.d/chef.fish
 
 install-wizard: wizard
 	install -m 0755 wizard /usr/bin/wizard

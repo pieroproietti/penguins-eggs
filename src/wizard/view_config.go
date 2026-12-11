@@ -251,6 +251,14 @@ func (m Model) updateConfigView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.config.moveFocus(-1)
 	case "down":
 		return m, m.config.moveFocus(1)
+	case "k":
+		if !m.config.isTextFocused() {
+			return m, m.config.moveFocus(-1)
+		}
+	case "j":
+		if !m.config.isTextFocused() {
+			return m, m.config.moveFocus(1)
+		}
 	}
 
 	switch m.config.focus {
@@ -386,9 +394,9 @@ func (m Model) renderConfigView() string {
 
 	actions := []string{
 		"Salva Config",
-		"Diagnostica (detect)",
+		"Detect",
 		"Prerequisiti (-y)",
-		"Pulizia (clean)",
+		"Clean",
 	}
 	preview := PreviewCommandLine(c.currentActionSpec(), m.sys)
 

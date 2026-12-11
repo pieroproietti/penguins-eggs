@@ -62,10 +62,10 @@ In questo modo basta l'ordine della lista passata a `DetectProfile` per intercet
     ├── cmd/                         # Comandi CLI di eggs (main, detect, produce, sysinstall, ecc.)
     │   ├── chef/                    # Entrypoint CLI autonomo per l'eseguibile indipendente `chef`
     │   └── wizard/                  # Entrypoint CLI autonomo per il frontend TUI indipendente `wizard`
-    ├── wizard/                      # Frontend TUI pure-Go (porting di penguins-gui via os/exec, zero CGO)
+    ├── wizard/                      # Frontend TUI pure-Go per `eggs` (via os/exec, zero CGO)
     │   ├── wizard.go                # Loop Bubble Tea, barra di stato (distro/arch/live) e navigazione viste
     │   ├── runner.go                # Esecutore os/exec con conferma comando CLI, sudo/pkexec e streaming log
-    │   └── view_{produce,install,chef,config}.go
+    │   └── view_{produce,install,config}.go
     ├── chef/                        # Motore delle ricette YAML dichiarative (penguins-chef, disaccoppiato da ovary/krill)
     │   ├── types.go                 # Modello ricette, ingredienti/step, variabili, JSON e validazione
     │   ├── yaml.go                  # Parser YAML pure-Go zero-dependency
@@ -137,7 +137,7 @@ sudo ./eggs produce         # Chiede conferma [S/n] se mancano pacchetti
 sudo ./eggs produce -y      # Non interattivo (ideale per VM vergini e CI)
 ./chef list --json          # Elenca le ricette YAML disponibili in formato JSON
 ./chef cook <ricetta> --dry-run
-./wizard                    # Avvia il frontend TUI autonomo per eggs e chef
+./wizard                    # Avvia il frontend TUI autonomo per eggs
 ```
 
 Eseguire la suite di test su tutte le distribuzioni simulate e verificare la pulizia statica:

@@ -4,7 +4,7 @@ La codebase è organizzata secondo il vocabolario operativo storico di **penguin
 
 - Grafo `eggs`: `sys`/`config` → `detect`/`census` → `krill` → `ovary` → `cmd` (`eggs`)
 - Grafo `chef`: `sys` → `detect` → `chef` → `cmd/chef` (`chef`)
-- Grafo `wizard`: `wizard` → `cmd/wizard` (`wizard`, frontend TUI esterno che invoca `eggs` e `chef` nel `PATH` via `os/exec`)
+- Grafo `wizard`: `wizard` → `cmd/wizard` (`wizard`, frontend TUI esterno dedicato a `eggs` nel `PATH` via `os/exec`)
 
 ```text
 src/
@@ -27,14 +27,13 @@ src/
 │   │   ├── commands.go   # Implementazione comandi e output strutturato --json / --names
 │   │   └── completion.go # Comando CLI `chef completion` (bash, zsh, fish e --install)
 │   └── wizard/           # Entrypoint CLI autonomo del binario TUI separato `wizard`
-│       └── main.go       # Avvio TUI (produce, install, chef, config), --dry-run e version
+│       └── main.go       # Avvio TUI (produce, install, config, output), --dry-run e version
 │
-├── wizard/               # Frontend TUI pure-Go (sostituisce penguins-gui, zero dipendenze da ovary/krill/chef)
+├── wizard/               # Frontend TUI pure-Go per `eggs` (zero dipendenze da ovary/krill/chef)
 │   ├── wizard.go         # Loop principale Bubble Tea, barra di stato superiore e navigazione viste
 │   ├── runner.go         # Wrapper os/exec con conferma comando CLI, sudo/pkexec e log streaming live
 │   ├── view_produce.go   # Vista TUI creazione ISO (`eggs produce`) con anteprima CLI dinamica
 │   ├── view_install.go   # Vista TUI installazione sistema in Live (`eggs sysinstall` / Krill)
-│   ├── view_chef.go      # Vista TUI esplorazione ed esecuzione ricette YAML (`chef list/show/cook`)
 │   └── view_config.go    # Vista TUI configurazione rapida (`eggs config --set`, `anonymous`) e diagnostica
 │
 ├── chef/                 # Motore dichiarativo delle ricette YAML (dipende solo da detect e sys)

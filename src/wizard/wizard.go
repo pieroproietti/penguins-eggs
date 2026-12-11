@@ -3,6 +3,7 @@ package wizard
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,13 +19,12 @@ import (
 	"github.com/mattn/go-isatty"
 )
 
-// ViewID identifica le schermate principali della TUI `wizard`.
+// ViewID identifica le schermate principali della TUI `wizard` (dedicata esclusivamente a `eggs`).
 type ViewID int
 
 const (
 	ViewProduce ViewID = iota
 	ViewInstall
-	ViewChef
 	ViewConfig
 	ViewLogs
 	viewCount
@@ -34,18 +34,15 @@ const (
 type Options struct {
 	AppVersion     string
 	EggsBin        string
-	ChefBin        string
 	DryRun         bool
 	InitialView    ViewID
 	AutoSelectLive bool
 }
 
-// SystemStatus contiene lo stato host/live e i binari esterni rilevati nel PATH.
+// SystemStatus contiene lo stato host/live letto da `eggs detect --json` e il binario `eggs` rilevato nel PATH.
 type SystemStatus struct {
 	EggsPath  string
 	EggsFound bool
-	ChefPath  string
-	ChefFound bool
 	Elevator  string // "", "sudo", "pkexec", "none"
 	EUID      int
 
@@ -129,7 +126,6 @@ type Model struct {
 
 	produce produceViewState
 	install installViewState
-	chef    chefViewState
 	config  configViewState
 	runner  RunnerState
 }
@@ -142,7 +138,7 @@ func Run(opts Options) error {
 
 	m := NewModel(opts)
 	if opts.DryRun {
-		printDryRunSummary(m)
+		PrintDryRunSummary(os.Stdout, m)
 		return nil
 	}
 
@@ -155,30 +151,26 @@ func Run(opts Options) error {
 	return err
 }
 
-func printDryRunSummary(m Model) {
-	fmt.Printf("penguins-wizard (wizard) %s\n", m.opts.AppVersion)
-	fmt.Printf("Distro / Arch:   %s (%s)\n", m.sys.Distro, m.sys.Arch)
-	fmt.Printf("Sessione Live:   %v\n", m.sys.IsLive)
+// PrintDryRunSummary stampa il riepilogo diagnostico non interattivo di `wizard --dry-run`.
+func PrintDryRunSummary(out io.Writer, m Model) {
+	fmt.Fprintf(out, "penguins-wizard (wizard) %s\n", m.opts.AppVersion)
+	fmt.Fprintf(out, "Distro / Arch:   %s (%s)\n", m.sys.Distro, m.sys.Arch)
+	fmt.Fprintf(out, "Sessione Live:   %v\n", m.sys.IsLive)
 	if m.sys.EggsFound {
-		fmt.Printf("Binario eggs:    %s\n", m.sys.EggsPath)
+		fmt.Fprintf(out, "Binario eggs:    %s\n", m.sys.EggsPath)
 	} else {
-		fmt.Println("Binario eggs:    non trovato nel PATH")
+		fmt.Fprintln(out, "Binario eggs:    non trovato nel PATH")
 	}
-	if m.sys.ChefFound {
-		fmt.Printf("Binario chef:    %s (%d ricette rilevate)\n", m.sys.ChefPath, len(m.chef.recipes))
-	} else {
-		fmt.Println("Binario chef:    non installato (sezione Chef in modalità informativa)")
-	}
-	fmt.Printf("Elevazione:      %s\n", orFallback(m.sys.Elevator, "root diretto"))
+	fmt.Fprintf(out, "Elevazione:      %s\n", orFallback(m.sys.Elevator, "root diretto"))
 }
 
-// NewModel costruisce e inizializza il modello interrogando `eggs` e `chef` via os/exec.
+// NewModel costruisce e inizializza il modello interrogando esclusivamente `eggs` via os/exec.
 func NewModel(opts Options) Model {
 	if opts.AppVersion == "" {
 		opts.AppVersion = "devel"
 	}
 
-	sys := ProbeSystemStatus(opts.EggsBin, opts.ChefBin)
+	sys := ProbeSystemStatus(opts.EggsBin)
 	cfg := ProbeEggsConfig(sys)
 
 	initial := opts.InitialView
@@ -198,15 +190,14 @@ func NewModel(opts Options) Model {
 	m.runner.syncViewportSize(m.innerWidth()-2, m.logViewportHeight())
 	m.produce = newProduceViewState(sys, cfg)
 	m.install = newInstallViewState(sys, cfg)
-	m.chef = newChefViewState(sys)
 	m.config = newConfigViewState(sys, cfg)
 	m.syncFocusForActiveView()
 	return m
 }
 
-// ProbeSystemStatus rileva `eggs`, `chef`, `sudo`/`pkexec` nel PATH e interroga `eggs detect --json`
+// ProbeSystemStatus rileva `eggs` e `sudo`/`pkexec` nel PATH e interroga `eggs detect --json`
 // con fallback stdlib puro se `eggs` non è installato.
-func ProbeSystemStatus(eggsOverride, chefOverride string) SystemStatus {
+func ProbeSystemStatus(eggsOverride string) SystemStatus {
 	st := SystemStatus{
 		EUID:     os.Geteuid(),
 		Arch:     runtime.GOARCH,
@@ -233,10 +224,6 @@ func ProbeSystemStatus(eggsOverride, chefOverride string) SystemStatus {
 	if p, ok := resolveBinary(eggsOverride, "eggs"); ok {
 		st.EggsPath = p
 		st.EggsFound = true
-	}
-	if p, ok := resolveBinary(chefOverride, "chef"); ok {
-		st.ChefPath = p
-		st.ChefFound = true
 	}
 
 	if st.EggsFound {
@@ -553,14 +540,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "f2":
 			return m.switchView(ViewInstall)
 		case "f3":
-			return m.switchView(ViewChef)
-		case "f4":
 			return m.switchView(ViewConfig)
-		case "f5", "ctrl+l":
+		case "f4", "ctrl+l":
 			return m.switchView(ViewLogs)
 		case "ctrl+r":
 			m.reloadAllExternalState()
-			m.bannerInfo = "Stato di sistema, configurazione e ricette ricaricati."
+			m.bannerInfo = "Stato di sistema e configurazione eggs ricaricati."
 			return m, nil
 		case "tab":
 			next := ViewID(wrapIdx(int(m.activeView)+1, int(viewCount)))
@@ -587,10 +572,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "2":
 				return m.switchView(ViewInstall)
 			case "3":
-				return m.switchView(ViewChef)
-			case "4":
 				return m.switchView(ViewConfig)
-			case "5":
+			case "4":
 				return m.switchView(ViewLogs)
 			case "q":
 				if m.runner.stage != runnerRunning {
@@ -609,8 +592,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateProduceView(msg)
 		case ViewInstall:
 			return m.updateInstallView(msg)
-		case ViewChef:
-			return m.updateChefView(msg)
 		case ViewConfig:
 			return m.updateConfigView(msg)
 		case ViewLogs:
@@ -631,14 +612,11 @@ func (m Model) switchView(target ViewID) (tea.Model, tea.Cmd) {
 
 func (m *Model) syncFocusForActiveView() tea.Cmd {
 	m.produce.blurAll()
-	m.chef.blurAll()
 	m.config.blurAll()
 
 	switch m.activeView {
 	case ViewProduce:
 		return m.produce.syncFocus()
-	case ViewChef:
-		return m.chef.syncFocus()
 	case ViewConfig:
 		return m.config.syncFocus()
 	}
@@ -649,8 +627,6 @@ func (m Model) isEditingTextInput() bool {
 	switch m.activeView {
 	case ViewProduce:
 		return m.produce.isTextFocused()
-	case ViewChef:
-		return m.chef.isTextFocused()
 	case ViewConfig:
 		return m.config.isTextFocused()
 	}
@@ -664,9 +640,6 @@ func (m *Model) applyPostRunHook(h postRunHook) {
 		m.config = newConfigViewState(m.sys, m.cfg)
 		m.produce.applyConfigDefaults(m.cfg)
 		m.install.anonymous = m.cfg.Anonymous
-	case hookReloadChef:
-		m.sys = ProbeSystemStatus(m.opts.EggsBin, m.opts.ChefBin)
-		m.chef.reload(m.sys)
 	case hookReloadAll:
 		m.reloadAllExternalState()
 	}
@@ -674,19 +647,18 @@ func (m *Model) applyPostRunHook(h postRunHook) {
 }
 
 func (m *Model) reloadAllExternalState() {
-	m.sys = ProbeSystemStatus(m.opts.EggsBin, m.opts.ChefBin)
+	m.sys = ProbeSystemStatus(m.opts.EggsBin)
 	m.cfg = ProbeEggsConfig(m.sys)
 	m.config = newConfigViewState(m.sys, m.cfg)
 	m.produce.applyConfigDefaults(m.cfg)
 	m.install = newInstallViewState(m.sys, m.cfg)
-	m.chef.reload(m.sys)
 	m.syncFocusForActiveView()
 }
 
 // --- RENDERING LIPGLOSS (STILE CLASSICO KRILL CON CORNICE ARROTONDATA) ---
 
 func (m Model) windowWidth() int {
-	w := m.termWidth - 4
+	w := m.termWidth - 2
 	if w < wizMinWindowWidth {
 		w = wizMinWindowWidth
 	}
@@ -720,8 +692,6 @@ func (m Model) View() string {
 			body = m.renderProduceView()
 		case ViewInstall:
 			body = m.renderInstallView()
-		case ViewChef:
-			body = m.renderChefView()
 		case ViewConfig:
 			body = m.renderConfigView()
 		case ViewLogs:
@@ -776,10 +746,6 @@ func (m Model) renderHeaderAndTabs() string {
 	if !m.sys.EggsFound {
 		eggsInfo = wizRedText.Render("eggs:" + failIcon)
 	}
-	chefInfo := wizGreen.Render("chef:" + okIcon)
-	if !m.sys.ChefFound {
-		chefInfo = wizDim.Render("chef:n/a")
-	}
 	privInfo := wizCyan.Render("root")
 	if m.sys.EUID != 0 {
 		privInfo = wizDim.Render("priv:" + orFallback(m.sys.Elevator, "user"))
@@ -797,14 +763,13 @@ func (m Model) renderHeaderAndTabs() string {
 		}
 	}
 
-	sysHeader := fmt.Sprintf("%s (%s)%s%s · %s · %s · %s · %s",
+	sysHeader := fmt.Sprintf("%s (%s)%s%s · %s · %s · %s",
 		wizCyan.Render(m.sys.Distro),
 		wizCyan.Render(m.sys.Arch),
 		wizDim.Render(fwPart),
 		wizDim.Render(drvPart),
 		envLabel,
 		eggsInfo,
-		chefInfo,
 		privInfo,
 	)
 
@@ -823,7 +788,6 @@ func (m Model) renderHeaderAndTabs() string {
 	}{
 		{ViewProduce, "Produce"},
 		{ViewInstall, installLabel},
-		{ViewChef, "Chef"},
 		{ViewConfig, "Config"},
 		{ViewLogs, logsLabel},
 	}
