@@ -12,6 +12,7 @@ import (
 
 	"penguins-eggs/src/config"
 	"penguins-eggs/src/krill"
+	"penguins-eggs/src/ovary"
 )
 
 const (
@@ -32,11 +33,12 @@ func runExport(args []string) int {
 	switch sub {
 	case "iso":
 		fs := flag.NewFlagSet("export iso", flag.ContinueOnError)
-		clean := fs.Bool("clean", false, "Clean old matching ISOs on remote server before exporting")
+		clean := fs.Bool("clean", false, "Clean old matching ISOs (same distro/codename/host/arch) on remote server before exporting")
 		host := fs.String("host", defaultExportHost, "Remote SSH user@host")
 		dest := fs.String("dest", defaultExportIsoDest, "Remote destination directory")
+		prefix := fs.String("prefix", "", "Optional custom ISO prefix override (default: custom.yaml iso_prefix or auto egg-of-<distro>-<codename>-<host>)")
 		fs.Usage = func() {
-			fmt.Println("Usage:\n  eggs export iso [--clean] [--host root@192.168.1.2] [--dest /var/lib/vz/template/iso/]")
+			fmt.Println("Usage:\n  eggs export iso [--clean] [--host root@192.168.1.2] [--dest /var/lib/vz/template/iso/] [--prefix custom]")
 			fs.PrintDefaults()
 		}
 		if err := fs.Parse(rest); err != nil {
@@ -45,7 +47,7 @@ func runExport(args []string) int {
 			}
 			return 2
 		}
-		if err := exportLatestISO(*host, *dest, *clean); err != nil {
+		if err := exportLatestISO(*host, *dest, *prefix, *clean); err != nil {
 			fmt.Fprintf(os.Stderr, "Errore export iso: %v\n", err)
 			return 1
 		}
@@ -128,35 +130,20 @@ Available Commands:
   pkg         Export the self-contained eggs executable to Proxmox`)
 }
 
-func exportLatestISO(remoteHost, remoteDir string, clean bool) error {
+func exportLatestISO(remoteHost, remoteDir, prefixOverride string, clean bool) error {
 	cfg := config.Load(krill.HasCalamaresBinary())
-	prefix := cfg.ISOPrefix
-	if prefix == "" {
-		prefix = "egg-of"
-	}
-	pattern := prefix + "-*.iso"
-
-	searchDirs := []string{defaultWorkDir}
-	if cfg.WorkDir != "" && cfg.WorkDir != defaultWorkDir {
-		searchDirs = append([]string{cfg.WorkDir}, searchDirs...)
-	}
-	if cfg.TargetDir != "" {
-		searchDirs = append(searchDirs, cfg.TargetDir)
+	effectivePrefix := strings.TrimSpace(prefixOverride)
+	if effectivePrefix == "" {
+		effectivePrefix = strings.TrimSpace(cfg.ISOPrefix)
 	}
 
-	var latestFile string
-	var latestTime time.Time
-	for _, d := range searchDirs {
-		matches, _ := filepath.Glob(filepath.Join(d, pattern))
-		for _, m := range matches {
-			if st, err := os.Stat(m); err == nil && !st.IsDir() && st.ModTime().After(latestTime) {
-				latestTime = st.ModTime()
-				latestFile = m
-			}
-		}
-	}
-	if latestFile == "" {
-		return fmt.Errorf("nessuna ISO trovata con pattern %q in %v", pattern, searchDirs)
+	hostID := ovary.DetectHostIdentity("/")
+	pattern := ovary.FormatISOSearchPattern(hostID, effectivePrefix)
+	searchDirs := collectISOSearchDirs(cfg)
+
+	latestFile, err := findLatestLocalISO(searchDirs, pattern)
+	if err != nil {
+		return err
 	}
 
 	fmt.Printf("==> Ultima ISO rilevata: %s\n", latestFile)
@@ -168,9 +155,9 @@ func exportLatestISO(remoteHost, remoteDir string, clean bool) error {
 	}()
 
 	if clean {
-		rmTarget := strings.TrimRight(remoteDir, "/") + "/" + pattern
-		fmt.Printf("==> Pulizia versioni precedenti su %s (%s)...\n", remoteHost, rmTarget)
-		_ = exec.Command("ssh", "-o", "ControlPath="+socketPath, remoteHost, "rm -f "+rmTarget).Run()
+		displayTarget, rmCmd := buildRemoteCleanISOCommand(remoteDir, pattern)
+		fmt.Printf("==> Pulizia versioni precedenti su %s (%s)...\n", remoteHost, displayTarget)
+		_ = exec.Command("ssh", "-o", "ControlPath="+socketPath, remoteHost, rmCmd).Run()
 	}
 
 	fmt.Printf("==> Trasferimento %s -> %s:%s...\n", filepath.Base(latestFile), remoteHost, remoteDir)
@@ -182,6 +169,69 @@ func exportLatestISO(remoteHost, remoteDir string, clean bool) error {
 	}
 	fmt.Println("==> Export ISO completato con successo.")
 	return nil
+}
+
+func collectISOSearchDirs(cfg config.Settings) []string {
+	var dirs []string
+	addUnique := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		clean := filepath.Clean(p)
+		for _, existing := range dirs {
+			if existing == clean {
+				return
+			}
+		}
+		dirs = append(dirs, clean)
+	}
+	addUnique(cfg.WorkDir)
+	addUnique(defaultWorkDir)
+	addUnique(cfg.TargetDir)
+	return dirs
+}
+
+func findLatestLocalISO(searchDirs []string, pattern string) (string, error) {
+	var latestFile string
+	var latestTime time.Time
+	for _, d := range searchDirs {
+		matches, _ := filepath.Glob(filepath.Join(d, pattern))
+		for _, m := range matches {
+			if st, err := os.Stat(m); err == nil && !st.IsDir() && (latestFile == "" || st.ModTime().After(latestTime)) {
+				latestTime = st.ModTime()
+				latestFile = m
+			}
+		}
+	}
+	if latestFile == "" {
+		return "", fmt.Errorf("nessuna ISO trovata con pattern %q in %v", pattern, searchDirs)
+	}
+	return latestFile, nil
+}
+
+func buildRemoteCleanISOCommand(remoteDir, pattern string) (displayTarget string, sshCmd string) {
+	cleanDir := strings.TrimRight(strings.TrimSpace(remoteDir), "/")
+	if cleanDir == "" {
+		cleanDir = strings.TrimRight(defaultExportIsoDest, "/")
+	}
+	displayTarget = cleanDir + "/" + pattern
+	quotedDir := shellQuoteLiteralPath(cleanDir)
+	return displayTarget, "rm -f " + quotedDir + "/" + pattern
+}
+
+func shellQuoteLiteralPath(p string) string {
+	safe := true
+	for _, r := range p {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '/' || r == '.' || r == '_' || r == '-') {
+			safe = false
+			break
+		}
+	}
+	if safe && p != "" {
+		return p
+	}
+	return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
 }
 
 func resolveEggsBinary(explicitPath string) (string, error) {

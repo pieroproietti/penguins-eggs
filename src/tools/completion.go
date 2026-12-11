@@ -220,7 +220,7 @@ _eggs_completions() {
             fi
             case "${subcmd}" in
                 iso)
-                    COMPREPLY=( $(compgen -W "--clean --host --dest --help -h" -- "${cur}") )
+                    COMPREPLY=( $(compgen -W "--clean --host --dest --prefix --help -h" -- "${cur}") )
                     ;;
                 pkg)
                     COMPREPLY=( $(compgen -W "--clean --host --dest --bin --help -h" -- "${cur}") )
@@ -375,7 +375,7 @@ _eggs() {
                 _values 'export subcommand' iso pkg log
             else
                 case "${words[3]}" in
-                    iso) _arguments '--clean[Remove previous ISOs]' '--host[Remote SSH host]:host:' '--dest[Remote destination]:dir:' ;;
+                    iso) _arguments '--clean[Remove previous matching ISOs]' '--host[Remote SSH host]:host:' '--dest[Remote destination]:dir:' '--prefix[Custom ISO prefix]:prefix:' ;;
                     pkg) _arguments '--clean[Remove previous binaries]' '--host[Remote SSH host]:host:' '--dest[Remote destination]:dir:' '--bin[Local eggs binary]:file:_files' ;;
                     log) _arguments '--user[SSH user]:user:' '--ip[Remote IP]:ip:' '--dir[Remote directory]:dir:' ;;
                 esac

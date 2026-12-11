@@ -20,7 +20,7 @@ type ProduceOptions struct {
 	WorkDir          string           // Default: "/home/eggs"
 	TargetDir        string           // Directory esterna opzionale per isodir e file .iso
 	OutputISO        string           // Percorso file .iso finale (se vuoto, generato in TargetDir o WorkDir)
-	Prefix           string           // Prefisso nome ISO (default: "egg-of")
+	Prefix           string           // Prefisso personalizzato opzionale (se vuoto: auto egg-of-<distro>-<codename>-<host>-...)
 	VolumeLabel      string           // Label ISO9660 (default: "EGGS_LIVE")
 	Mode             sys.RemasterMode // standard (default), clone o crypted
 	Compression      string           // zstd (default), xz, gzip
@@ -96,13 +96,9 @@ func Preflight(opts ProduceOptions) (*PreflightReport, error) {
 
 	outISO := strings.TrimSpace(opts.OutputISO)
 	if outISO == "" {
-		prefix := strings.TrimSpace(opts.Prefix)
-		if prefix == "" {
-			prefix = "egg-of"
-		}
-		distroID := readDistroID("/")
-		stamp := time.Now().Format("2006-01-02_1504")
-		outISO = filepath.Join(snapshotDir, fmt.Sprintf("%s-%s-%s.iso", prefix, distroID, stamp))
+		hostID := DetectHostIdentity("/")
+		isoName := FormatISOName(hostID, opts.Prefix, opts.Mode, time.Now())
+		outISO = filepath.Join(snapshotDir, isoName)
 	}
 
 	bootCfg := profile.BootConfig(volLabel)
@@ -461,20 +457,6 @@ func checkRequiredHostTools(mode sys.RemasterMode) error {
 	return nil
 }
 
-func readDistroID(rootDir string) string {
-	raw, err := os.ReadFile(filepath.Join(rootDir, "etc/os-release"))
-	if err == nil {
-		for _, ln := range strings.Split(string(raw), "\n") {
-			if strings.HasPrefix(ln, "ID=") {
-				id := strings.Trim(strings.TrimPrefix(ln, "ID="), "\"'")
-				if id != "" {
-					return id
-				}
-			}
-		}
-	}
-	return "linux"
-}
 
 func printPreflightSummary(r *PreflightReport, opts ProduceOptions) {
 	bootSrc := r.BootDir

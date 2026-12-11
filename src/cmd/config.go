@@ -10,6 +10,8 @@ import (
 
 	"penguins-eggs/src/config"
 	"penguins-eggs/src/krill"
+	"penguins-eggs/src/ovary"
+	"penguins-eggs/src/sys"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -122,10 +124,15 @@ func runConfig(args []string) int {
 	return 0
 }
 
+func autoISOPrefixLabel() string {
+	auto := strings.TrimRight(ovary.FormatISOPrefix(ovary.DetectHostIdentity("/"), "", sys.ModeStandard), "-")
+	return fmt.Sprintf("(auto: %s)", auto)
+}
+
 func printConfigSummary(s config.Settings) {
 	prefix := s.ISOPrefix
 	if prefix == "" {
-		prefix = "(default: egg-of)"
+		prefix = autoISOPrefixLabel()
 	}
 	fmt.Printf("=== Configurazione penguins-eggs (%s) ===\n", config.CustomYAMLPath)
 	fmt.Printf("WorkDir:          %s\n", s.WorkDir)
@@ -462,7 +469,7 @@ func (m configModel) viewSettings() string {
 			val = m.inputs[2].View()
 		case cfgFieldISOPrefix:
 			if m.inputs[3].Value() == "" && m.focus != cfgFieldISOPrefix {
-				val = cfgDim.Render("(auto: egg-of)")
+				val = cfgDim.Render(autoISOPrefixLabel())
 			} else {
 				val = m.inputs[3].View()
 			}

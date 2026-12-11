@@ -4,8 +4,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"penguins-eggs/src/config"
+	"penguins-eggs/src/ovary"
 )
 
 func TestDispatchSubcommands(t *testing.T) {
@@ -182,5 +184,51 @@ func TestConfigBubbleTeaModelTabs(t *testing.T) {
 	built := m.buildSettings()
 	if built.User != "artisan" || built.CompressionAlgo != "zstd" || built.Installer != "krill" {
 		t.Fatalf("buildSettings inatteso: %+v", built)
+	}
+}
+
+func TestExportISOSearchAndRemoteCleanScoping(t *testing.T) {
+	workDir := t.TempDir()
+	hostID := ovary.HostIdentity{
+		Distro:   "debian",
+		Codename: "trixie",
+		Hostname: "colibri",
+		Arch:     "amd64",
+	}
+	pattern := ovary.FormatISOSearchPattern(hostID, "")
+
+	// Crea ISO di altri host/distro più recenti: NON devono essere selezionate
+	otherHostISO := filepath.Join(workDir, "egg-of-debian-trixie-naked-amd64-2026-12-11_0959.iso")
+	otherDistroISO := filepath.Join(workDir, "egg-of-ubuntu-noble-colibri-amd64-2026-12-11_0959.iso")
+	oldMatchingISO := filepath.Join(workDir, "egg-of-debian-trixie-colibri-amd64-2026-12-10_0800.iso")
+	newMatchingCloneISO := filepath.Join(workDir, "egg-of-debian-trixie-colibri-clone-amd64-2026-12-11_0853.iso")
+
+	for _, f := range []string{otherHostISO, otherDistroISO, oldMatchingISO, newMatchingCloneISO} {
+		if err := os.WriteFile(f, []byte("iso"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	now := time.Now()
+	_ = os.Chtimes(oldMatchingISO, now.Add(-2*time.Hour), now.Add(-2*time.Hour))
+	_ = os.Chtimes(newMatchingCloneISO, now.Add(-1*time.Hour), now.Add(-1*time.Hour))
+	_ = os.Chtimes(otherHostISO, now, now)
+	_ = os.Chtimes(otherDistroISO, now, now)
+
+	gotLatest, err := findLatestLocalISO([]string{workDir}, pattern)
+	if err != nil {
+		t.Fatalf("findLatestLocalISO fallita: %v", err)
+	}
+	if gotLatest != newMatchingCloneISO {
+		t.Errorf("findLatestLocalISO = %q, atteso %q", gotLatest, newMatchingCloneISO)
+	}
+
+	displayTarget, rmCmd := buildRemoteCleanISOCommand("/var/lib/vz/template/iso/", pattern)
+	wantTarget := "/var/lib/vz/template/iso/egg-of-debian-trixie-colibri*-amd64-*.iso"
+	if displayTarget != wantTarget {
+		t.Errorf("displayTarget = %q, atteso %q", displayTarget, wantTarget)
+	}
+	if rmCmd != "rm -f "+wantTarget {
+		t.Errorf("rmCmd = %q, atteso %q", rmCmd, "rm -f "+wantTarget)
 	}
 }

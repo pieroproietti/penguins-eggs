@@ -30,9 +30,6 @@ func runProduce(args []string) int {
 		defWork = defaultWorkDir
 	}
 	defPrefix := cfg.ISOPrefix
-	if defPrefix == "" {
-		defPrefix = "egg-of"
-	}
 	defAlgo := cfg.CompressionAlgo
 	if defAlgo == "" {
 		defAlgo = "zstd"
@@ -50,8 +47,8 @@ func runProduce(args []string) int {
 	pathAlias := fs.String("path", "", "Alias for --work-dir")
 	targetDir := fs.String("target-dir", cfg.TargetDir, "Optional external target directory for isodir and final ISO")
 	targetShort := fs.String("t", "", "Alias for --target-dir")
-	outputISO := fs.String("output", "", "Explicit output .iso path (default: <work-dir>/<prefix>-<distro>-<timestamp>.iso)")
-	prefix := fs.String("prefix", defPrefix, "ISO filename prefix")
+	outputISO := fs.String("output", "", "Explicit output .iso path (default: <work-dir>/egg-of-<distro>-<codename>-<host>-<arch>-<timestamp>.iso)")
+	prefix := fs.String("prefix", defPrefix, "Custom ISO filename prefix override (default: auto egg-of-<distro>-<codename>-<host>[-mode]-<arch>)")
 	volumeLabel := fs.String("label", "EGGS_LIVE", "ISO9660 volume label")
 	compression := fs.String("compression", defAlgo, "SquashFS compression algorithm (zstd, xz, gzip)")
 	clone := fs.Bool("clone", false, "Clone mode: preserve host users and /home")

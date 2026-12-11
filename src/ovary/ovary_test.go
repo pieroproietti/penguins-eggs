@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"penguins-eggs/src/sys"
 )
@@ -458,5 +459,91 @@ func TestSquashfsExcludesHostCensusButPreservesParentID(t *testing.T) {
 	}
 	if strings.Contains(content, "parent-id") {
 		t.Errorf("excludes.list NON deve escludere parent-id (necessario per lineage nello SquashFS):\n%s", content)
+	}
+}
+
+func TestCanonicalISONamingAndSearchPattern(t *testing.T) {
+	stamp := time.Date(2026, 12, 11, 8, 53, 0, 0, time.UTC)
+
+	// 1. Debian con VERSION_CODENAME (standard, clone, crypted)
+	debRoot := t.TempDir()
+	writeFakeFiles(t, debRoot, map[string]string{
+		"etc/os-release": "ID=debian\nVERSION_ID=\"13\"\nVERSION_CODENAME=trixie\n",
+		"etc/hostname":   "colibri\n",
+	})
+	debID := DetectHostIdentity(debRoot)
+	debID.Arch = "amd64"
+
+	if got := FormatISOName(debID, "", sys.ModeStandard, stamp); got != "egg-of-debian-trixie-colibri-amd64-2026-12-11_0853.iso" {
+		t.Errorf("standard ISO name = %q", got)
+	}
+	if got := FormatISOName(debID, "", sys.ModeClone, stamp); got != "egg-of-debian-trixie-colibri-clone-amd64-2026-12-11_0853.iso" {
+		t.Errorf("clone ISO name = %q", got)
+	}
+	if got := FormatISOName(debID, "", sys.ModeCrypted, stamp); got != "egg-of-debian-trixie-colibri-crypted-amd64-2026-12-11_0853.iso" {
+		t.Errorf("crypted ISO name = %q", got)
+	}
+
+	debPattern := FormatISOSearchPattern(debID, "")
+	if debPattern != "egg-of-debian-trixie-colibri*-amd64-*.iso" {
+		t.Fatalf("search pattern = %q, atteso %q", debPattern, "egg-of-debian-trixie-colibri*-amd64-*.iso")
+	}
+
+	mustMatch := []string{
+		"egg-of-debian-trixie-colibri-amd64-2026-12-11_0853.iso",
+		"egg-of-debian-trixie-colibri-clone-amd64-2026-12-11_0853.iso",
+		"egg-of-debian-trixie-colibri-crypted-amd64-2026-12-11_0853.iso",
+	}
+	for _, name := range mustMatch {
+		if ok, err := filepath.Match(debPattern, name); err != nil || !ok {
+			t.Errorf("pattern %q doveva intercettare %q", debPattern, name)
+		}
+	}
+
+	mustNotMatch := []string{
+		"egg-of-debian-trixie-naked-amd64-2026-12-11_0853.iso",
+		"egg-of-debian-bookworm-colibri-amd64-2026-12-11_0853.iso",
+		"egg-of-ubuntu-noble-colibri-amd64-2026-12-11_0853.iso",
+		"egg-of-debian-trixie-colibri-arm64-2026-12-11_0853.iso",
+	}
+	for _, name := range mustNotMatch {
+		if ok, _ := filepath.Match(debPattern, name); ok {
+			t.Errorf("pattern %q NON doveva intercettare %q (rischio cancellazione errata con --clean)", debPattern, name)
+		}
+	}
+
+	// 2. Fedora senza VERSION_CODENAME -> fallback su VERSION_ID
+	fedRoot := t.TempDir()
+	writeFakeFiles(t, fedRoot, map[string]string{
+		"etc/os-release": "ID=fedora\nVERSION_ID=44\n",
+		"etc/hostname":   "naked\n",
+	})
+	fedID := DetectHostIdentity(fedRoot)
+	fedID.Arch = "amd64"
+	if got := FormatISOName(fedID, "", sys.ModeStandard, stamp); got != "egg-of-fedora-44-naked-amd64-2026-12-11_0853.iso" {
+		t.Errorf("fedora ISO name = %q", got)
+	}
+
+	// 3. Rolling senza VERSION_CODENAME né VERSION_ID (es. Arch pura)
+	archRoot := t.TempDir()
+	writeFakeFiles(t, archRoot, map[string]string{
+		"etc/os-release": "ID=arch\n",
+		"etc/hostname":   "naked\n",
+	})
+	archID := DetectHostIdentity(archRoot)
+	archID.Arch = "amd64"
+	if got := FormatISOName(archID, "", sys.ModeStandard, stamp); got != "egg-of-arch-naked-amd64-2026-12-11_0853.iso" {
+		t.Errorf("arch ISO name = %q", got)
+	}
+	if gotPat := FormatISOSearchPattern(archID, ""); gotPat != "egg-of-arch-naked*-amd64-*.iso" {
+		t.Errorf("arch search pattern = %q", gotPat)
+	}
+
+	// 4. Custom prefix esplicito (custom.yaml iso_prefix o --prefix)
+	if got := FormatISOName(debID, "my-custom", sys.ModeStandard, stamp); got != "my-custom-2026-12-11_0853.iso" {
+		t.Errorf("custom prefix ISO name = %q", got)
+	}
+	if gotPat := FormatISOSearchPattern(debID, "my-custom"); gotPat != "my-custom-*.iso" {
+		t.Errorf("custom search pattern = %q", gotPat)
 	}
 }
