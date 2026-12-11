@@ -2,6 +2,8 @@
 
 # --- Binaries ---
 /eggs
+/chef
+/dist/
 oa/oa
 coa/coa
 

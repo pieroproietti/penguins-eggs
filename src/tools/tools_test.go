@@ -130,6 +130,15 @@ func TestBashCompletionScriptExecution(t *testing.T) {
 	if got := runComplete("eggs", "sysinstall", "kr"); !strings.Contains(got, "krill") {
 		t.Errorf("completion 'eggs sysinstall kr' non contiene krill: %q", got)
 	}
+	if got := runComplete("eggs", "completion", ""); !strings.Contains(got, "bash") || !strings.Contains(got, "zsh") || !strings.Contains(got, "fish") {
+		t.Errorf("completion 'eggs completion' non contiene bash/zsh/fish: %q", got)
+	}
+	if got := runComplete("eggs", "completion", "--"); !strings.Contains(got, "--install") || !strings.Contains(got, "--root") {
+		t.Errorf("completion 'eggs completion --' non contiene --install/--root: %q", got)
+	}
+	if got := runComplete("eggs", "completion", "--install", "--root", "/tmp", ""); !strings.Contains(got, "bash") || !strings.Contains(got, "fish") {
+		t.Errorf("completion 'eggs completion --install --root /tmp' non propone le shell: %q", got)
+	}
 
 	// 3. Flag e valori enum (--compression, --crypted, --fstype)
 	if got := runComplete("eggs", "produce", "--comp"); !strings.Contains(got, "--compression") {

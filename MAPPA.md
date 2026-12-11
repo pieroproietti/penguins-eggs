@@ -1,11 +1,14 @@
 # Mappa per dominio operativo di `penguins-eggs` (Go)
 
-La codebase è organizzata secondo il vocabolario operativo storico di **penguins-eggs** (`ovary`, `krill`, `census`, `detect`, `sys`, `cmd`), con un grafo di dipendenze lineare (`sys`/`config` → `detect`/`census` → `krill` → `ovary` → `cmd`):
+La codebase è organizzata secondo il vocabolario operativo storico di **penguins-eggs** (`ovary`, `krill`, `chef`, `census`, `detect`, `sys`, `cmd`), con due eseguibili statici indipendenti e disaccoppiati (`eggs` in `src/cmd/` e `chef` in `src/cmd/chef/`):
+
+- Grafo `eggs`: `sys`/`config` → `detect`/`census` → `krill` → `ovary` → `cmd` (`eggs`)
+- Grafo `chef`: `sys` → `detect` → `chef` → `cmd/chef` (`chef`)
 
 ```text
 src/
-├── cmd/                  # Solo i comandi CLI (1 file per comando)
-│   ├── main.go           # Entrypoint, versione, help globale e dispatch
+├── cmd/                  # Comandi CLI di eggs (1 file per comando) ed entrypoint separato chef/
+│   ├── main.go           # Entrypoint di eggs, versione, help globale e dispatch
 │   ├── detect.go         # Diagnostica driver, BootParams, stato live, rete e storage
 │   ├── produce.go        # Produzione ISO live (--clone, --crypted) e prerequisiti
 │   ├── sysinstall.go     # Installazione su disco (Calamares GUI o Krill TUI/unattended)
@@ -18,7 +21,18 @@ src/
 │   ├── completion.go     # Autocompletamento shell (bash, zsh, fish)
 │   ├── adapt.go          # Adattamento risoluzione video in VM
 │   ├── mcp.go            # Gestione server Model Context Protocol per agenti AI
-│   └── tui.go            # Primitive TUI condivise per i menu CLI
+│   ├── tui.go            # Primitive TUI condivise per i menu CLI
+│   └── chef/             # Entrypoint CLI autonomo del binario separato `chef`
+│       ├── main.go       # Dispatch CLI indipendente (list, show, cook, get, completion, version)
+│       ├── commands.go   # Implementazione comandi e output strutturato --json / --names
+│       └── completion.go # Comando CLI `chef completion` (bash, zsh, fish e --install)
+│
+├── chef/                 # Motore dichiarativo delle ricette YAML (dipende solo da detect e sys)
+│   ├── types.go          # Strutture dati per ricette, step, variabili, JSON e validazione
+│   ├── yaml.go           # Parser YAML pure-Go zero-dependency (mappe, liste, block scalar | / >)
+│   ├── loader.go         # Caricamento ricette da path locale, dispense di sistema/utente e Git/HTTP
+│   ├── engine.go         # Esecuzione sequenziale e idempotente su host o target --root (chroot/liveroot)
+│   └── completion.go     # Generatore e installer completamenti shell (bash, zsh, fish) per chef
 │
 ├── ovary/                # Tutto ciò che "cova" e crea la ISO
 │   ├── ovary.go          # Il flusso principale dei 7 step (Preflight, Produce, Destroy)
@@ -45,12 +59,14 @@ src/
 │   ├── pkg_pacman.go     # Pacman (Arch, Manjaro, Garuda, CachyOS)
 │   ├── pkg_dnf.go        # DNF / rpm (Fedora, RHEL, Rocky, AlmaLinux)
 │   ├── pkg_zypper.go     # Zypper / rpm (openSUSE)
+│   ├── pkg_apk.go        # APK (Alpine Linux)
 │   ├── init_liveboot.go  # Initramfs live-boot (Debian, Devuan)
 │   ├── init_casper.go    # Initramfs casper (Ubuntu, Mint)
 │   ├── init_openkylin.go # Initramfs openKylin
 │   ├── init_archiso.go   # Initramfs archiso (Arch)
 │   ├── init_miso.go      # Initramfs miso (Manjaro)
 │   ├── init_mkinitcpio.go # Motore comune mkinitcpio live con isolamento drop-in
+│   ├── init_alpine.go    # Initramfs mkinitfs Alpine
 │   ├── init_dracut.go    # Initramfs dracut dmsquash-live (Fedora, openSUSE, Garuda)
 │   └── selinux.go        # Rilevamento SELinux cross-distro e parametri boot live
 │

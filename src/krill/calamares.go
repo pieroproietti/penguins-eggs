@@ -153,7 +153,7 @@ func RunCalamares(opts CalamaresOptions) error {
 }
 
 func writeCalamaresBranding(rootDir, brandingDir string, defaults SystemDefaults, appVer string) error {
-	// Applica eventuali asset di branding preinstallati sul sistema o da un costume
+	// Applica eventuali asset di branding preinstallati sul sistema o da una ricetta chef
 	for _, cand := range []string{
 		filepath.Join(rootDir, "etc/penguins-eggs.d/branding.default/calamares/branding"),
 		filepath.Join(rootDir, "etc/penguins-eggs.d/branding/calamares/branding"),

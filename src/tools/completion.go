@@ -139,10 +139,18 @@ _eggs_completions() {
             ;;
 
         completion)
+            local has_shell=""
+            for (( i=1; i < COMP_CWORD; i++ )); do
+                case "${COMP_WORDS[i]}" in
+                    bash|zsh|fish) has_shell=1 ;;
+                esac
+            done
             if [[ "${cur}" == -* ]]; then
-                COMPREPLY=( $(compgen -W "--install --help -h" -- "${cur}") )
-            elif [[ -z "${subcmd}" ]]; then
+                COMPREPLY=( $(compgen -W "--install --root --help -h" -- "${cur}") )
+            elif [[ -z "${has_shell}" ]]; then
                 COMPREPLY=( $(compgen -W "bash zsh fish" -- "${cur}") )
+            else
+                COMPREPLY=( $(compgen -W "--install --root --help -h" -- "${cur}") )
             fi
             return 0
             ;;
@@ -318,7 +326,12 @@ _eggs() {
 
     case "${words[2]}" in
         completion)
-            _values 'shell' bash zsh fish --install --help
+            _arguments \
+                '--install[Install completion files system-wide under /usr/share/]' \
+                '--root[Target root directory for --install]:dir:_files -/' \
+                '--help[Show help]' \
+                '-h[Show help]' \
+                '1:shell:(bash zsh fish)'
             ;;
         config)
             _arguments '--show[Print current configuration]' '--help[Show help]'
@@ -433,8 +446,9 @@ complete -c eggs -n "__fish_use_subcommand" -a "version" -d "Print version"
 complete -c eggs -n "__fish_use_subcommand" -a "wizard" -d "Interactive remastering wizard"
 
 # Subcommands
-complete -c eggs -n "__fish_seen_subcommand_from completion" -a "bash zsh fish"
+complete -c eggs -n "__fish_seen_subcommand_from completion; and not __fish_seen_subcommand_from bash zsh fish" -a "bash zsh fish" -d "Target shell"
 complete -c eggs -n "__fish_seen_subcommand_from completion" -l install -d "Install completion scripts system-wide"
+complete -c eggs -n "__fish_seen_subcommand_from completion" -l root -r -a "(__fish_complete_directories)" -d "Target root directory for --install"
 complete -c eggs -n "__fish_seen_subcommand_from config" -l show -d "Print current configuration"
 complete -c eggs -n "__fish_seen_subcommand_from tools; and not __fish_seen_subcommand_from clean grub40 repo skel" -a "clean grub40 repo skel"
 complete -c eggs -n "__fish_seen_subcommand_from repo" -a "add rm"

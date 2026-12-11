@@ -59,7 +59,14 @@ In questo modo basta l'ordine della lista passata a `DetectProfile` per intercet
 ├── testdata/
 │   └── roots/                       # 9 profili filesystem simulati (arch, debian, devuan, fedora, garuda, manjaro, openkylin, opensuse, ubuntu)
 └── src/
-    ├── cmd/                         # Solo i comandi CLI (1 file per comando: main, detect, produce, sysinstall, wizard, ecc.)
+    ├── cmd/                         # Comandi CLI di eggs (main, detect, produce, sysinstall, wizard, ecc.)
+    │   └── chef/                    # Entrypoint CLI autonomo per l'eseguibile indipendente `chef`
+    ├── chef/                        # Motore delle ricette YAML dichiarative (penguins-chef, disaccoppiato da ovary/krill)
+    │   ├── types.go                 # Modello ricette, ingredienti/step, variabili, JSON e validazione
+    │   ├── yaml.go                  # Parser YAML pure-Go zero-dependency
+    │   ├── loader.go                # Caricamento ricette locali, /etc/penguins-chef/recipes e repo Git/HTTP
+    │   ├── engine.go                # Esecuzione sequenziale e idempotente su host o target --root
+    │   └── completion.go            # Autocompletamento shell (bash, zsh, fish) e installazione di sistema
     ├── ovary/                       # Tutto ciò che "cova" e crea la ISO
     │   ├── ovary.go                 # Flusso principale dei 7 step (Preflight, Produce, Destroy)
     │   ├── prerequisites.go         # Verifica e auto-installazione guidata ([S/n] o -y) dei pacchetti mancanti
@@ -117,11 +124,14 @@ sudo go run ./src/cmd cleanup /home/eggs
 Verificare il piano di rimasterizzazione (`--dry-run`), controllare i prerequisiti o produrre una ISO live avviabile (su macchine vergini `eggs` propone di installare i soli pacchetti mancanti, oppure li installa direttamente con `-y` rendendo superflui i pacchetti `.deb`/`.rpm`):
 
 ```bash
-CGO_ENABLED=0 go build -o eggs ./src/cmd
+make                        # Compila i binari statici indipendenti ./eggs e ./chef (CGO_ENABLED=0)
+make build-all              # Cross-compila eggs e chef statici per linux/amd64, linux/arm64 e linux/riscv64
 ./eggs prerequisites
 ./eggs produce --dry-run
-sudo ./eggs produce        # Chiede conferma [S/n] se mancano pacchetti
-sudo ./eggs produce -y     # Non interattivo (ideale per VM vergini e CI)
+sudo ./eggs produce         # Chiede conferma [S/n] se mancano pacchetti
+sudo ./eggs produce -y      # Non interattivo (ideale per VM vergini e CI)
+./chef list --json          # Elenca le ricette YAML disponibili in formato JSON
+./chef cook <ricetta> --dry-run
 ```
 
 Eseguire la suite di test su tutte le distribuzioni simulate e verificare la pulizia statica:
