@@ -21,7 +21,8 @@ type ProduceOptions struct {
 	TargetDir        string           // Directory esterna opzionale per isodir e file .iso
 	OutputISO        string           // Percorso file .iso finale (se vuoto, generato in TargetDir o WorkDir)
 	Prefix           string           // Prefisso personalizzato opzionale (se vuoto: auto egg-of-<distro>-<codename>-<host>-...)
-	VolumeLabel      string           // Label ISO9660 (default: "EGGS_LIVE")
+	VolumeLabel      string           // VolID ISO9660 dinamico (se vuoto: generato da distro/hostname, max 32 char)
+	IsoUUID          string           // UUID v4 univoco della singola build (se vuoto: generato all'avvio di Produce)
 	Mode             sys.RemasterMode // standard (default), clone o crypted
 	Compression      string           // zstd (default), xz, gzip
 	CompressionLevel int              // Livello compressione zstd (default: 3)
@@ -47,6 +48,7 @@ type PreflightReport struct {
 	IsoDir      string
 	OutputISO   string
 	VolumeLabel string
+	IsoUUID     string
 	BootDir     string
 }
 
@@ -62,9 +64,22 @@ func Preflight(opts ProduceOptions) (*PreflightReport, error) {
 		return nil, err
 	}
 
+	hostID := DetectHostIdentity("/")
+
+	isoUUID := strings.ToLower(strings.TrimSpace(opts.IsoUUID))
+	if !IsValidIsoUUID(isoUUID) {
+		generated, uErr := GenerateIsoUUID()
+		if uErr != nil {
+			return nil, fmt.Errorf("generazione UUID ISO: %w", uErr)
+		}
+		isoUUID = generated
+	}
+
 	volLabel := strings.TrimSpace(opts.VolumeLabel)
 	if volLabel == "" {
-		volLabel = "EGGS_LIVE"
+		volLabel = FormatVolID(hostID, opts.Prefix)
+	} else {
+		volLabel = SanitizeVolID(volLabel)
 	}
 
 	profile, err := detect.DetectProfile("/", detect.DefaultPackageManagers(), detect.DefaultInitramfsDrivers())
@@ -96,7 +111,6 @@ func Preflight(opts ProduceOptions) (*PreflightReport, error) {
 
 	outISO := strings.TrimSpace(opts.OutputISO)
 	if outISO == "" {
-		hostID := DetectHostIdentity("/")
 		isoName := FormatISOName(hostID, opts.Prefix, opts.Mode, time.Now())
 		outISO = filepath.Join(snapshotDir, isoName)
 	}
@@ -114,12 +128,27 @@ func Preflight(opts ProduceOptions) (*PreflightReport, error) {
 		IsoDir:      filepath.Join(snapshotDir, "isodir"),
 		OutputISO:   outISO,
 		VolumeLabel: volLabel,
+		IsoUUID:     isoUUID,
 		BootDir:     ResolveBootloadersDir(),
 	}, nil
 }
 
 // Produce esegue l'intero ciclo di rimasterizzazione live sotto la protezione costante di Eternit.
 func Produce(opts ProduceOptions) error {
+	if !IsValidIsoUUID(strings.TrimSpace(opts.IsoUUID)) {
+		isoUUID, err := GenerateIsoUUID()
+		if err != nil {
+			return fmt.Errorf("generazione UUID ISO: %w", err)
+		}
+		opts.IsoUUID = isoUUID
+	} else {
+		opts.IsoUUID = strings.ToLower(strings.TrimSpace(opts.IsoUUID))
+	}
+	if strings.TrimSpace(opts.VolumeLabel) == "" {
+		opts.VolumeLabel = FormatVolID(DetectHostIdentity("/"), opts.Prefix)
+	} else {
+		opts.VolumeLabel = SanitizeVolID(opts.VolumeLabel)
+	}
 	if opts.Mode == "" {
 		opts.Mode = sys.ModeStandard
 	}
@@ -209,6 +238,9 @@ func Produce(opts ProduceOptions) error {
 	if err := os.MkdirAll(report.IsoDir, 0755); err != nil {
 		return err
 	}
+	if err := WriteIsoDiskMarkers(report.IsoDir, report.IsoUUID, readPrettyName("/")); err != nil {
+		return fmt.Errorf("creazione marcatori .disk: %w", err)
+	}
 
 	// 2. Bootstrap isolato di liveroot (OverlayFS su /usr e /var + copie fisiche /etc e /boot)
 	fmt.Println("==> [1/7] Preparazione ambiente isolato (liveroot + OverlayFS)...")
@@ -282,6 +314,7 @@ func Produce(opts ProduceOptions) error {
 		IsoDir:        report.IsoDir,
 		RootDir:       liveRoot,
 		VolumeLabel:   report.VolumeLabel,
+		IsoUUID:       report.IsoUUID,
 		LiveDir:       report.Boot.LiveDir,
 		InitramfsName: report.Boot.InitramfsName,
 		KernelArgs:    report.Boot.KernelArgs,
@@ -485,6 +518,7 @@ func printPreflightSummary(r *PreflightReport, opts ProduceOptions) {
 		fmt.Printf("Cifratura LUKS2:  %s (%d-bit, %s, %s)\n", norm.Cipher, norm.KeySize, norm.Hash, norm.Pbkdf)
 	}
 	fmt.Printf("WorkDir:          %s\n", r.WorkDir)
-	fmt.Printf("ISO Output:       %s (label: %s)\n", r.OutputISO, r.VolumeLabel)
+	fmt.Printf("ISO UUID:         %s\n", r.IsoUUID)
+	fmt.Printf("ISO Output:       %s (volid: %s)\n", r.OutputISO, r.VolumeLabel)
 	fmt.Println("==================================================")
 }

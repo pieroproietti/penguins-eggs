@@ -128,7 +128,7 @@ func ReadLiveMetadata(rootDir string, squashPath string) LiveMetadata {
 	}
 	if detect.IsDracutSystem(rootDir) {
 		meta.InitramfsDriver = "dracut"
-	} else if st, err := os.Stat(filepath.Join(rootDir, "run/initramfs/live")); err == nil && st.IsDir() {
+	} else if medium := DetectLiveMediumAt(rootDir); strings.HasSuffix(filepath.ToSlash(medium), "/run/initramfs/live") {
 		meta.InitramfsDriver = "dracut"
 	}
 	return meta
@@ -149,29 +149,31 @@ func detectFallbackLiveUser(rootDir string) string {
 	return "live"
 }
 
+// DetectLiveMedium rileva dinamicamente il mountpoint del supporto live attivo su "/".
+func DetectLiveMedium() string {
+	return sys.DetectLiveMedium()
+}
+
+// DetectLiveMediumAt verifica in sequenza i mountpoint live sotto rootDir
+// (/run/live/medium, /lib/live/mount/medium, /run/initramfs/live, /run/archiso/bootmnt, /run/miso/bootmnt, ...)
+// controllando la presenza di /.disk/info o /live/filesystem.squashfs.
+func DetectLiveMediumAt(rootDir string) string {
+	return sys.DetectLiveMediumAt(rootDir)
+}
+
 // IsLive restituisce true quando il processo gira dentro una sessione live.
 func IsLive() bool {
 	return IsLiveAt("/")
 }
 
-// IsLiveAt verifica la presenza dei mount point tipici dei 6 stack initramfs live sotto rootDir.
+// IsLiveAt verifica dinamicamente se sotto rootDir è montato un medium live valido
+// (con /.disk/info o /live/filesystem.squashfs) oppure un container cifrato BELL.
 func IsLiveAt(rootDir string) bool {
 	if rootDir == "" {
 		rootDir = "/"
 	}
-	liveDirs := []string{
-		"run/live/medium",       // Debian / Devuan / openKylin (live-boot)
-		"lib/live/mount/medium", // live-boot legacy
-		"cdrom/casper",          // Ubuntu / Linux Mint (casper)
-		"rofs",                  // Ubuntu casper read-only root
-		"run/archiso/bootmnt",   // Arch Linux (archiso)
-		"run/miso/bootmnt",      // Manjaro (miso)
-		"run/initramfs/live",    // Fedora / openSUSE / Garuda (dracut dmsquash-live)
-	}
-	for _, rel := range liveDirs {
-		if st, err := os.Stat(filepath.Join(rootDir, rel)); err == nil && st.IsDir() {
-			return true
-		}
+	if DetectLiveMediumAt(rootDir) != "" {
+		return true
 	}
 	// Sessione live cifrata BELL (--crypted -> /dev/mapper/live-root)
 	if _, err := os.Stat(filepath.Join(rootDir, "dev/mapper/live-root")); err == nil {
@@ -185,39 +187,29 @@ func FindSquashfsPath() (string, error) {
 	return FindSquashfsPathAt("/")
 }
 
-// FindSquashfsPathAt cerca lo SquashFS live sotto rootDir per tutti i driver supportati.
+// FindSquashfsPathAt cerca lo SquashFS live sotto rootDir interrogando prima il medium
+// rilevato dinamicamente e poi tutti i mountpoint candidati delle varie famiglie.
 func FindSquashfsPathAt(rootDir string) (string, error) {
 	if rootDir == "" {
 		rootDir = "/"
 	}
-	candidates := []string{
-		// live-boot & openKylin
-		"run/live/medium/live/filesystem.squashfs",
-		"lib/live/mount/medium/live/filesystem.squashfs",
-		"live/filesystem.squashfs",
-		// casper (Ubuntu / Mint)
-		"cdrom/casper/filesystem.squashfs",
-		"run/live/medium/casper/filesystem.squashfs",
-		// dracut dmsquash-live (Fedora / openSUSE / Garuda)
-		"run/initramfs/live/LiveOS/squashfs.img",
-		"run/initramfs/live/live/filesystem.squashfs",
-		// archiso (Arch e derivate)
-		"run/archiso/bootmnt/arch/airootfs.sfs",
-		"run/archiso/bootmnt/arch/x86_64/airootfs.sfs",
-		"run/archiso/bootmnt/arch/aarch64/airootfs.sfs",
-		"run/archiso/bootmnt/arch/riscv64/airootfs.sfs",
-		// miso (Manjaro)
-		"run/miso/bootmnt/manjaro/rootfs.sfs",
-		"run/miso/bootmnt/manjaro/x86_64/livefs.sfs",
-		"run/miso/bootmnt/manjaro/x86_64/rootfs.sfs",
-		"run/miso/bootmnt/manjaro/aarch64/livefs.sfs",
-		"run/miso/bootmnt/manjaro/aarch64/rootfs.sfs",
-	}
-	for _, rel := range candidates {
-		full := filepath.Join(rootDir, rel)
-		if st, err := os.Stat(full); err == nil && !st.IsDir() {
-			return full, nil
+	if medium := DetectLiveMediumAt(rootDir); medium != "" {
+		if sq := sys.FindLiveSquashfsInMedium(medium); sq != "" {
+			return sq, nil
 		}
+	}
+	for _, mp := range sys.LiveMediumMountPoints {
+		candDir := filepath.Join(rootDir, strings.TrimPrefix(mp, "/"))
+		if filepath.Clean(rootDir) == "/" {
+			candDir = mp
+		}
+		if sq := sys.FindLiveSquashfsInMedium(candDir); sq != "" {
+			return sq, nil
+		}
+	}
+	directFallback := filepath.Join(rootDir, "live", "filesystem.squashfs")
+	if sys.RegularFileExists(directFallback) {
+		return directFallback, nil
 	}
 	return "", fmt.Errorf("immagine SquashFS live non trovata (assicurati di eseguire sysinstall da una ISO live avviata)")
 }

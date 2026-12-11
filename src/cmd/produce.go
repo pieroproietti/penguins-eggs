@@ -49,7 +49,7 @@ func runProduce(args []string) int {
 	targetShort := fs.String("t", "", "Alias for --target-dir")
 	outputISO := fs.String("output", "", "Explicit output .iso path (default: <work-dir>/egg-of-<distro>-<codename>-<host>-<arch>-<timestamp>.iso)")
 	prefix := fs.String("prefix", defPrefix, "Custom ISO filename prefix override (default: auto egg-of-<distro>-<codename>-<host>[-mode]-<arch>)")
-	volumeLabel := fs.String("label", "EGGS_LIVE", "ISO9660 volume label")
+	volumeLabel := fs.String("label", "", "Custom ISO9660 volume ID override (default: dynamic from distro/hostname, max 32 chars)")
 	compression := fs.String("compression", defAlgo, "SquashFS compression algorithm (zstd, xz, gzip)")
 	clone := fs.Bool("clone", false, "Clone mode: preserve host users and /home")
 	crypted := fs.Bool("crypted", false, "Crypted clone mode: preserve users and /home inside a LUKS2-encrypted live container (Debian/Devuan)")

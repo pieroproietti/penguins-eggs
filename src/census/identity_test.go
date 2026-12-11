@@ -416,3 +416,35 @@ func TestLineageChainRootToDerivedRemaster(t *testing.T) {
 		t.Fatalf("host2 parent-id was corrupted! Expected %q, got %q", uuidHost1, strings.TrimSpace(string(host2OriginalParentData)))
 	}
 }
+
+func TestDetectParentIDFromLiveMediumMountpoints(t *testing.T) {
+	t.Setenv("EGGS_PARENT_ID", "")
+	parentUUID := DeriveUUIDFromMachineID("abcd1234abcd1234abcd1234abcd1234")
+
+	for _, mp := range []string{
+		"run/live/medium",
+		"lib/live/mount/medium",
+		"run/initramfs/live",
+		"run/archiso/bootmnt",
+		"run/miso/bootmnt",
+	} {
+		t.Run(mp, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("EGGS_PARENT_ID_PATH", filepath.Join(root, "nonexistent-parent-id"))
+			mediumDir := filepath.Join(root, mp)
+			if err := os.MkdirAll(filepath.Join(mediumDir, ".disk"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(mediumDir, ".disk", "info"), []byte("Live ISO\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(mediumDir, "parent_id"), []byte(parentUUID+"\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			if got := DetectParentIDFromSourceAt(root, ""); got != parentUUID {
+				t.Fatalf("DetectParentIDFromSourceAt(%s) = %q, atteso %q", mp, got, parentUUID)
+			}
+		})
+	}
+}

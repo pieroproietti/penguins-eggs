@@ -16,74 +16,94 @@ func TestSimulatedProfiles(t *testing.T) {
 	archSub := sys.LinuxUnameArch(runtime.GOARCH)
 
 	cases := []struct {
-		distro       string
-		wantPkg      string
-		wantInit     string
-		wantLiveDir  string
-		wantSquashFS string
+		distro         string
+		volID          string
+		wantPkg        string
+		wantInit       string
+		wantLiveDir    string
+		wantSquashFS   string
+		wantKernelSub  []string
 	}{
 		{
-			distro:       "arch",
-			wantPkg:      "pacman",
-			wantInit:     "archiso",
-			wantLiveDir:  "arch",
-			wantSquashFS: archSub + "/airootfs.sfs",
+			distro:        "arch",
+			volID:         "ARCH_NAKED",
+			wantPkg:       "pacman",
+			wantInit:      "archiso",
+			wantLiveDir:   "live",
+			wantSquashFS:  archSub + "/airootfs.sfs",
+			wantKernelSub: []string{"archisolabel=ARCH_NAKED", "archisobasedir=live"},
 		},
 		{
-			distro:       "debian",
-			wantPkg:      "apt",
-			wantInit:     "live-boot",
-			wantLiveDir:  "live",
-			wantSquashFS: "filesystem.squashfs",
+			distro:        "debian",
+			volID:         "DEBIAN_TRIXIE_COLIBRI",
+			wantPkg:       "apt",
+			wantInit:      "live-boot",
+			wantLiveDir:   "live",
+			wantSquashFS:  "filesystem.squashfs",
+			wantKernelSub: []string{"boot=live components"},
 		},
 		{
-			distro:       "devuan",
-			wantPkg:      "apt",
-			wantInit:     "live-boot",
-			wantLiveDir:  "live",
-			wantSquashFS: "filesystem.squashfs",
+			distro:        "devuan",
+			volID:         "DEVUAN_EXCALIBUR_COLIBRI",
+			wantPkg:       "apt",
+			wantInit:      "live-boot",
+			wantLiveDir:   "live",
+			wantSquashFS:  "filesystem.squashfs",
+			wantKernelSub: []string{"boot=live components"},
 		},
 		{
-			distro:       "fedora",
-			wantPkg:      "dnf",
-			wantInit:     "dracut",
-			wantLiveDir:  "LiveOS",
-			wantSquashFS: "squashfs.img",
+			distro:        "fedora",
+			volID:         "FEDORA_44_NAKED",
+			wantPkg:       "dnf",
+			wantInit:      "dracut",
+			wantLiveDir:   "live",
+			wantSquashFS:  "filesystem.squashfs",
+			wantKernelSub: []string{"root=live:CDLABEL=FEDORA_44_NAKED", "rd.live.image", "rd.live.dir=/live", "rd.live.squashimg=filesystem.squashfs"},
 		},
 		{
-			distro:       "garuda",
-			wantPkg:      "pacman",
-			wantInit:     "dracut",
-			wantLiveDir:  "LiveOS",
-			wantSquashFS: "squashfs.img",
+			distro:        "garuda",
+			volID:         "GARUDA_DRAGONIZED",
+			wantPkg:       "pacman",
+			wantInit:      "dracut",
+			wantLiveDir:   "live",
+			wantSquashFS:  "filesystem.squashfs",
+			wantKernelSub: []string{"root=live:CDLABEL=GARUDA_DRAGONIZED", "rd.live.image", "rd.live.dir=/live", "rd.live.squashimg=filesystem.squashfs"},
 		},
 		{
-			distro:       "manjaro",
-			wantPkg:      "pacman",
-			wantInit:     "miso",
-			wantLiveDir:  "manjaro",
-			wantSquashFS: archSub + "/livefs.sfs",
+			distro:        "manjaro",
+			volID:         "MANJARO_COLIBRI",
+			wantPkg:       "pacman",
+			wantInit:      "miso",
+			wantLiveDir:   "live",
+			wantSquashFS:  archSub + "/livefs.sfs",
+			wantKernelSub: []string{"misolabel=MANJARO_COLIBRI", "misobasedir=live"},
 		},
 		{
-			distro:       "openkylin",
-			wantPkg:      "apt",
-			wantInit:     "openkylin",
-			wantLiveDir:  "live",
-			wantSquashFS: "filesystem.squashfs",
+			distro:        "openkylin",
+			volID:         "OPENKYLIN_HOST",
+			wantPkg:       "apt",
+			wantInit:      "openkylin",
+			wantLiveDir:   "live",
+			wantSquashFS:  "filesystem.squashfs",
+			wantKernelSub: []string{"boot=live components"},
 		},
 		{
-			distro:       "opensuse",
-			wantPkg:      "zypper",
-			wantInit:     "dracut",
-			wantLiveDir:  "LiveOS",
-			wantSquashFS: "squashfs.img",
+			distro:        "opensuse",
+			volID:         "OPENSUSE_TUMBLEWEED_HOST",
+			wantPkg:       "zypper",
+			wantInit:      "dracut",
+			wantLiveDir:   "live",
+			wantSquashFS:  "filesystem.squashfs",
+			wantKernelSub: []string{"root=live:CDLABEL=OPENSUSE_TUMBLEWEED_HOST", "rd.live.image", "rd.live.dir=/live", "rd.live.squashimg=filesystem.squashfs"},
 		},
 		{
-			distro:       "ubuntu",
-			wantPkg:      "apt",
-			wantInit:     "casper",
-			wantLiveDir:  "casper",
-			wantSquashFS: "filesystem.squashfs",
+			distro:        "ubuntu",
+			volID:         "UBUNTU_NOBLE_COLIBRI",
+			wantPkg:       "apt",
+			wantInit:      "casper",
+			wantLiveDir:   "casper",
+			wantSquashFS:  "filesystem.squashfs",
+			wantKernelSub: []string{"boot=casper"},
 		},
 	}
 
@@ -102,12 +122,20 @@ func TestSimulatedProfiles(t *testing.T) {
 				t.Errorf("Initramfs = %q, atteso %q", got, tc.wantInit)
 			}
 
-			boot := profile.BootConfig("EGGS_LIVE")
+			boot := profile.BootConfig(tc.volID)
 			if boot.LiveDir != tc.wantLiveDir {
 				t.Errorf("BootParams.LiveDir = %q, atteso %q", boot.LiveDir, tc.wantLiveDir)
 			}
 			if boot.SquashFSName != tc.wantSquashFS {
 				t.Errorf("BootParams.SquashFSName = %q, atteso %q", boot.SquashFSName, tc.wantSquashFS)
+			}
+			for _, sub := range tc.wantKernelSub {
+				if !strings.Contains(boot.KernelArgs, sub) {
+					t.Errorf("BootParams.KernelArgs = %q, manca %q", boot.KernelArgs, sub)
+				}
+			}
+			if strings.Contains(boot.KernelArgs, "EGGS_LIVE") {
+				t.Errorf("BootParams.KernelArgs contiene label statica EGGS_LIVE: %q", boot.KernelArgs)
 			}
 			if tc.distro == "fedora" {
 				if profile.SELinux.ConfiguredMode != SELinuxEnforcing || !profile.SELinux.HasAutorelabel {
@@ -230,8 +258,10 @@ func TestArchisoBuildInjectsLiveHooksAndRestoresDropins(t *testing.T) {
 		t.Errorf("drop-in %s non ripristinato: %v", usrDropin, err)
 	}
 
-	boot := drv.BootConfig("EGGS_LIVE")
-	if !strings.Contains(boot.KernelArgs, "cow_spacesize=2G") || !strings.Contains(boot.KernelArgs, "archisolabel=EGGS_LIVE") {
+	boot := drv.BootConfig("ARCH_DYNAMIC_HOST")
+	if !strings.Contains(boot.KernelArgs, "cow_spacesize=2G") ||
+		!strings.Contains(boot.KernelArgs, "archisolabel=ARCH_DYNAMIC_HOST") ||
+		!strings.Contains(boot.KernelArgs, "archisobasedir=live") {
 		t.Errorf("KernelArgs archiso incompleti: %q", boot.KernelArgs)
 	}
 }
@@ -276,7 +306,7 @@ func TestDetectSELinuxOrthogonalAcrossDistros(t *testing.T) {
 	if !prof.SELinux.NeedsLiveDisable() || !prof.SELinux.NeedsTargetRelabel() || !prof.SELinux.HasAutorelabel {
 		t.Fatalf("stato SELinux Debian errato: %+v", prof.SELinux)
 	}
-	boot := prof.BootConfig("EGGS_LIVE")
+	boot := prof.BootConfig("DEBIAN_SELINUX_HOST")
 	if !strings.Contains(boot.KernelArgs, "boot=live") || !strings.Contains(boot.KernelArgs, "selinux=0") {
 		t.Fatalf("KernelArgs Debian+SELinux atteso selinux=0: %q", boot.KernelArgs)
 	}
@@ -383,5 +413,43 @@ func TestDracutPriorityOnGarudaAndDracutArchWithCoexistingMkinitcpio(t *testing.
 	}
 	if profStdArch.Initramfs.Name() != "archiso" {
 		t.Fatalf("Arch standard con mkinitcpio deve usare archiso, ottenuto %s", profStdArch.Initramfs.Name())
+	}
+}
+
+func TestAlpineProfileAndDynamicKernelArgs(t *testing.T) {
+	alpineRoot := t.TempDir()
+	for _, f := range []string{"etc/os-release", "sbin/apk", "sbin/mkinitfs"} {
+		full := filepath.Join(alpineRoot, f)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		content := "#!/bin/sh\n"
+		if f == "etc/os-release" {
+			content = "ID=alpine\nVERSION_ID=3.21.0\n"
+		}
+		if err := os.WriteFile(full, []byte(content), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	prof, err := DetectProfile(alpineRoot, DefaultPackageManagers(), DefaultInitramfsDrivers())
+	if err != nil {
+		t.Fatalf("DetectProfile(alpine): %v", err)
+	}
+	if prof.PkgManager.Name() != "apk" || prof.Initramfs.Name() != "alpine" {
+		t.Fatalf("profilo Alpine inatteso: %s + %s", prof.PkgManager.Name(), prof.Initramfs.Name())
+	}
+
+	boot := prof.BootConfig("ALPINE_3_21_0_ALPINELIVE")
+	if boot.LiveDir != "live" || boot.SquashFSName != "filesystem.squashfs" {
+		t.Fatalf("BootParams Alpine inattesi: %+v", boot)
+	}
+	for _, want := range []string{
+		"alpinelivelabel=ALPINE_3_21_0_ALPINELIVE",
+		"alpinelivesquashfs=/mnt/live/filesystem.squashfs",
+	} {
+		if !strings.Contains(boot.KernelArgs, want) {
+			t.Errorf("KernelArgs Alpine privi di %q: %q", want, boot.KernelArgs)
+		}
 	}
 }

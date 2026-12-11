@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"penguins-eggs/src/sys"
 )
 
 // DetectDistro reads /etc/os-release under rootDir (falling back to /etc/os-release)
@@ -495,6 +497,12 @@ func DetectLiveSourceMode(squashfsPath string) (mode string, isCrypted bool, isC
 	// Check if booted from LUKS-encrypted live root container (BELL)
 	if _, err := os.Stat("/dev/mapper/live-root"); err == nil {
 		return "crypted", true, false
+	}
+
+	if squashfsPath == "" {
+		if medium := sys.DetectLiveMedium(); medium != "" {
+			squashfsPath = sys.FindLiveSquashfsInMedium(medium)
+		}
 	}
 
 	if squashfsPath != "" {

@@ -153,3 +153,50 @@ func TestDetectEmbeddedEFIVendor(t *testing.T) {
 		t.Fatalf("DetectEmbeddedEFIVendor fallback = %q, atteso %q", got, "kylin")
 	}
 }
+
+func TestDetectLiveMediumSequentialMountpoints(t *testing.T) {
+	// 1. Directory vuote (es. /mnt, /cdrom, /run/live/medium su sistema installato) non devono dare falsi positivi
+	installedRoot := t.TempDir()
+	for _, emptyDir := range []string{"mnt", "cdrom", "run/live/medium", "run/initramfs/live", "run/archiso/bootmnt", "run/miso/bootmnt"} {
+		if err := os.MkdirAll(filepath.Join(installedRoot, emptyDir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := DetectLiveMediumAt(installedRoot); got != "" {
+		t.Fatalf("DetectLiveMediumAt su sistema installato con directory vuote deve restituire \"\", ottenuto %q", got)
+	}
+
+	// 2. Verifica ciascun mountpoint delle varie famiglie con /.disk/info oppure /live/filesystem.squashfs
+	cases := []struct {
+		name       string
+		mountRel   string
+		markerFile string
+	}{
+		{"live-boot via .disk/info", "run/live/medium", ".disk/info"},
+		{"live-boot legacy via squashfs", "lib/live/mount/medium", "live/filesystem.squashfs"},
+		{"dracut via .disk/info", "run/initramfs/live", ".disk/info"},
+		{"dracut via /live/filesystem.squashfs", "run/initramfs/live", "live/filesystem.squashfs"},
+		{"archiso via .disk/info", "run/archiso/bootmnt", ".disk/info"},
+		{"miso via .disk/info", "run/miso/bootmnt", ".disk/info"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			// Crea anche /mnt vuoto per verificare che non interferisca
+			_ = os.MkdirAll(filepath.Join(root, "mnt"), 0755)
+			fullMarker := filepath.Join(root, tc.mountRel, tc.markerFile)
+			if err := os.MkdirAll(filepath.Dir(fullMarker), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(fullMarker, []byte("live-marker\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			want := filepath.Join(root, tc.mountRel)
+			if got := DetectLiveMediumAt(root); got != want {
+				t.Fatalf("DetectLiveMediumAt = %q, atteso %q", got, want)
+			}
+		})
+	}
+}

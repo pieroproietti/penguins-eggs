@@ -28,13 +28,30 @@ func TestCalculateGrubPathFromMounts(t *testing.T) {
 func TestParseIsoBootConfigArchAndDebian(t *testing.T) {
 	archCfg := `
 menuentry "Arch Linux (Live)" {
-    linux /arch/vmlinuz archisobasedir=arch archisolabel=EGGS_LIVE cow_spacesize=2G quiet splash
-    initrd /arch/initramfs-linux.img
+    linux /live/vmlinuz archisolabel=ARCH_NAKED archisobasedir=live cow_spacesize=2G quiet splash
+    initrd /live/initramfs-linux.img
 }
 `
 	k, i, p := parseIsoBootConfig(archCfg)
-	if k != "/arch/vmlinuz" || i != "/arch/initramfs-linux.img" || !strings.Contains(p, "img_loop=$isofile") {
+	if k != "/live/vmlinuz" || i != "/live/initramfs-linux.img" ||
+		!strings.Contains(p, "archisobasedir=live") ||
+		!strings.Contains(p, "archisolabel=ARCH_NAKED") ||
+		!strings.Contains(p, "img_loop=$isofile") {
 		t.Errorf("parseIsoBootConfig(arch) = (%q, %q, %q)", k, i, p)
+	}
+
+	dracutCfg := `
+menuentry "Fedora (Live)" {
+    linux /live/vmlinuz root=live:CDLABEL=FEDORA_44_NAKED rd.live.image rd.live.dir=/live rd.live.squashimg=filesystem.squashfs quiet
+    initrd /live/initrd.img
+}
+`
+	kdr, idr, pdr := parseIsoBootConfig(dracutCfg)
+	if kdr != "/live/vmlinuz" || idr != "/live/initrd.img" ||
+		!strings.Contains(pdr, "root=live:CDLABEL=FEDORA_44_NAKED") ||
+		!strings.Contains(pdr, "rd.live.dir=/live") ||
+		!strings.Contains(pdr, "rd.live.squashimg=filesystem.squashfs") {
+		t.Errorf("parseIsoBootConfig(dracut) = (%q, %q, %q)", kdr, idr, pdr)
 	}
 
 	debCfg := `

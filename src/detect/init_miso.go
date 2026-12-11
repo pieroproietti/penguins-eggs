@@ -37,8 +37,8 @@ func (m *MisoDriver) Build(rootDir string, kernelVersion string, outputPath stri
 
 func (m *MisoDriver) BootConfig(volumeLabel string) BootParams {
 	return BootParams{
-		LiveDir:       "manjaro",
-		KernelArgs:    fmt.Sprintf("misobasedir=manjaro misolabel=%s cow_spacesize=2G quiet splash", volumeLabel),
+		LiveDir:       "live",
+		KernelArgs:    fmt.Sprintf("misolabel=%s misobasedir=live cow_spacesize=2G quiet splash", volumeLabel),
 		SquashFSName:  filepath.ToSlash(filepath.Join(sys.LinuxUnameArch(runtime.GOARCH), "livefs.sfs")),
 		InitramfsName: "initramfs.img",
 	}

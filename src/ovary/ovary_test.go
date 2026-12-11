@@ -254,7 +254,7 @@ func TestBuildXorrisoArgs(t *testing.T) {
 	opts := XorrisoOptions{
 		SourceDir:   "/home/eggs/isodir",
 		OutputFile:  "/home/eggs/eggs.iso",
-		VolumeLabel: "EGGS_LIVE",
+		VolumeLabel: "debian-trixie-colibri-extra-long-hostname-exceeding-32",
 		IsolinuxBin: "isolinux/isolinux.bin",
 		IsolinuxCat: "isolinux/boot.cat",
 		Isohdpfx:    "/usr/lib/ISOLINUX/isohdpfx.bin",
@@ -266,7 +266,7 @@ func TestBuildXorrisoArgs(t *testing.T) {
 		t.Fatalf("BuildXorrisoArgs hybrid fallita: %v", err)
 	}
 	joinedHybrid := strings.Join(hybrid, " ")
-	for _, token := range []string{"-eltorito-boot isolinux/isolinux.bin", "-isohybrid-mbr /usr/lib/ISOLINUX/isohdpfx.bin", "-eltorito-alt-boot -e boot/grub/efi.img", "-isohybrid-gpt-basdat"} {
+	for _, token := range []string{"-V DEBIAN_TRIXIE_COLIBRI_EXTRA_LONG", "-eltorito-boot isolinux/isolinux.bin", "-isohybrid-mbr /usr/lib/ISOLINUX/isohdpfx.bin", "-eltorito-alt-boot -e boot/grub/efi.img", "-isohybrid-gpt-basdat"} {
 		if !strings.Contains(joinedHybrid, token) {
 			t.Errorf("argomenti hybrid privi di %q: %s", token, joinedHybrid)
 		}
@@ -363,9 +363,15 @@ func TestWriteBootMenus(t *testing.T) {
 		}
 	}
 
-	err := writeBootMenus(BootMenuParams{
+	isoUUID, err := GenerateIsoUUID()
+	if err != nil {
+		t.Fatalf("GenerateIsoUUID: %v", err)
+	}
+
+	err = writeBootMenus(BootMenuParams{
 		IsoDir:        isoDir,
-		VolumeLabel:   "EGGS_LIVE",
+		VolumeLabel:   "DEBIAN_TRIXIE_COLIBRI",
+		IsoUUID:       isoUUID,
 		LiveDir:       "live",
 		InitramfsName: "initrd.img",
 		KernelArgs:    "boot=live components cow_spacesize=2G quiet splash",
@@ -375,15 +381,91 @@ func TestWriteBootMenus(t *testing.T) {
 		t.Fatalf("writeBootMenus fallita: %v", err)
 	}
 
+	markerPath := filepath.Join(isoDir, ".disk", "id", isoUUID)
+	st, err := os.Stat(markerPath)
+	if err != nil || st.IsDir() || st.Size() != 0 {
+		t.Fatalf("marcatore /.disk/id/%s mancante o non vuoto: stat=%+v err=%v", isoUUID, st, err)
+	}
+	if !sys.RegularFileExists(filepath.Join(isoDir, ".disk", "info")) {
+		t.Fatalf("file /.disk/info mancante in %s", isoDir)
+	}
+
+	wantSearch := "search --no-floppy --file --set=root /.disk/id/" + isoUUID
 	grubCfg, _ := os.ReadFile(filepath.Join(isoDir, "boot/grub/grub.cfg"))
-	if !strings.Contains(string(grubCfg), "linux /live/vmlinuz boot=live") || !strings.Contains(string(grubCfg), "--label EGGS_LIVE") {
-		t.Errorf("grub.cfg incompleto:\n%s", string(grubCfg))
+	if !strings.Contains(string(grubCfg), "linux /live/vmlinuz boot=live") ||
+		!strings.Contains(string(grubCfg), wantSearch) ||
+		strings.Contains(string(grubCfg), "--label") {
+		t.Errorf("grub.cfg errato o ancora legato a label:\n%s", string(grubCfg))
 	}
 	trampoline, _ := os.ReadFile(filepath.Join(isoDir, "EFI/BOOT/grub.cfg"))
-	if !strings.Contains(string(trampoline), "configfile ($root)/boot/grub/grub.cfg") ||
-		strings.Contains(string(trampoline), "set prefix=($root)/boot/grub") ||
-		!strings.Contains(string(trampoline), "--file /live/vmlinuz") {
-		t.Errorf("trampolino EFI errato (non deve sovrascrivere $prefix di memdisk e deve avere fallback --file):\n%s", string(trampoline))
+	if !strings.Contains(string(trampoline), wantSearch) ||
+		!strings.Contains(string(trampoline), "configfile ($root)/boot/grub/grub.cfg") ||
+		strings.Contains(string(trampoline), "prefix=") ||
+		strings.Contains(string(trampoline), "--label") {
+		t.Errorf("trampolino EFI errato (non deve toccare $prefix di memdisk né cercare per label):\n%s", string(trampoline))
+	}
+}
+
+func TestDynamicVolIDAndIsoUUIDGeneration(t *testing.T) {
+	u1, err := GenerateIsoUUID()
+	if err != nil {
+		t.Fatalf("GenerateIsoUUID #1: %v", err)
+	}
+	u2, err := GenerateIsoUUID()
+	if err != nil {
+		t.Fatalf("GenerateIsoUUID #2: %v", err)
+	}
+	if !IsValidIsoUUID(u1) || !IsValidIsoUUID(u2) || u1 == u2 {
+		t.Fatalf("UUID generati non validi o non univoci: u1=%q u2=%q", u1, u2)
+	}
+	if u1[14] != '4' {
+		t.Errorf("GenerateIsoUUID deve generare un UUID v4, ottenuto %q", u1)
+	}
+
+	cases := []struct {
+		name   string
+		id     HostIdentity
+		prefix string
+		want   string
+	}{
+		{
+			name: "debian trixie colibri fits in 32 chars",
+			id:   HostIdentity{Distro: "debian", Codename: "trixie", Hostname: "colibri"},
+			want: "DEBIAN_TRIXIE_COLIBRI",
+		},
+		{
+			name: "rolling arch without codename",
+			id:   HostIdentity{Distro: "arch", Hostname: "naked"},
+			want: "ARCH_NAKED",
+		},
+		{
+			name: "long distro and hostname sanitized and truncated to <= 32 chars",
+			id:   HostIdentity{Distro: "opensuse-tumbleweed", Codename: "20261210", Hostname: "workstation-production-node-01"},
+			want: "OPENSUSE_TUMBLEWEED_WORKSTATION",
+		},
+		{
+			name:   "custom prefix sanitized and truncated to <= 32 chars",
+			id:     HostIdentity{Distro: "ubuntu", Hostname: "host"},
+			prefix: "My Custom Remix! 2026 Edition With Extra Very Long Title",
+			want:   "MY_CUSTOM_REMIX_2026_EDITION_WIT",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := FormatVolID(tc.id, tc.prefix)
+			if len(got) == 0 || len(got) > MaxVolIDLen {
+				t.Fatalf("FormatVolID len=%d fuori range [1..%d]: %q", len(got), MaxVolIDLen, got)
+			}
+			if got != tc.want {
+				t.Errorf("FormatVolID = %q, atteso %q", got, tc.want)
+			}
+			for _, r := range got {
+				if !((r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_') {
+					t.Errorf("carattere non ISO9660 %q in VolID %q", r, got)
+				}
+			}
+		})
 	}
 }
 

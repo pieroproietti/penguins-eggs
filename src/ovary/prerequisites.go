@@ -268,6 +268,9 @@ func missingInitramfsPackages(rootDir, pkgMgrName string) []string {
 
 	case "zypper":
 		return []string{"dracut"}
+
+	case "apk":
+		return []string{"mkinitfs"}
 	}
 
 	return nil
@@ -296,6 +299,8 @@ func missingUEFIPackages(pkgMgrName, goarch string) []string {
 			return []string{"grub2-arm64-efi"}
 		}
 		return []string{"grub2-x86_64-efi"}
+	case "apk":
+		return []string{"grub", "grub-efi"}
 	}
 	return nil
 }
@@ -307,6 +312,8 @@ func missingBIOSPackages(pkgMgrName string) []string {
 	case "pacman":
 		return []string{"syslinux"}
 	case "zypper":
+		return []string{"syslinux"}
+	case "apk":
 		return []string{"syslinux"}
 	}
 	// Su Fedora recente isolinux non è sempre presente o si usa pure-UEFI

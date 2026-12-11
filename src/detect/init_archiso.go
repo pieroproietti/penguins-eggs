@@ -37,8 +37,8 @@ func (a *ArchisoDriver) Build(rootDir string, kernelVersion string, outputPath s
 
 func (a *ArchisoDriver) BootConfig(volumeLabel string) BootParams {
 	return BootParams{
-		LiveDir:       "arch",
-		KernelArgs:    fmt.Sprintf("archisobasedir=arch archisolabel=%s cow_spacesize=2G quiet splash", volumeLabel),
+		LiveDir:       "live",
+		KernelArgs:    fmt.Sprintf("archisolabel=%s archisobasedir=live cow_spacesize=2G quiet splash", volumeLabel),
 		SquashFSName:  filepath.ToSlash(filepath.Join(sys.LinuxUnameArch(runtime.GOARCH), "airootfs.sfs")),
 		InitramfsName: "initramfs-linux.img",
 	}

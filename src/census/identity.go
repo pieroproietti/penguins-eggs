@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"penguins-eggs/src/sys"
 )
 
 func getOrCreateUUID() (string, error) {
@@ -228,6 +230,15 @@ func readParentIDFromFile(p string) string {
 // DetectParentIDFromSource inspects the running system, live media, or source squashfs/iso image
 // to determine the parent-id saved during remaster.
 func DetectParentIDFromSource(squashfsPath string) string {
+	return DetectParentIDFromSourceAt("/", squashfsPath)
+}
+
+// DetectParentIDFromSourceAt inspects live media mountpoints under rootDir (validated via
+// /.disk/info or /live/filesystem.squashfs) and optional squashfs/iso image for parent_id.
+func DetectParentIDFromSourceAt(rootDir, squashfsPath string) string {
+	if rootDir == "" {
+		rootDir = "/"
+	}
 	var candidates []string
 
 	if squashfsPath != "" {
@@ -241,23 +252,38 @@ func DetectParentIDFromSource(squashfsPath string) string {
 		)
 	}
 
-	// Standard live media mountpoints across supported distributions
-	candidates = append(candidates,
-		"/run/live/medium/parent_id",
-		"/run/live/medium/live/parent_id",
-		"/lib/live/mount/medium/parent_id",
-		"/lib/live/mount/medium/live/parent_id",
-		"/cdrom/parent_id",
-		"/cdrom/casper/parent_id",
-		"/run/archiso/bootmnt/parent_id",
-		"/run/archiso/bootmnt/arch/parent_id",
-		"/run/miso/bootmnt/parent_id",
-		"/run/miso/bootmnt/manjaro/parent_id",
-		"/run/initramfs/live/parent_id",
-		"/run/initramfs/live/live/parent_id",
-		"/run/initramfs/live/LiveOS/parent_id",
-		"/live/parent_id",
-	)
+	appendMediumCandidates := func(medium string) {
+		if medium == "" {
+			return
+		}
+		candidates = append(candidates,
+			filepath.Join(medium, "parent_id"),
+			filepath.Join(medium, "live", "parent_id"),
+			filepath.Join(medium, "casper", "parent_id"),
+			filepath.Join(medium, "LiveOS", "parent_id"),
+			filepath.Join(medium, "arch", "parent_id"),
+			filepath.Join(medium, "manjaro", "parent_id"),
+		)
+	}
+
+	detectedMedium := sys.DetectLiveMediumAt(rootDir)
+	appendMediumCandidates(detectedMedium)
+
+	for _, mp := range sys.LiveMediumMountPoints {
+		candDir := mp
+		if filepath.Clean(rootDir) != "/" {
+			candDir = filepath.Join(rootDir, strings.TrimPrefix(mp, "/"))
+		}
+		if candDir != detectedMedium && sys.HasLiveMediumMarker(candDir) {
+			appendMediumCandidates(candDir)
+		}
+	}
+
+	if filepath.Clean(rootDir) == "/" {
+		candidates = append(candidates, "/live/parent_id")
+	} else {
+		candidates = append(candidates, filepath.Join(rootDir, "live", "parent_id"))
+	}
 
 	for _, c := range candidates {
 		if id := readParentIDFromFile(c); id != "" {
@@ -265,14 +291,19 @@ func DetectParentIDFromSource(squashfsPath string) string {
 		}
 	}
 
-	if squashfsPath != "" {
-		if _, err := os.Stat(squashfsPath); err == nil {
+	resolvedSquash := squashfsPath
+	if resolvedSquash == "" && detectedMedium != "" {
+		resolvedSquash = sys.FindLiveSquashfsInMedium(detectedMedium)
+	}
+
+	if resolvedSquash != "" {
+		if _, err := os.Stat(resolvedSquash); err == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 			defer cancel()
 
-			if strings.HasSuffix(squashfsPath, ".iso") {
+			if strings.HasSuffix(resolvedSquash, ".iso") {
 				for _, target := range []string{"parent_id", "live/parent_id"} {
-					if out, err := exec.CommandContext(ctx, "bsdtar", "-O", "-xf", squashfsPath, target).Output(); err == nil {
+					if out, err := exec.CommandContext(ctx, "bsdtar", "-O", "-xf", resolvedSquash, target).Output(); err == nil {
 						id := strings.TrimSpace(string(out))
 						if isValidUUID(id) {
 							return id
@@ -282,7 +313,7 @@ func DetectParentIDFromSource(squashfsPath string) string {
 			} else {
 				// 1. Try reading parent_id / live/parent_id / etc/penguins-eggs.d/parent-id from squashfs
 				for _, target := range []string{"parent_id", "live/parent_id", "etc/penguins-eggs.d/parent-id"} {
-					if out, err := exec.CommandContext(ctx, "unsquashfs", "-cat", squashfsPath, target).Output(); err == nil {
+					if out, err := exec.CommandContext(ctx, "unsquashfs", "-cat", resolvedSquash, target).Output(); err == nil {
 						id := strings.TrimSpace(string(out))
 						if isValidUUID(id) {
 							return id
@@ -292,7 +323,7 @@ func DetectParentIDFromSource(squashfsPath string) string {
 
 				// 2. Try reading etc/penguins-eggs.d/live.conf or sibling.yaml from squashfs
 				for _, target := range []string{"etc/penguins-eggs.d/live.conf", "etc/penguins-eggs.d/sibling.yaml"} {
-					if out, err := exec.CommandContext(ctx, "unsquashfs", "-cat", squashfsPath, target).Output(); err == nil {
+					if out, err := exec.CommandContext(ctx, "unsquashfs", "-cat", resolvedSquash, target).Output(); err == nil {
 						if val := parseParentIDFromStructuredText(string(out)); val != "" {
 							return val
 						}
@@ -302,6 +333,9 @@ func DetectParentIDFromSource(squashfsPath string) string {
 		}
 	}
 
+	if filepath.Clean(rootDir) != "/" {
+		return DetectParentID(rootDir)
+	}
 	return DetectParentID("")
 }
 

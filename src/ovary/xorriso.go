@@ -16,7 +16,7 @@ import (
 type XorrisoOptions struct {
 	SourceDir   string   // Directory di staging ISO (es. "/home/eggs/isodir")
 	OutputFile  string   // File .iso di destinazione
-	VolumeLabel string   // Etichetta volume ISO9660 (es. "EGGS_LIVE")
+	VolumeLabel string   // VolID ISO9660 dinamico (max 32 char per xorriso -V)
 	IsolinuxBin string   // Relativo a SourceDir (es. "isolinux/isolinux.bin")
 	IsolinuxCat string   // Relativo a SourceDir (es. "isolinux/boot.cat")
 	Isohdpfx    string   // Percorso host (es. "/usr/lib/ISOLINUX/isohdpfx.bin")
@@ -35,7 +35,9 @@ func BuildXorrisoArgs(opts XorrisoOptions, hasIsolinux, hasEfi bool) ([]string, 
 
 	volID := opts.VolumeLabel
 	if volID == "" {
-		volID = "EGGS_LIVE"
+		volID = FormatVolID(DetectHostIdentity("/"), "")
+	} else {
+		volID = SanitizeVolID(volID)
 	}
 
 	args := []string{
@@ -45,7 +47,7 @@ func BuildXorrisoArgs(opts XorrisoOptions, hasIsolinux, hasEfi bool) ([]string, 
 		"-iso-level", "3",
 		"-J",
 		"-joliet-long",
-		"-volid", volID,
+		"-V", volID,
 	}
 
 	if hasIsolinux {

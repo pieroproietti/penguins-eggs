@@ -775,3 +775,55 @@ func TestKrillBubbleTeaModelScreensAndInstallFlow(t *testing.T) {
 		t.Fatalf("schermata finale Install inattesa:\n%s", m.View())
 	}
 }
+
+func TestRuntimeLiveMediumDetectionInKrillAndCalamares(t *testing.T) {
+	// Sistema non-live con directory vuote (/mnt, /cdrom, /run/live/medium) -> IsLiveAt == false
+	nonLive := t.TempDir()
+	for _, d := range []string{"mnt", "cdrom", "run/live/medium"} {
+		if err := os.MkdirAll(filepath.Join(nonLive, d), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if IsLiveAt(nonLive) {
+		t.Fatal("IsLiveAt deve essere false quando i mountpoint non contengono /.disk/info né SquashFS")
+	}
+
+	// Verifica rilevamento medium e SquashFS per dracut (/run/initramfs/live/live/filesystem.squashfs) e archiso (/run/archiso/bootmnt/live/x86_64/airootfs.sfs)
+	dracutRoot := t.TempDir()
+	dracutSq := filepath.Join(dracutRoot, "run/initramfs/live/live/filesystem.squashfs")
+	if err := os.MkdirAll(filepath.Dir(dracutSq), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dracutRoot, "run/initramfs/live/.disk"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(dracutRoot, "run/initramfs/live/.disk/info"), []byte("Fedora (penguins-eggs live)\n"), 0644)
+	_ = os.WriteFile(dracutSq, []byte("FAKE-SQUASHFS"), 0644)
+
+	if !IsLiveAt(dracutRoot) {
+		t.Fatal("IsLiveAt(dracutRoot) atteso true")
+	}
+	gotSq, err := FindSquashfsPathAt(dracutRoot)
+	if err != nil || gotSq != dracutSq {
+		t.Fatalf("FindSquashfsPathAt(dracutRoot) = (%q, %v), atteso %q", gotSq, err, dracutSq)
+	}
+
+	archRoot := t.TempDir()
+	archSq := filepath.Join(archRoot, "run/archiso/bootmnt/live/x86_64/airootfs.sfs")
+	if err := os.MkdirAll(filepath.Dir(archSq), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(archRoot, "run/archiso/bootmnt/.disk"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(archRoot, "run/archiso/bootmnt/.disk/info"), []byte("Arch Linux (penguins-eggs live)\n"), 0644)
+	_ = os.WriteFile(archSq, []byte("FAKE-ARCHISO-SFS"), 0644)
+
+	if !IsLiveAt(archRoot) {
+		t.Fatal("IsLiveAt(archRoot) atteso true")
+	}
+	gotArchSq, err := FindSquashfsPathAt(archRoot)
+	if err != nil || gotArchSq != archSq {
+		t.Fatalf("FindSquashfsPathAt(archRoot) = (%q, %v), atteso %q", gotArchSq, err, archSq)
+	}
+}

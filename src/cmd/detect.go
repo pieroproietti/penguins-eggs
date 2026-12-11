@@ -26,7 +26,7 @@ func runDetect(args []string) int {
 	}
 
 	rootFlag := fs.String("root", "/", "Directory root da ispezionare (es. / oppure un chroot)")
-	volLabel := fs.String("label", "EGGS_LIVE", "Volume label ISO per l'anteprima dei BootParams")
+	volLabel := fs.String("label", "", "Volume ID ISO9660 per l'anteprima dei BootParams (default: dinamico da distro/hostname)")
 
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -78,8 +78,15 @@ func runDetect(args []string) int {
 	}
 
 	if initErr == nil {
-		boot := detect.ApplySELinuxBootParams(initDrv.BootConfig(*volLabel), selinux)
+		resolvedVolID := strings.TrimSpace(*volLabel)
+		if resolvedVolID == "" {
+			resolvedVolID = ovary.FormatVolID(ovary.DetectHostIdentity(targetRoot), "")
+		} else {
+			resolvedVolID = ovary.SanitizeVolID(resolvedVolID)
+		}
+		boot := detect.ApplySELinuxBootParams(initDrv.BootConfig(resolvedVolID), selinux)
 		fmt.Println("--- BootParams ---")
+		fmt.Printf("VolID:            %s\n", resolvedVolID)
 		fmt.Printf("LiveDir:          %s\n", boot.LiveDir)
 		fmt.Printf("SquashFSName:     %s\n", boot.SquashFSName)
 		fmt.Printf("InitramfsName:    %s\n", boot.InitramfsName)

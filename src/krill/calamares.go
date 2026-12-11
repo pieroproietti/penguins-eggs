@@ -535,8 +535,10 @@ geoip:
   selector: ''
 `, region, zone)
 
+	liveMedium := DetectLiveMediumAt(rootDir)
 	usesDracut := meta.InitramfsDriver == "dracut" ||
 		detect.IsDracutSystem(rootDir) ||
+		strings.HasSuffix(filepath.ToSlash(liveMedium), "/run/initramfs/live") ||
 		strings.Contains(filepath.ToSlash(squashPath), "/run/initramfs/live/")
 
 	crypttabOpts := "luks,keyscript=/bin/cat"

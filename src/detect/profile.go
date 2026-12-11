@@ -70,6 +70,7 @@ func DefaultPackageManagers() []PackageManager {
 		&PacmanManager{},
 		&DnfManager{},
 		&ZypperManager{},
+		&ApkManager{},
 	}
 }
 
@@ -82,6 +83,7 @@ func DefaultInitramfsDrivers() []InitramfsDriver {
 		&LiveBootDriver{},
 		&MisoDriver{},
 		&ArchisoDriver{},
+		&AlpineDriver{},
 		&DracutDriver{},
 	}
 }

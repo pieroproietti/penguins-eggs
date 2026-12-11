@@ -234,16 +234,44 @@ func parseIsoBootConfig(configText string) (kernel, initrd, params string) {
 		initrd = "/live/initrd.img"
 	}
 
-	label := extractLabelToken(params, "EGGS_LIVE")
+	label := extractLabelToken(params, "")
 	switch {
 	case strings.Contains(params, "archisobasedir"):
-		params = fmt.Sprintf("archisobasedir=arch archisolabel=%s img_dev=$imgdevpath img_loop=$isofile cow_spacesize=2G", label)
+		baseDir := extractParamValue(params, "archisobasedir=", "live")
+		labelArg := ""
+		if label != "" {
+			labelArg = " archisolabel=" + label
+		}
+		params = fmt.Sprintf("archisobasedir=%s%s img_dev=$imgdevpath img_loop=$isofile cow_spacesize=2G", baseDir, labelArg)
 	case strings.Contains(params, "misobasedir"):
-		params = fmt.Sprintf("misobasedir=manjaro misolabel=%s img_dev=$imgdevpath img_loop=$isofile cow_spacesize=2G", label)
+		baseDir := extractParamValue(params, "misobasedir=", "live")
+		labelArg := ""
+		if label != "" {
+			labelArg = " misolabel=" + label
+		}
+		params = fmt.Sprintf("misobasedir=%s%s img_dev=$imgdevpath img_loop=$isofile cow_spacesize=2G", baseDir, labelArg)
 	case strings.Contains(params, "rd.live.image") || strings.Contains(params, "root=live:"):
-		params = fmt.Sprintf("root=live:CDLABEL=%s rd.live.image iso-scan/filename=$isofile rootwait", label)
-	case strings.Contains(params, "alpine_dev") || strings.Contains(strings.ToLower(configText), "alpine"):
-		params = "alpine_dev=loop img_loop=$isofile modules=loop,squashfs,sd-mod,usb-storage quiet"
+		rootArg := "root=live:CDLABEL=" + label
+		if label == "" {
+			rootArg = extractParamToken(params, "root=live:", "root=live:AUTO")
+		}
+		liveDir := extractParamValue(params, "rd.live.dir=", "")
+		squashImg := extractParamValue(params, "rd.live.squashimg=", "")
+		extra := ""
+		if liveDir != "" {
+			extra += " rd.live.dir=" + liveDir
+		}
+		if squashImg != "" {
+			extra += " rd.live.squashimg=" + squashImg
+		}
+		params = fmt.Sprintf("%s rd.live.image%s iso-scan/filename=$isofile rootwait", rootArg, extra)
+	case strings.Contains(params, "alpinelivelabel") || strings.Contains(params, "alpine_dev") || strings.Contains(strings.ToLower(configText), "alpine"):
+		if label != "" {
+			sq := extractParamValue(params, "alpinelivesquashfs=", "/mnt/live/filesystem.squashfs")
+			params = fmt.Sprintf("alpinelivelabel=%s alpinelivesquashfs=%s alpine_dev=loop img_loop=$isofile modules=loop,squashfs,sd-mod,usb-storage quiet", label, sq)
+		} else {
+			params = "alpine_dev=loop img_loop=$isofile modules=loop,squashfs,sd-mod,usb-storage quiet"
+		}
 	case strings.Contains(params, "boot=casper"):
 		params = "boot=casper iso-scan/filename=$isofile quiet splash"
 	default:
@@ -257,13 +285,33 @@ func parseIsoBootConfig(configText string) (kernel, initrd, params string) {
 
 func extractLabelToken(params string, fallback string) string {
 	for _, tok := range strings.Fields(params) {
-		for _, prefix := range []string{"archisolabel=", "misolabel=", "root=live:CDLABEL=", "root=live:LABEL="} {
+		for _, prefix := range []string{"archisolabel=", "misolabel=", "alpinelivelabel=", "root=live:CDLABEL=", "root=live:LABEL="} {
 			if strings.HasPrefix(tok, prefix) {
 				val := strings.TrimPrefix(tok, prefix)
 				if val != "" {
 					return val
 				}
 			}
+		}
+	}
+	return fallback
+}
+
+func extractParamValue(params, prefix, fallback string) string {
+	for _, tok := range strings.Fields(params) {
+		if strings.HasPrefix(tok, prefix) {
+			if val := strings.TrimPrefix(tok, prefix); val != "" {
+				return val
+			}
+		}
+	}
+	return fallback
+}
+
+func extractParamToken(params, prefix, fallback string) string {
+	for _, tok := range strings.Fields(params) {
+		if strings.HasPrefix(tok, prefix) {
+			return tok
 		}
 	}
 	return fallback

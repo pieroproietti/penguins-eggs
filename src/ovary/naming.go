@@ -2,7 +2,9 @@ package ovary
 
 import (
 	"bufio"
+	"crypto/rand"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +13,9 @@ import (
 
 	"penguins-eggs/src/sys"
 )
+
+// MaxVolIDLen è la lunghezza massima consentita dallo standard ISO9660 per il Volume Identifier (xorriso -V).
+const MaxVolIDLen = 32
 
 // HostIdentity raccoglie gli identificativi host (distro, codename/release, hostname, architettura)
 // utilizzati per generare il nome canonico della ISO e il pattern di ricerca/pulizia export.
@@ -129,6 +134,100 @@ func FormatISOSearchPattern(id HostIdentity, customPrefix string) string {
 		return fmt.Sprintf("egg-of-%s-%s*-%s-*%s", norm.Distro, norm.Hostname, norm.Arch, ext)
 	}
 	return fmt.Sprintf("egg-of-%s-%s-%s*-%s-*%s", norm.Distro, norm.Codename, norm.Hostname, norm.Arch, ext)
+}
+
+// GenerateIsoUUID genera un identificativo univoco RFC 4122 UUID v4 per la singola build ISO,
+// utilizzato per il file marcatore /.disk/id/<IsoUUID> cercato da GRUB UEFI.
+func GenerateIsoUUID() (string, error) {
+	var b [16]byte
+	if _, err := io.ReadFull(rand.Reader, b[:]); err != nil {
+		return "", err
+	}
+	b[6] = (b[6] & 0x0f) | 0x40 // Version 4
+	b[8] = (b[8] & 0x3f) | 0x80 // Variant RFC 4122
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+// IsValidIsoUUID verifica che s sia un UUID canonico di 36 caratteri esadecimali (8-4-4-4-12).
+func IsValidIsoUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// SanitizeVolID converte una stringa arbitraria in un Volume Identifier conforme a ISO9660
+// (solo d-characters maiuscoli [A-Z0-9_], senza spazi) troncato a massimo 32 caratteri per xorriso -V.
+func SanitizeVolID(raw string) string {
+	clean := sanitizeVolIDUnbounded(raw)
+	if len(clean) > MaxVolIDLen {
+		clean = strings.TrimRight(clean[:MaxVolIDLen], "_")
+	}
+	if clean == "" {
+		return "LINUX_LIVE"
+	}
+	return clean
+}
+
+func sanitizeVolIDUnbounded(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	lastUnderscore := false
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z':
+			b.WriteRune(r - ('a' - 'A'))
+			lastUnderscore = false
+		case (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+			lastUnderscore = false
+		case r == '_' || r == '-' || r == '.' || r == '/' || r == ' ' || r == '\t':
+			if !lastUnderscore && b.Len() > 0 {
+				b.WriteByte('_')
+				lastUnderscore = true
+			}
+		}
+	}
+	return strings.TrimRight(b.String(), "_")
+}
+
+// FormatVolID deriva dinamicamente il VolID ISO9660 (<= 32 caratteri) dalla distribuzione e dall'hostname
+// (o da un eventuale customPrefix), eliminando qualsiasi dipendenza da label statiche.
+func FormatVolID(id HostIdentity, customPrefix string) string {
+	if cp := strings.TrimSpace(customPrefix); cp != "" {
+		return SanitizeVolID(cp)
+	}
+	norm := id.normalized()
+	if norm.Hostname != "" && norm.Hostname != "unknown" {
+		if norm.Codename != "" {
+			withCode := sanitizeVolIDUnbounded(norm.Distro + "_" + norm.Codename + "_" + norm.Hostname)
+			if len(withCode) > 0 && len(withCode) <= MaxVolIDLen {
+				return withCode
+			}
+		}
+		return SanitizeVolID(norm.Distro + "_" + norm.Hostname)
+	}
+	if norm.Codename != "" {
+		return SanitizeVolID(norm.Distro + "_" + norm.Codename)
+	}
+	return SanitizeVolID(norm.Distro + "_LIVE")
 }
 
 func parseOSReleaseFile(path string) map[string]string {

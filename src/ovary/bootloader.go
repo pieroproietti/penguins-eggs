@@ -14,8 +14,9 @@ import (
 type BootMenuParams struct {
 	IsoDir        string // Directory staging ISO (es. "/home/eggs/isodir")
 	RootDir       string // Root del sistema (per leggere /etc/os-release e fallback bootloader)
-	VolumeLabel   string // Label ISO9660 (es. "EGGS_LIVE")
-	LiveDir       string // Es. "live", "casper", "LiveOS", "arch", "manjaro"
+	VolumeLabel   string // VolID ISO9660 dinamico (max 32 caratteri)
+	IsoUUID       string // UUID v4 univoco della build per /.disk/id/<IsoUUID>
+	LiveDir       string // Es. "live", "casper"
 	InitramfsName string // Es. "initrd.img", "initramfs-linux.img"
 	KernelArgs    string // Parametri kernel specifici del driver initramfs
 	EnableRamMode bool   // Aggiunge voce menu "toram"
@@ -51,6 +52,26 @@ func ResolveBootloadersDir() string {
 	return ""
 }
 
+// WriteIsoDiskMarkers crea nella directory di staging isodir il file marcatore vuoto
+// /.disk/id/<IsoUUID> e il file descrittivo /.disk/info.
+func WriteIsoDiskMarkers(isoDir, isoUUID, prettyName string) error {
+	isoUUID = strings.ToLower(strings.TrimSpace(isoUUID))
+	if !IsValidIsoUUID(isoUUID) {
+		return fmt.Errorf("IsoUUID non valido: %q", isoUUID)
+	}
+	if strings.TrimSpace(prettyName) == "" {
+		prettyName = "Linux Live"
+	}
+	idDir := filepath.Join(isoDir, ".disk", "id")
+	if err := os.MkdirAll(idDir, 0755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(idDir, isoUUID), []byte{}, 0644); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(isoDir, ".disk", "info"), []byte(prettyName+" (penguins-eggs live)\n"), 0644)
+}
+
 // StageBootloaders prepara nella directory IsoDir i binari BIOS (ISOLINUX) e UEFI (GRUB),
 // genera grub.cfg / isolinux.cfg / trampolino EFI e costruisce l'immagine FAT EFI/BOOT/efi.img.
 // Supporta sia /usr/share/penguins-eggs/bootloaders sia i pacchetti nativi dell'host (Debian/distro).
@@ -58,8 +79,19 @@ func StageBootloaders(p BootMenuParams) (*StagedBootloaders, error) {
 	if p.RootDir == "" {
 		p.RootDir = "/"
 	}
-	if p.VolumeLabel == "" {
-		p.VolumeLabel = "EGGS_LIVE"
+	if strings.TrimSpace(p.VolumeLabel) == "" {
+		p.VolumeLabel = FormatVolID(DetectHostIdentity(p.RootDir), "")
+	} else {
+		p.VolumeLabel = SanitizeVolID(p.VolumeLabel)
+	}
+	if !IsValidIsoUUID(strings.TrimSpace(p.IsoUUID)) {
+		generated, err := GenerateIsoUUID()
+		if err != nil {
+			return nil, fmt.Errorf("generazione IsoUUID: %w", err)
+		}
+		p.IsoUUID = generated
+	} else {
+		p.IsoUUID = strings.ToLower(strings.TrimSpace(p.IsoUUID))
 	}
 
 	for _, d := range []string{
@@ -67,11 +99,16 @@ func StageBootloaders(p BootMenuParams) (*StagedBootloaders, error) {
 		filepath.Join(p.IsoDir, "isolinux"),
 		filepath.Join(p.IsoDir, "boot/grub"),
 		filepath.Join(p.IsoDir, "EFI/BOOT"),
-		filepath.Join(p.IsoDir, ".disk"),
+		filepath.Join(p.IsoDir, ".disk/id"),
 	} {
 		if err := os.MkdirAll(d, 0755); err != nil {
 			return nil, err
 		}
+	}
+
+	prettyName := readPrettyName(p.RootDir)
+	if err := WriteIsoDiskMarkers(p.IsoDir, p.IsoUUID, prettyName); err != nil {
+		return nil, err
 	}
 
 	bootDir := ResolveBootloadersDir()
@@ -168,7 +205,7 @@ func StageBootloaders(p BootMenuParams) (*StagedBootloaders, error) {
 		}
 
 		if !staged && hasGrubModulesDir(target.grubFormat) && hasGrubMkstandalone() {
-			if err := buildStandaloneGrubEFI(target.grubFormat, dst, p.VolumeLabel, p.LiveDir); err == nil {
+			if err := buildStandaloneGrubEFI(target.grubFormat, dst, p.IsoUUID); err == nil {
 				staged = true
 			}
 		}
@@ -195,12 +232,7 @@ func StageBootloaders(p BootMenuParams) (*StagedBootloaders, error) {
 		_ = sys.CopyFileStreaming(fontSrc, filepath.Join(p.IsoDir, "boot/grub/font.pf2"))
 	}
 
-	// 3. Generazione menu di boot (GRUB, ISOLINUX, trampolino EFI e .disk/info)
-	prettyName := readPrettyName(p.RootDir)
-	if err := os.WriteFile(filepath.Join(p.IsoDir, ".disk/info"), []byte(prettyName+" (penguins-eggs live)\n"), 0644); err != nil {
-		return nil, err
-	}
-
+	// 3. Generazione menu di boot (GRUB, ISOLINUX, trampolino EFI)
 	if err := writeBootMenus(p, prettyName); err != nil {
 		return nil, err
 	}
@@ -237,6 +269,19 @@ func StageBootloaders(p BootMenuParams) (*StagedBootloaders, error) {
 }
 
 func writeBootMenus(p BootMenuParams, prettyName string) error {
+	if !IsValidIsoUUID(strings.TrimSpace(p.IsoUUID)) {
+		generated, err := GenerateIsoUUID()
+		if err != nil {
+			return err
+		}
+		p.IsoUUID = generated
+	} else {
+		p.IsoUUID = strings.ToLower(strings.TrimSpace(p.IsoUUID))
+	}
+	if err := WriteIsoDiskMarkers(p.IsoDir, p.IsoUUID, prettyName); err != nil {
+		return err
+	}
+
 	vmlinuzRel := fmt.Sprintf("/%s/vmlinuz", p.LiveDir)
 	initrdRel := fmt.Sprintf("/%s/%s", p.LiveDir, p.InitramfsName)
 	commonArgs := "audit=0 loglevel=3 systemd.show_status=auto udev.log_priority=3"
@@ -273,12 +318,9 @@ insmod part_msdos
 insmod fat
 insmod iso9660
 insmod search
-insmod search_label
 insmod search_fs_file
 
-if ! search --no-floppy --set=root --label %s; then
-    search --no-floppy --set=root --file %s
-fi
+search --no-floppy --file --set=root /.disk/id/%s
 
 if loadfont /boot/grub/font.pf2; then
     set gfxmode=auto
@@ -294,7 +336,7 @@ menuentry "%s (Live)" {
     linux %s %s
     initrd %s
 }
-%s`, p.VolumeLabel, vmlinuzRel, prettyName, vmlinuzRel, fullArgs, initrdRel, grubRam)
+%s`, p.IsoUUID, prettyName, vmlinuzRel, fullArgs, initrdRel, grubRam)
 
 	if err := os.WriteFile(filepath.Join(p.IsoDir, "boot/grub/grub.cfg"), []byte(grubCfg), 0644); err != nil {
 		return err
@@ -320,32 +362,25 @@ LABEL live
 		return err
 	}
 
-	// Trampolino EFI: cerca la partizione ISO tramite label (con fallback sul file kernel)
-	// e carica /boot/grub/grub.cfg senza sovrascrivere $prefix se proviene da (memdisk).
-	trampoline := buildGrubTrampolineConfig(p.VolumeLabel, p.LiveDir)
+	// Trampolino EFI: cerca la partizione ISO tramite il marcatore univoco /.disk/id/<IsoUUID>
+	// e carica /boot/grub/grub.cfg mantenendo intatto $prefix su (memdisk).
+	trampoline := buildGrubTrampolineConfig(p.IsoUUID)
 
 	return os.WriteFile(filepath.Join(p.IsoDir, "EFI/BOOT/grub.cfg"), []byte(trampoline), 0644)
 }
 
-func buildGrubTrampolineConfig(volumeLabel, liveDir string) string {
-	if liveDir == "" {
-		liveDir = "live"
-	}
-	vmlinuzRel := fmt.Sprintf("/%s/vmlinuz", strings.Trim(liveDir, "/"))
+func buildGrubTrampolineConfig(isoUUID string) string {
 	return fmt.Sprintf(`insmod part_gpt
 insmod part_msdos
 insmod fat
 insmod iso9660
 insmod search
-insmod search_label
 insmod search_fs_file
 
-if ! search --no-floppy --set=root --label %s; then
-    search --no-floppy --set=root --file %s
-fi
+search --no-floppy --file --set=root /.disk/id/%s
 export root
 configfile ($root)/boot/grub/grub.cfg
-`, volumeLabel, vmlinuzRel)
+`, isoUUID)
 }
 
 func buildFatEfiImage(efiImgPath string, efiBinaries []string, grubCfgPath string, extraVendors []string) error {
@@ -428,9 +463,9 @@ func hasGrubMkstandalone() bool {
 	) != ""
 }
 
-func buildStandaloneGrubEFI(format, outFile, volumeLabel, liveDir string) error {
+func buildStandaloneGrubEFI(format, outFile, isoUUID string) error {
 	tmpCfg := outFile + ".embed.cfg"
-	embed := buildGrubTrampolineConfig(volumeLabel, liveDir)
+	embed := buildGrubTrampolineConfig(isoUUID)
 	if err := os.WriteFile(tmpCfg, []byte(embed), 0644); err != nil {
 		return err
 	}
@@ -447,7 +482,7 @@ func buildStandaloneGrubEFI(format, outFile, volumeLabel, liveDir string) error 
 		"-o", outFile,
 		"--locales=",
 		"--fonts=",
-		"--modules=part_gpt part_msdos fat iso9660 search search_label search_fs_file configfile normal linux loopback",
+		"--modules=part_gpt part_msdos fat iso9660 search search_fs_file configfile normal linux loopback",
 		"boot/grub/grub.cfg="+tmpCfg,
 	)
 }
