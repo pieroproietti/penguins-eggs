@@ -12,7 +12,6 @@ src/
 │   ├── detect.go         # Diagnostica driver, BootParams, stato live, rete e storage
 │   ├── produce.go        # Produzione ISO live (--clone, --crypted) e prerequisiti
 │   ├── sysinstall.go     # Installazione su disco (Calamares GUI o Krill TUI/unattended)
-│   ├── wizard.go         # Wizard interattivo a 3 step per la rimasterizzazione
 │   ├── luks_prompt.go    # Prompt interattivo profilo e passphrase LUKS2 (BELL)
 │   ├── destroy.go        # Smontaggio Eternit e pulizia del nido (destroy / kill)
 │   ├── config.go         # Visualizzazione e modifica configurazione (/etc/penguins-eggs.d)

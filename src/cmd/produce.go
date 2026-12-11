@@ -54,8 +54,6 @@ func runProduce(args []string) int {
 	clone := fs.Bool("clone", false, "Clone mode: preserve host users and /home")
 	crypted := fs.Bool("crypted", false, "Crypted clone mode: preserve users and /home inside a LUKS2-encrypted live container (Debian/Devuan)")
 	cryptedClone := fs.Bool("cryptedclone", false, "Alias for --crypted (legacy penguins-eggs compatibility)")
-	wizard := fs.Bool("wizard", false, "Launch interactive 3-step remastering wizard")
-	wizardShort := fs.Bool("w", false, "Alias for --wizard")
 	liveUser := fs.String("user", defUser, "Live session username (standard mode)")
 	livePass := fs.String("password", defPass, "Live session user password (standard mode)")
 	assumeYes := fs.Bool("y", false, "Automatically install any missing prerequisites without confirmation")
@@ -79,10 +77,6 @@ func runProduce(args []string) int {
 	resolvedTarget := *targetDir
 	if *targetShort != "" {
 		resolvedTarget = *targetShort
-	}
-
-	if *wizard || *wizardShort {
-		return runRemasterWizard(resolvedWork, *anonymous)
 	}
 
 	isCrypted := *crypted || *cryptedClone

@@ -59,7 +59,7 @@ In questo modo basta l'ordine della lista passata a `DetectProfile` per intercet
 ├── testdata/
 │   └── roots/                       # 9 profili filesystem simulati (arch, debian, devuan, fedora, garuda, manjaro, openkylin, opensuse, ubuntu)
 └── src/
-    ├── cmd/                         # Comandi CLI di eggs (main, detect, produce, sysinstall, wizard, ecc.)
+    ├── cmd/                         # Comandi CLI di eggs (main, detect, produce, sysinstall, ecc.)
     │   └── chef/                    # Entrypoint CLI autonomo per l'eseguibile indipendente `chef`
     ├── chef/                        # Motore delle ricette YAML dichiarative (penguins-chef, disaccoppiato da ovary/krill)
     │   ├── types.go                 # Modello ricette, ingredienti/step, variabili, JSON e validazione

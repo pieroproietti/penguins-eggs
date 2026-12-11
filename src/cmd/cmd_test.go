@@ -23,7 +23,7 @@ func TestDispatchSubcommands(t *testing.T) {
 	for _, sub := range []string{
 		"adapt", "completion", "config", "destroy", "detect", "export", "kill",
 		"mcp", "prerequisites", "produce", "sysinstall",
-		"tools", "wizard", "cleanup",
+		"tools", "cleanup",
 	} {
 		if code := dispatch([]string{"help", sub}); code != 0 {
 			t.Fatalf("dispatch(help %s) = %d, atteso 0", sub, code)
@@ -51,6 +51,12 @@ func TestDispatchSubcommands(t *testing.T) {
 	}
 	if code := dispatch([]string{"remaster"}); code != 2 {
 		t.Fatalf("dispatch(remaster) doveva essere rimosso (exit 2), got %d", code)
+	}
+	if code := dispatch([]string{"wizard"}); code != 2 {
+		t.Fatalf("dispatch(wizard) doveva essere rimosso (exit 2), got %d", code)
+	}
+	if code := dispatch([]string{"produce", "--wizard"}); code != 2 {
+		t.Fatalf("dispatch(produce --wizard) doveva essere rimosso (exit 2), got %d", code)
 	}
 	if code := dispatch([]string{"produce", "--clone", "--crypted"}); code != 2 {
 		t.Fatalf("dispatch(produce --clone --crypted) doveva fallire per mutua esclusione (exit 2), got %d", code)

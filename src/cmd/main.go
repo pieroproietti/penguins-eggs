@@ -63,9 +63,6 @@ func dispatch(args []string) int {
 	case "tools":
 		return runTools(rest)
 
-	case "wizard":
-		return runWizard(rest)
-
 	case "prerequisites", "deps":
 		return runPrerequisites(rest)
 
@@ -148,6 +145,5 @@ func printUsage() {
 	fmt.Println("  sysinstall     Launch the system installer (GUI or TUI)")
 	fmt.Println("  tools          Useful tools for maintenance and system management")
 	fmt.Println("  version        Print the version number of eggs")
-	fmt.Println("  wizard         Interactive wizard to configure and launch system remastering")
 	fmt.Println("\nUse \"eggs [command] --help\" for more information about a command.")
 }

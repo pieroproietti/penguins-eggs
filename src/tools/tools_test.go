@@ -103,15 +103,18 @@ func TestBashCompletionScriptExecution(t *testing.T) {
 		return string(out)
 	}
 
-	// 1. Top-level commands (produce senza remaster)
+	// 1. Top-level commands (produce senza remaster né wizard)
 	topOut := runComplete("eggs", "")
-	for _, must := range []string{"adapt", "completion", "config", "destroy", "detect", "export", "mcp", "prerequisites", "produce", "sysinstall", "tools", "wizard"} {
+	for _, must := range []string{"adapt", "completion", "config", "destroy", "detect", "export", "mcp", "prerequisites", "produce", "sysinstall", "tools"} {
 		if !strings.Contains(topOut, must) {
 			t.Errorf("top-level completion manca di %q, got:\n%s", must, topOut)
 		}
 	}
 	if strings.Contains(topOut, "remaster") {
 		t.Errorf("top-level completion non deve più contenere 'remaster', got:\n%s", topOut)
+	}
+	if strings.Contains(topOut, "wizard") {
+		t.Errorf("top-level completion non deve più contenere 'wizard', got:\n%s", topOut)
 	}
 
 	// 2. Subcommands: tools, export, mcp, sysinstall, completion
@@ -146,6 +149,9 @@ func TestBashCompletionScriptExecution(t *testing.T) {
 	}
 	if got := runComplete("eggs", "produce", "--cry"); !strings.Contains(got, "--crypted") {
 		t.Errorf("completion 'eggs produce --cry' non contiene --crypted: %q", got)
+	}
+	if got := runComplete("eggs", "produce", "--wiz"); strings.Contains(got, "--wizard") {
+		t.Errorf("completion 'eggs produce --wiz' non deve più contenere --wizard: %q", got)
 	}
 	if got := runComplete("eggs", "produce", "--anon"); !strings.Contains(got, "--anonymous") {
 		t.Errorf("completion 'eggs produce --anon' non contiene --anonymous: %q", got)

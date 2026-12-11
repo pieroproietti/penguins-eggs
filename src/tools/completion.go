@@ -58,7 +58,7 @@ _eggs_completions() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-    local top_cmds="adapt cleanup completion config destroy detect export help kill krill mcp prerequisites produce status sysinstall tools version wizard"
+    local top_cmds="adapt cleanup completion config destroy detect export help kill krill mcp prerequisites produce status sysinstall tools version"
 
     # Individua comando principale (cmd) ed eventuale sottocomando (subcmd)
     cmd=""
@@ -198,12 +198,7 @@ _eggs_completions() {
             ;;
 
         produce)
-            COMPREPLY=( $(compgen -W "--work-dir --path --target-dir -t --output --prefix --label --compression --clone --crypted --wizard -w --user --password -y --yes --anonymous --dry-run --keep-work --tmpfs --help -h" -- "${cur}") )
-            return 0
-            ;;
-
-        wizard)
-            COMPREPLY=( $(compgen -W "--path --work-dir --anonymous --help -h" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "--work-dir --path --target-dir -t --output --prefix --label --compression --clone --crypted --user --password -y --yes --anonymous --dry-run --keep-work --tmpfs --help -h" -- "${cur}") )
             return 0
             ;;
 
@@ -316,7 +311,6 @@ _eggs() {
         'sysinstall:Launch the system installer (GUI or TUI)'
         'tools:Useful tools for maintenance and system management'
         'version:Print the version number of eggs'
-        'wizard:Interactive wizard to configure and launch system remastering'
     )
 
     if (( CURRENT == 2 )); then
@@ -356,7 +350,6 @@ _eggs() {
                 '--compression[SquashFS compression]:algo:(zstd xz gzip)' \
                 '--clone[Preserve host users and /home]' \
                 '--crypted[Preserve host users and /home in a LUKS2-encrypted container]' \
-                '--wizard[Launch interactive wizard]' \
                 '--user[Live username]:user:' \
                 '--password[Live password]:pass:' \
                 '-y[Assume yes]' \
@@ -411,9 +404,6 @@ _eggs() {
                 esac
             fi
             ;;
-        wizard)
-            _arguments '--path[Working directory]:dir:_files -/' '--work-dir[Working directory]:dir:_files -/' '--anonymous[Opt out of anonymous census telemetry]'
-            ;;
     esac
 }
 
@@ -443,7 +433,6 @@ complete -c eggs -n "__fish_use_subcommand" -a "produce" -d "Start a system rema
 complete -c eggs -n "__fish_use_subcommand" -a "sysinstall" -d "Launch the system installer"
 complete -c eggs -n "__fish_use_subcommand" -a "tools" -d "Maintenance and packaging tools"
 complete -c eggs -n "__fish_use_subcommand" -a "version" -d "Print version"
-complete -c eggs -n "__fish_use_subcommand" -a "wizard" -d "Interactive remastering wizard"
 
 # Subcommands
 complete -c eggs -n "__fish_seen_subcommand_from completion; and not __fish_seen_subcommand_from bash zsh fish" -a "bash zsh fish" -d "Target shell"
@@ -460,13 +449,9 @@ complete -c eggs -n "__fish_seen_subcommand_from sysinstall; and not __fish_seen
 complete -c eggs -n "__fish_seen_subcommand_from produce" -l compression -xa "zstd xz gzip"
 complete -c eggs -n "__fish_seen_subcommand_from produce" -l clone -d "Preserve host users and /home"
 complete -c eggs -n "__fish_seen_subcommand_from produce" -l crypted -d "Preserve users and /home in a LUKS2-encrypted container"
-complete -c eggs -n "__fish_seen_subcommand_from produce" -l wizard -s w -d "Interactive 3-step wizard"
 complete -c eggs -n "__fish_seen_subcommand_from produce" -l dry-run -d "Preflight check only"
 complete -c eggs -n "__fish_seen_subcommand_from produce" -l anonymous -d "Opt out of anonymous census telemetry"
 complete -c eggs -n "__fish_seen_subcommand_from produce" -s y -l yes -d "Install missing prerequisites automatically"
-
-# Wizard flags
-complete -c eggs -n "__fish_seen_subcommand_from wizard" -l anonymous -d "Opt out of anonymous census telemetry"
 
 # Sysinstall / krill flags
 complete -c eggs -n "__fish_seen_subcommand_from sysinstall krill" -l engine -xa "auto calamares krill"

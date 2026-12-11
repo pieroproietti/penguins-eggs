@@ -61,7 +61,7 @@ type StepSummaryJSON struct {
 	Detail string `json:"detail,omitempty"`
 }
 
-// RecipeShowJSON estende chef.Recipe con la vista lineare degli step per integrazioni esterne (es. wizard).
+// RecipeShowJSON estende chef.Recipe con la vista lineare degli step per integrazioni esterne.
 type RecipeShowJSON struct {
 	*chef.Recipe
 	Steps []StepSummaryJSON `json:"steps"`
