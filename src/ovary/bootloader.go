@@ -515,19 +515,7 @@ func runHostBootTool(name string, args ...string) error {
 }
 
 func readPrettyName(rootDir string) string {
-	raw, err := os.ReadFile(filepath.Join(rootDir, "etc/os-release"))
-	if err == nil {
-		for _, line := range strings.Split(string(raw), "\n") {
-			if strings.HasPrefix(line, "PRETTY_NAME=") {
-				val := strings.TrimPrefix(line, "PRETTY_NAME=")
-				val = strings.Trim(val, "\"'")
-				if val != "" {
-					return val
-				}
-			}
-		}
-	}
-	return "Linux Live"
+	return sys.ReadOSRelease(rootDir).DisplayName("Linux Live")
 }
 
 func firstExistingFile(paths ...string) string {

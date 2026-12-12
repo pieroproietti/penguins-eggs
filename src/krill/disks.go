@@ -7,9 +7,10 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
+
+	"penguins-eggs/src/sys"
 )
 
 const espGPTGuid = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
@@ -416,15 +417,13 @@ func DetectSystemDefaults(liveUser string) SystemDefaults {
 		AdminGroup:  "wheel",
 	}
 
-	// 1. /etc/os-release
-	osInfo := readOSRelease("/")
-	if v := osInfo["PRETTY_NAME"]; v != "" {
-		d.ProductName = v
-	} else if v := osInfo["NAME"]; v != "" {
+	// 1. /etc/os-release (con fallback /usr/lib/os-release)
+	osRel := sys.ReadOSRelease("/")
+	if v := osRel.DisplayName(""); v != "" {
 		d.ProductName = v
 	}
-	if v := osInfo["ID"]; v != "" {
-		d.DistroID = sanitizeBootloaderID(v)
+	if osRel.ID != "" {
+		d.DistroID = sanitizeBootloaderID(osRel.ID)
 	}
 
 	// 2. Hostname
@@ -624,23 +623,6 @@ func detectLiveNetwork() (iface, addr, mask, gw, dns string) {
 		}
 	}
 	return
-}
-
-func readOSRelease(rootDir string) map[string]string {
-	res := make(map[string]string)
-	f, err := os.Open(filepath.Join(rootDir, "etc/os-release"))
-	if err != nil {
-		return res
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if k, v, ok := strings.Cut(line, "="); ok {
-			res[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
-		}
-	}
-	return res
 }
 
 func sanitizeBootloaderID(id string) string {

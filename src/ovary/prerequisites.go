@@ -198,16 +198,13 @@ func runEnsurePlan(plan *PrerequisitesPlan, assumeYes bool, dryRun bool, in io.R
 }
 
 func missingInitramfsPackages(rootDir, pkgMgrName string) []string {
-	osID, osLike := readOSReleaseIDs(rootDir)
-	hasToken := func(tok string) bool {
-		return osID == tok || strings.Contains(" "+osLike+" ", " "+tok+" ")
-	}
+	osRel := sys.ReadOSRelease(rootDir)
 
 	// Su Arch/Manjaro e derivate basate su mkinitcpio (escluse quelle basate su dracut come
 	// Garuda, EndeavourOS o sistemi Arch con dracut-hook), verifichiamo esplicitamente la presenza
 	// degli hook mkinitcpio live anche se sul sistema fosse presente 'dracut' come dipendenza collaterale.
-	if pkgMgrName == "pacman" && hasSystemBinary(rootDir, "mkinitcpio") && !detect.IsDracutSystem(rootDir) && !hasToken("garuda") && !hasToken("endeavouros") {
-		if hasToken("manjaro") || hasToken("biglinux") || hasToken("bigcommunity") {
+	if pkgMgrName == "pacman" && hasSystemBinary(rootDir, "mkinitcpio") && !detect.IsDracutSystem(rootDir) && !osRel.HasToken("garuda", "endeavouros") {
+		if osRel.HasToken("manjaro", "biglinux", "bigcommunity") {
 			if !(&detect.MisoDriver{}).Detect(rootDir) {
 				return []string{"manjaro-tools-iso"}
 			}
@@ -244,7 +241,7 @@ func missingInitramfsPackages(rootDir, pkgMgrName string) []string {
 			}
 			return kylinMissing
 		}
-		if initDrv.Name() == "live-boot" && hasToken("ubuntu") && !hasInitramfsBusybox(rootDir) {
+		if initDrv.Name() == "live-boot" && osRel.HasToken("ubuntu") && !hasInitramfsBusybox(rootDir) {
 			return []string{"busybox-initramfs"}
 		}
 		return nil
@@ -254,16 +251,16 @@ func missingInitramfsPackages(rootDir, pkgMgrName string) []string {
 	// consultiamo /etc/os-release per scegliere il pacchetto live nativo della distro.
 	switch pkgMgrName {
 	case "apt":
-		if hasToken("ubuntu") {
+		if osRel.HasToken("ubuntu") {
 			return []string{"casper"}
 		}
 		return []string{"live-boot", "live-boot-initramfs-tools"}
 
 	case "pacman":
 		switch {
-		case hasToken("manjaro") || hasToken("biglinux") || hasToken("bigcommunity"):
+		case osRel.HasToken("manjaro", "biglinux", "bigcommunity"):
 			return []string{"manjaro-tools-iso"}
-		case hasToken("garuda") || hasToken("endeavouros"):
+		case osRel.HasToken("garuda", "endeavouros"):
 			return []string{"dracut"}
 		default:
 			return []string{"archiso", "mkinitcpio-archiso", "mkinitcpio-nfs-utils"}
@@ -432,23 +429,6 @@ func hasSystemBinary(rootDir, name string) bool {
 		}
 	}
 	return false
-}
-
-func readOSReleaseIDs(rootDir string) (id string, idLike string) {
-	raw, err := os.ReadFile(filepath.Join(rootDir, "etc/os-release"))
-	if err != nil {
-		return "", ""
-	}
-	for _, ln := range strings.Split(string(raw), "\n") {
-		ln = strings.TrimSpace(ln)
-		switch {
-		case strings.HasPrefix(ln, "ID="):
-			id = strings.ToLower(strings.Trim(strings.TrimPrefix(ln, "ID="), "\"'"))
-		case strings.HasPrefix(ln, "ID_LIKE="):
-			idLike = strings.ToLower(strings.Trim(strings.TrimPrefix(ln, "ID_LIKE="), "\"'"))
-		}
-	}
-	return id, idLike
 }
 
 func fileExistsIn(path string) bool {

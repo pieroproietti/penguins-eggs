@@ -215,20 +215,20 @@ Presentation
 		return nil
 	}
 
-	osInfo := readOSRelease(rootDir)
-	homeURL := osInfo["HOME_URL"]
+	osRel := sys.ReadOSRelease(rootDir)
+	homeURL := osRel.HomeURL
 	if homeURL == "" {
 		homeURL = "https://penguins-eggs.net/"
 	}
-	supportURL := osInfo["SUPPORT_URL"]
+	supportURL := osRel.SupportURL
 	if supportURL == "" {
 		supportURL = "https://github.com/pieroproietti/penguins-eggs/issues/"
 	}
-	bugURL := osInfo["BUG_REPORT_URL"]
+	bugURL := osRel.BugReportURL
 	if bugURL == "" {
 		bugURL = supportURL
 	}
-	bootEntry := osInfo["NAME"]
+	bootEntry := osRel.Name
 	if bootEntry == "" {
 		bootEntry = defaults.ProductName
 	}

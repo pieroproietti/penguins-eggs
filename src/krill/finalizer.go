@@ -164,22 +164,16 @@ func detectInstalledTarget(targetRoot string, explicitDevice string, explicitDis
 		}
 	}
 
-	osInfo := readOSRelease(cleanRoot)
+	osRel := sys.ReadOSRelease(cleanRoot)
 	distroID := sanitizeBootloaderID(explicitDistroID)
 	if explicitDistroID == "" {
-		distroID = sanitizeBootloaderID(osInfo["ID"])
+		distroID = sanitizeBootloaderID(osRel.ID)
 	}
 	if distroID == "" || distroID == "boot" {
 		distroID = "linux"
 	}
 
-	pretty := osInfo["PRETTY_NAME"]
-	if pretty == "" {
-		pretty = osInfo["NAME"]
-	}
-	if pretty == "" {
-		pretty = "Linux"
-	}
+	pretty := osRel.DisplayName("Linux")
 
 	rootSpec, rootFs, swapUUID := parseTargetFstab(filepath.Join(cleanRoot, "etc/fstab"))
 	uefi := IsUEFI() && isMountedPoint(filepath.Join(cleanRoot, "boot/efi"))

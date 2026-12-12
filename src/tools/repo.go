@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"penguins-eggs/src/detect"
+	"penguins-eggs/src/sys"
 )
 
 const (
@@ -39,7 +40,7 @@ func ConfigureRepo(action string, out io.Writer) error {
 		return fmt.Errorf("tools repo richiede privilegi di root (esegui con sudo)")
 	}
 
-	osID := readOSReleaseField("/", "ID")
+	osID := sys.ReadOSRelease("/").ID
 
 	if pm, err := detect.DetectPackageManager("/", detect.DefaultPackageManagers()); err == nil {
 		switch pm.Name() {
@@ -271,21 +272,6 @@ func removeAlpineRepo(out io.Writer) error {
 	}
 	fmt.Fprintln(out, "==> Repository Alpine rimosso.")
 	return nil
-}
-
-func readOSReleaseField(rootDir, key string) string {
-	raw, err := os.ReadFile(rootDir + "/etc/os-release")
-	if err != nil {
-		return ""
-	}
-	prefix := key + "="
-	for _, ln := range strings.Split(string(raw), "\n") {
-		ln = strings.TrimSpace(ln)
-		if strings.HasPrefix(ln, prefix) {
-			return strings.ToLower(strings.Trim(strings.TrimPrefix(ln, prefix), "\"'"))
-		}
-	}
-	return ""
 }
 
 func fileExistsRegular(path string) bool {

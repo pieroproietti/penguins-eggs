@@ -1,7 +1,6 @@
 package ovary
 
 import (
-	"bufio"
 	"crypto/rand"
 	"fmt"
 	"io"
@@ -32,20 +31,14 @@ func DetectHostIdentity(rootDir string) HostIdentity {
 		rootDir = "/"
 	}
 
-	osInfo := parseOSReleaseFile(filepath.Join(rootDir, "etc/os-release"))
-	if len(osInfo) == 0 {
-		osInfo = parseOSReleaseFile(filepath.Join(rootDir, "usr/lib/os-release"))
-	}
+	rel := sys.ReadOSRelease(rootDir)
 
-	distro := sanitizeNamePart(osInfo["ID"])
+	distro := sanitizeNamePart(rel.ID)
 	if distro == "" {
 		distro = "linux"
 	}
 
-	codename := sanitizeNamePart(osInfo["VERSION_CODENAME"])
-	if codename == "" {
-		codename = sanitizeNamePart(osInfo["VERSION_ID"])
-	}
+	codename := sanitizeNamePart(rel.CodenameOrVersion())
 
 	host := detectHostName(rootDir)
 
@@ -228,27 +221,6 @@ func FormatVolID(id HostIdentity, customPrefix string) string {
 		return SanitizeVolID(norm.Distro + "_" + norm.Codename)
 	}
 	return SanitizeVolID(norm.Distro + "_LIVE")
-}
-
-func parseOSReleaseFile(path string) map[string]string {
-	info := make(map[string]string)
-	f, err := os.Open(path)
-	if err != nil {
-		return info
-	}
-	defer f.Close()
-
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if k, v, ok := strings.Cut(line, "="); ok {
-			info[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
-		}
-	}
-	return info
 }
 
 func detectHostName(rootDir string) string {

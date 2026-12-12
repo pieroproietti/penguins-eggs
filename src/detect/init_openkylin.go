@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"penguins-eggs/src/sys"
 )
@@ -16,8 +15,7 @@ func (k *OpenKylinDriver) Name() string {
 }
 
 func (k *OpenKylinDriver) Detect(rootDir string) bool {
-	osRelease, err := os.ReadFile(filepath.Join(rootDir, "etc/os-release"))
-	if err == nil && strings.Contains(strings.ToLower(string(osRelease)), "id=openkylin") {
+	if sys.ReadOSRelease(rootDir).ID == "openkylin" {
 		return true
 	}
 	return sys.FileExists(rootDir, "usr/bin/kylin-os-installer")

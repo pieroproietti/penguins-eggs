@@ -28,8 +28,8 @@ func IsDebianFamily(rootDir string) bool {
 	if sys.FileExists(rootDir, "etc/debian_version") {
 		return true
 	}
-	if hasOSReleaseID(rootDir) {
-		return hasOSReleaseToken(rootDir, "debian", "ubuntu", "devuan", "openkylin", "linuxmint", "kali", "pop", "raspbian")
+	if rel := sys.ReadOSRelease(rootDir); rel.HasID() {
+		return rel.DistroFamily() == "debian"
 	}
 	return (&AptManager{}).Detect(rootDir) || sys.FileExists(rootDir, "var/lib/dpkg/status")
 }
@@ -132,7 +132,7 @@ func liveConfUsesDracut(rootDir string) bool {
 func hasActiveDracutHooks(rootDir string) bool {
 	// Garuda ed EndeavourOS usano nativamente pacman + dracut (anche quando garuda-tools
 	// o archiso installano mkinitcpio/archiso come dipendenza collaterale).
-	if hasOSReleaseToken(rootDir, "garuda", "endeavouros") {
+	if sys.ReadOSRelease(rootDir).HasToken("garuda", "endeavouros") {
 		return true
 	}
 
@@ -168,42 +168,6 @@ func hasActiveDracutHooks(rootDir string) bool {
 func hasGlobMatch(rootDir, relPattern string) bool {
 	matches, err := filepath.Glob(filepath.Join(rootDir, relPattern))
 	return err == nil && len(matches) > 0
-}
-
-func readOSReleaseIDAndLike(rootDir string) (id string, idLike string) {
-	raw, err := os.ReadFile(filepath.Join(rootDir, "etc/os-release"))
-	if err != nil {
-		return "", ""
-	}
-	for _, ln := range strings.Split(string(raw), "\n") {
-		ln = strings.TrimSpace(ln)
-		switch {
-		case strings.HasPrefix(ln, "ID="):
-			id = strings.ToLower(strings.Trim(strings.TrimPrefix(ln, "ID="), `"'`))
-		case strings.HasPrefix(ln, "ID_LIKE="):
-			idLike = strings.ToLower(strings.Trim(strings.TrimPrefix(ln, "ID_LIKE="), `"'`))
-		}
-	}
-	return id, idLike
-}
-
-func hasOSReleaseID(rootDir string) bool {
-	id, idLike := readOSReleaseIDAndLike(rootDir)
-	return id != "" || idLike != ""
-}
-
-func hasOSReleaseToken(rootDir string, tokens ...string) bool {
-	id, idLike := readOSReleaseIDAndLike(rootDir)
-	if id == "" && idLike == "" {
-		return false
-	}
-	paddedLike := " " + idLike + " "
-	for _, tok := range tokens {
-		if id == tok || strings.Contains(paddedLike, " "+tok+" ") {
-			return true
-		}
-	}
-	return false
 }
 
 func (d *DracutDriver) Build(rootDir string, kernelVersion string, outputPath string) error {

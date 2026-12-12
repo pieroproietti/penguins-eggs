@@ -220,28 +220,7 @@ func runDetect(args []string) int {
 }
 
 func readPrettyOSName(rootDir string) string {
-	raw, err := os.ReadFile(filepath.Join(rootDir, "etc/os-release"))
-	if err != nil {
-		return ""
-	}
-	var pretty, name string
-	for _, ln := range strings.Split(string(raw), "\n") {
-		k, v, ok := strings.Cut(strings.TrimSpace(ln), "=")
-		if !ok {
-			continue
-		}
-		v = strings.Trim(strings.TrimSpace(v), `"'`)
-		switch k {
-		case "PRETTY_NAME":
-			pretty = v
-		case "NAME":
-			name = v
-		}
-	}
-	if pretty != "" {
-		return pretty
-	}
-	return name
+	return sys.ReadOSRelease(rootDir).DisplayName("")
 }
 
 func orDash(s string) string {

@@ -1,7 +1,6 @@
 package census
 
 import (
-	"bufio"
 	"context"
 	"os"
 	"os/exec"
@@ -12,82 +11,26 @@ import (
 	"penguins-eggs/src/sys"
 )
 
-// DetectDistro reads /etc/os-release under rootDir (falling back to /etc/os-release)
-// and maps the distribution family ("like") identically to the census server schema.
+// DetectDistro reads /etc/os-release (or /usr/lib/os-release) under rootDir,
+// falling back to "/" when absent, and maps the distribution family ("like")
+// identically to the census server schema.
 func DetectDistro(rootDir string) DistroInfo {
 	if rootDir == "" {
 		rootDir = "/"
 	}
-	osInfo := parseOSReleaseAt(filepath.Join(rootDir, "etc", "os-release"))
-	if len(osInfo) == 0 && rootDir != "/" {
-		osInfo = parseOSReleaseAt("/etc/os-release")
+	rel := sys.ReadOSRelease(rootDir)
+	if rel.Empty() && rootDir != "/" {
+		rel = sys.ReadOSRelease("/")
 	}
-	return distroFromOSRelease(osInfo)
-}
-
-func parseOSReleaseAt(path string) map[string]string {
-	info := make(map[string]string)
-	f, err := os.Open(path)
-	if err != nil {
-		return info
+	like := rel.DistroFamily()
+	if like == "" {
+		like = rel.ID
 	}
-	defer f.Close()
-
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if k, v, ok := strings.Cut(line, "="); ok {
-			info[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
-		}
-	}
-	return info
-}
-
-func distroFromOSRelease(osInfo map[string]string) DistroInfo {
-	rawID := strings.ToLower(strings.TrimSpace(osInfo["ID"]))
-	rawLike := strings.ToLower(strings.TrimSpace(osInfo["ID_LIKE"]))
-	if rawLike == "" {
-		rawLike = strings.ToLower(strings.TrimSpace(osInfo["LIKE_ID"]))
-	}
-	likes := strings.Fields(rawLike)
-
-	codename := strings.ToLower(strings.TrimSpace(osInfo["VERSION_CODENAME"]))
-	release := strings.TrimSpace(osInfo["VERSION_ID"])
-
-	candidates := append([]string{rawID}, likes...)
-	like := rawID
-	for _, c := range candidates {
-		switch c {
-		case "debian", "ubuntu", "devuan", "kali", "linuxmint", "openkylin", "pop", "quirinux", "abellha":
-			like = "debian"
-			goto done
-		case "alpine":
-			like = "alpine"
-			goto done
-		case "manjaro", "biglinux", "bigcommunity":
-			like = "manjaro"
-			goto done
-		case "arch", "archlinux", "garuda", "endeavouros", "cachyos", "archcraft", "rebornos":
-			like = "arch"
-			goto done
-		case "fedora", "rhel", "nobara", "rocky", "almalinux", "centos":
-			like = "fedora"
-			goto done
-		case "opensuse", "suse", "opensuse-slowroll", "opensuse-tumbleweed", "opensuse-leap":
-			like = "opensuse"
-			goto done
-		}
-	}
-
-done:
 	return DistroInfo{
-		ID:       rawID,
+		ID:       rel.ID,
 		Like:     like,
-		Codename: codename,
-		Release:  release,
+		Codename: strings.ToLower(rel.VersionCodename),
+		Release:  rel.VersionID,
 	}
 }
 

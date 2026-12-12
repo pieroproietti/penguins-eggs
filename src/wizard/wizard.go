@@ -238,7 +238,7 @@ func ProbeSystemStatus(eggsOverride string) SystemStatus {
 	st := SystemStatus{
 		EUID:       os.Geteuid(),
 		Arch:       runtime.GOARCH,
-		Distro:     readOSReleasePretty("/etc/os-release"),
+		Distro:     readOSReleasePretty("/etc/os-release", "/usr/lib/os-release"),
 		HasDisplay: os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "",
 	}
 	if st.Distro == "" {
@@ -354,29 +354,36 @@ func resolveBinary(override, name string) (string, bool) {
 	return p, true
 }
 
-func readOSReleasePretty(path string) string {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	var pretty, name string
-	for _, ln := range strings.Split(string(raw), "\n") {
-		k, v, ok := strings.Cut(strings.TrimSpace(ln), "=")
-		if !ok {
+// readOSReleasePretty mantiene il fallback locale stdlib-only (senza importare src/sys)
+// per rispettare il vincolo di zero dipendenze interne del binario autonomo wizard.
+func readOSReleasePretty(paths ...string) string {
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
 			continue
 		}
-		v = strings.Trim(strings.TrimSpace(v), `"'`)
-		switch k {
-		case "PRETTY_NAME":
-			pretty = v
-		case "NAME":
-			name = v
+		var pretty, name string
+		for _, ln := range strings.Split(string(raw), "\n") {
+			k, v, ok := strings.Cut(strings.TrimSpace(ln), "=")
+			if !ok {
+				continue
+			}
+			v = strings.Trim(strings.TrimSpace(v), `"'`)
+			switch k {
+			case "PRETTY_NAME":
+				pretty = v
+			case "NAME":
+				name = v
+			}
+		}
+		if pretty != "" {
+			return pretty
+		}
+		if name != "" {
+			return name
 		}
 	}
-	if pretty != "" {
-		return pretty
-	}
-	return name
+	return ""
 }
 
 // BuildProduceSpec costruisce il CommandSpec `eggs produce ...` corrispondente ai parametri selezionati.
