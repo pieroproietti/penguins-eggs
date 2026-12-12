@@ -3,26 +3,20 @@ name: "🏭 Furnace: openKylin"
 on:
   workflow_dispatch:
     inputs:
-      source:
-        description: 'Seleziona la sorgente dei pacchetti'
-        required: true
-        default: 'artifacts'
-        type: choice
-        options:
-          - 'artifacts'
-          - 'release'
+      release_tag:
+        description: 'Tag della Release GitHub da installare (default: latest)'
+        required: false
+        default: 'latest'
+        type: string
 
 jobs:
   build:
     uses: ./.github/workflows/furnace-core.yml
     secrets: inherit
     with:
-      source: ${{ inputs.source }}
       os: 'openkylin'
       vmid: 307
-      snapshot: 'virgin'
+      arch: 'amd64'
+      release_tag: ${{ inputs.release_tag || 'latest' }}
       subnet: '192.168.1'
-      artifact_name: 'penguins-eggs-debian'
-      artifact_url: 'https://github.com/pieroproietti/penguins-eggs/releases/latest/download/penguins-eggs-debian.zip'
-      prep_cmd: "sh -c 'export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get upgrade -y && apt-get install -y sshpass build-essential dpkg-dev git golang'"
-      install_cmd: "apt install -y ./*.deb"
+      prep_cmd: "export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade -y && apt-get install -y sshpass"

@@ -3,26 +3,20 @@ name: "🏭 Furnace: Manjaro"
 on:
   workflow_dispatch:
     inputs:
-      source:
-        description: 'Seleziona la sorgente dei pacchetti'
-        required: true
-        default: 'artifacts'
-        type: choice
-        options:
-          - 'artifacts'
-          - 'release'
+      release_tag:
+        description: 'Tag della Release GitHub da installare (default: latest)'
+        required: false
+        default: 'latest'
+        type: string
 
 jobs:
   build:
     uses: ./.github/workflows/furnace-core.yml
     secrets: inherit
     with:
-      source: ${{ inputs.source }}
       os: 'manjaro'
       vmid: 306
-      snapshot: 'virgin'
+      arch: 'amd64'
+      release_tag: ${{ inputs.release_tag || 'latest' }}
       subnet: '192.168.1'
-      artifact_name: 'penguins-eggs-manjaro'
-      artifact_url: 'https://github.com/pieroproietti/penguins-eggs/releases/latest/download/penguins-eggs-manjaro.zip'
-      prep_cmd: "sh -c 'pacman -Syu --noconfirm --needed sshpass base-devel go'"
-      install_cmd: "pacman -U --noconfirm *.pkg.tar.zst"
+      prep_cmd: "pacman -Syu --noconfirm --needed sshpass"

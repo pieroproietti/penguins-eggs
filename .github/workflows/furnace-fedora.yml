@@ -3,26 +3,20 @@ name: "🏭 Furnace: Fedora"
 on:
   workflow_dispatch:
     inputs:
-      source:
-        description: 'Seleziona la sorgente dei pacchetti'
-        required: true
-        default: 'artifacts'
-        type: choice
-        options:
-          - 'artifacts'
-          - 'release'
+      release_tag:
+        description: 'Tag della Release GitHub da installare (default: latest)'
+        required: false
+        default: 'latest'
+        type: string
 
 jobs:
   build:
     uses: ./.github/workflows/furnace-core.yml
     secrets: inherit
     with:
-      source: ${{ inputs.source }}
       os: 'fedora'
       vmid: 305
-      snapshot: 'virgin'
+      arch: 'amd64'
+      release_tag: ${{ inputs.release_tag || 'latest' }}
       subnet: '192.168.1'
-      artifact_name: 'penguins-eggs-fedora'
-      artifact_url: 'https://github.com/pieroproietti/penguins-eggs/releases/latest/download/penguins-eggs-fedora.zip'
-      prep_cmd: "sh -c 'dnf upgrade -y && dnf install -y sshpass go rpm-build rpmdevtools git make gcc gcc-c++ binutils patch autoconf automake libtool'"
-      install_cmd: "dnf install -y ./*.rpm"
+      prep_cmd: "dnf upgrade -y && dnf install -y sshpass"
