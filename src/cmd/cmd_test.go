@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +24,25 @@ func TestDispatchSubcommands(t *testing.T) {
 	}
 	if code := dispatch([]string{"--help"}); code != 0 {
 		t.Fatalf("dispatch(--help) = %d, atteso 0", code)
+	}
+	// Verifica che 'prerequisites' sia nascosto dall'help pubblico ma ancora invocabile direttamente
+	origStdout := os.Stdout
+	rPipe, wPipe, pipeErr := os.Pipe()
+	if pipeErr != nil {
+		t.Fatal(pipeErr)
+	}
+	os.Stdout = wPipe
+	helpCode := dispatch([]string{"--help"})
+	_ = wPipe.Close()
+	os.Stdout = origStdout
+	var helpBuf bytes.Buffer
+	_, _ = io.Copy(&helpBuf, rPipe)
+	_ = rPipe.Close()
+	if helpCode != 0 {
+		t.Fatalf("dispatch(--help) = %d, atteso 0", helpCode)
+	}
+	if strings.Contains(helpBuf.String(), "prerequisites") {
+		t.Fatalf("printUsage() non deve mostrare il comando nascosto 'prerequisites':\n%s", helpBuf.String())
 	}
 	for _, sub := range []string{
 		"adapt", "completion", "config", "destroy", "detect", "export", "kill",
@@ -157,94 +180,75 @@ func TestDispatchSysinstallFinalizeDryRun(t *testing.T) {
 	}
 }
 
-func TestResolveEggsBinary(t *testing.T) {
-	tmpDir := t.TempDir()
-	fakeBin := filepath.Join(tmpDir, "eggs")
-	if err := os.WriteFile(fakeBin, []byte("binary"), 0755); err != nil {
+func TestResolveAndExportSetupPackage(t *testing.T) {
+	suiteDir := t.TempDir()
+	setupPath := filepath.Join(suiteDir, "eggs-setup")
+	if err := os.WriteFile(setupPath, []byte("#!/bin/sh\necho eggs-setup\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 
-	got, err := resolveEggsBinary(fakeBin)
-	if err != nil || got != fakeBin {
-		t.Fatalf("resolveEggsBinary(explicit) = (%q, %v), atteso %q", got, err, fakeBin)
-	}
-
-	if _, err := resolveEggsBinary(tmpDir); err == nil {
-		t.Fatal("resolveEggsBinary su directory doveva fallire")
-	}
-	if _, err := resolveEggsBinary(filepath.Join(tmpDir, "non-esiste")); err == nil {
-		t.Fatal("resolveEggsBinary su file inesistente doveva fallire")
-	}
-}
-
-func TestResolveAndExportPkgBinaries(t *testing.T) {
-	suiteDir := t.TempDir()
-	for _, name := range []string{"eggs", "chef", "wizard"} {
-		p := filepath.Join(suiteDir, name)
-		if err := os.WriteFile(p, []byte("#!/bin/sh\necho "+name+"\n"), 0755); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	// 1. Risoluzione da directory esplicita (--bin <dir>)
-	targetsFromDir, err := resolvePkgBinaries(suiteDir)
+	// 1. Risoluzione da directory esplicita (--bin <dir>) contenente eggs-setup
+	targetFromDir, err := resolveSetupPackage(suiteDir)
 	if err != nil {
-		t.Fatalf("resolvePkgBinaries(dir) fallita: %v", err)
+		t.Fatalf("resolveSetupPackage(dir) fallita: %v", err)
 	}
-	if len(targetsFromDir) != 3 {
-		t.Fatalf("attesi 3 binari, ottenuti %d", len(targetsFromDir))
-	}
-	wantNames := []string{"eggs", "chef", "wizard"}
-	for i, want := range wantNames {
-		if targetsFromDir[i].Name != want {
-			t.Errorf("targets[%d].Name = %q, atteso %q", i, targetsFromDir[i].Name, want)
-		}
-		wantPath := filepath.Join(suiteDir, want)
-		if targetsFromDir[i].LocalPath != wantPath {
-			t.Errorf("targets[%d].LocalPath = %q, atteso %q", i, targetsFromDir[i].LocalPath, wantPath)
-		}
+	if targetFromDir.Name != "eggs-setup" || targetFromDir.LocalPath != setupPath {
+		t.Fatalf("targetFromDir = %+v, atteso Name=eggs-setup LocalPath=%q", targetFromDir, setupPath)
 	}
 
-	// 2. Risoluzione da file eggs esplicito (--bin <dir>/eggs) trova i fratelli chef e wizard nella stessa directory
-	targetsFromFile, err := resolvePkgBinaries(filepath.Join(suiteDir, "eggs"))
+	// 2. Risoluzione da directory contenente solo eggs-setup-<GOARCH> (es. dist/)
+	distDir := t.TempDir()
+	archFile := filepath.Join(distDir, "eggs-setup-"+runtime.GOARCH)
+	if err := os.WriteFile(archFile, []byte("#!/bin/sh\necho arch-setup\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	targetFromDist, err := resolveSetupPackage(distDir)
 	if err != nil {
-		t.Fatalf("resolvePkgBinaries(file) fallita: %v", err)
+		t.Fatalf("resolveSetupPackage(distDir) fallita: %v", err)
 	}
-	for i, want := range wantNames {
-		wantPath := filepath.Join(suiteDir, want)
-		if targetsFromFile[i].LocalPath != wantPath {
-			t.Errorf("targetsFromFile[%d].LocalPath = %q, atteso %q", i, targetsFromFile[i].LocalPath, wantPath)
-		}
+	if targetFromDist.Name != "eggs-setup" || targetFromDist.LocalPath != archFile {
+		t.Fatalf("targetFromDist = %+v, atteso Name=eggs-setup LocalPath=%q", targetFromDist, archFile)
 	}
 
-	// 3. Directory incompleta (manca wizard) -> errore esplicito
-	incompleteDir := t.TempDir()
-	for _, name := range []string{"eggs", "chef"} {
-		if err := os.WriteFile(filepath.Join(incompleteDir, name), []byte("bin"), 0755); err != nil {
-			t.Fatal(err)
-		}
+	// 3. Risoluzione da file esplicito (--bin <file>) preserva il basename (es. eggs-setup-arm64)
+	armFile := filepath.Join(distDir, "eggs-setup-arm64")
+	if err := os.WriteFile(armFile, []byte("arm64-pkg"), 0755); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := resolvePkgBinaries(incompleteDir); err == nil {
-		t.Fatal("resolvePkgBinaries su directory priva di wizard doveva fallire")
+	targetFromFile, err := resolveSetupPackage(armFile)
+	if err != nil {
+		t.Fatalf("resolveSetupPackage(file) fallita: %v", err)
+	}
+	if targetFromFile.Name != "eggs-setup-arm64" || targetFromFile.LocalPath != armFile {
+		t.Fatalf("targetFromFile = %+v, atteso Name=eggs-setup-arm64 LocalPath=%q", targetFromFile, armFile)
 	}
 
-	// 4. Comandi remoti di preparazione (--clean) e chmod
+	// 4. Directory priva di eggs-setup o file inesistente -> errore esplicito
+	emptyDir := t.TempDir()
+	if _, err := resolveSetupPackage(emptyDir); err == nil {
+		t.Fatal("resolveSetupPackage su directory vuota doveva fallire")
+	}
+	if _, err := resolveSetupPackage(filepath.Join(emptyDir, "non-esiste")); err == nil {
+		t.Fatal("resolveSetupPackage su file inesistente doveva fallire")
+	}
+
+	// 5. Comandi remoti di preparazione (--clean) e chmod
 	cleanDir, prepNoClean := buildRemotePrepPkgCommand("/eggs/", false)
 	if cleanDir != "/eggs" || prepNoClean != "mkdir -p /eggs" {
 		t.Errorf("prepNoClean = (%q, %q), atteso (/eggs, mkdir -p /eggs)", cleanDir, prepNoClean)
 	}
 	_, prepClean := buildRemotePrepPkgCommand("/eggs/", true)
-	wantClean := "mkdir -p /eggs && rm -f /eggs/eggs /eggs/chef /eggs/wizard /eggs/penguins-eggs*"
+	wantClean := "mkdir -p /eggs && rm -f /eggs/eggs-setup /eggs/eggs-setup-* /eggs/eggs /eggs/chef /eggs/wizard /eggs/penguins-eggs*"
 	if prepClean != wantClean {
 		t.Errorf("prepClean = %q, atteso %q", prepClean, wantClean)
 	}
-	gotChmod := buildRemoteChmodPkgCommand("/eggs/")
-	wantChmod := "chmod 0755 /eggs/eggs /eggs/chef /eggs/wizard"
+	gotChmod := buildRemoteChmodPkgCommand("/eggs/", "eggs-setup")
+	wantChmod := "chmod 0755 /eggs/eggs-setup"
 	if gotChmod != wantChmod {
 		t.Errorf("chmodCmd = %q, atteso %q", gotChmod, wantChmod)
 	}
 
-	// 5. Esecuzione completa exportPkgBinaries con mock ssh e scp
+	// 6. Esecuzione completa exportSetupPackage con mock ssh e scp
 	mockBin := t.TempDir()
 	logFile := filepath.Join(t.TempDir(), "calls.log")
 	mockScript := "#!/bin/sh\nprintf '%s %s\\n' \"$(basename \"$0\")\" \"$*\" >> " + logFile + "\n"
@@ -256,8 +260,8 @@ func TestResolveAndExportPkgBinaries(t *testing.T) {
 	}
 	t.Setenv("PATH", mockBin+":"+os.Getenv("PATH"))
 
-	if err := exportPkgBinaries(suiteDir, "root@192.168.1.2", "/eggs/", true); err != nil {
-		t.Fatalf("exportPkgBinaries con mock ssh/scp fallita: %v", err)
+	if err := exportSetupPackage(suiteDir, "root@192.168.1.2", "/eggs/", true); err != nil {
+		t.Fatalf("exportSetupPackage con mock ssh/scp fallita: %v", err)
 	}
 	rawLog, err := os.ReadFile(logFile)
 	if err != nil {
@@ -265,14 +269,21 @@ func TestResolveAndExportPkgBinaries(t *testing.T) {
 	}
 	calls := string(rawLog)
 	for _, expected := range []string{
-		"rm -f /eggs/eggs /eggs/chef /eggs/wizard /eggs/penguins-eggs*",
-		"root@192.168.1.2:/eggs/eggs",
-		"root@192.168.1.2:/eggs/chef",
-		"root@192.168.1.2:/eggs/wizard",
-		"chmod 0755 /eggs/eggs /eggs/chef /eggs/wizard",
+		"rm -f /eggs/eggs-setup /eggs/eggs-setup-* /eggs/eggs /eggs/chef /eggs/wizard /eggs/penguins-eggs*",
+		"root@192.168.1.2:/eggs/eggs-setup",
+		"chmod 0755 /eggs/eggs-setup",
 	} {
 		if !containsSubstring(calls, expected) {
 			t.Errorf("log chiamate ssh/scp non contiene %q:\n%s", expected, calls)
+		}
+	}
+	for _, forbidden := range []string{
+		"root@192.168.1.2:/eggs/eggs\n",
+		"root@192.168.1.2:/eggs/chef",
+		"root@192.168.1.2:/eggs/wizard",
+	} {
+		if containsSubstring(calls, forbidden) {
+			t.Errorf("log chiamate ssh/scp non deve trasferire i tre binari separati (%q):\n%s", forbidden, calls)
 		}
 	}
 }

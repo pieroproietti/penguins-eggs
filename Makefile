@@ -1,12 +1,15 @@
-VERSION  ?= $(shell git describe --tags --always 2>/dev/null || echo "devel")
-ARCHS    := amd64 arm64 riscv64
-DIST_DIR ?= dist
-GOFLAGS  := -trimpath
-LDFLAGS  := -s -w -X main.AppVersion=$(VERSION)
+VERSION     ?= $(shell git describe --tags --always 2>/dev/null || echo "devel")
+ARCHS       := amd64 arm64 riscv64
+HOST_ARCH   := $(shell go env GOARCH)
+TARGET_ARCH ?= $(HOST_ARCH)
+DIST_DIR    ?= dist
+PAYLOAD_DIR := src/cmd/eggs-setup/payload
+GOFLAGS     := -trimpath
+LDFLAGS     := -s -w -X main.AppVersion=$(VERSION)
 
 LINUX_TARGETS := $(addprefix linux-,$(ARCHS))
 
-.PHONY: all build eggs chef wizard build-all cross dist \
+.PHONY: all build eggs chef wizard setup release build-all cross dist \
 	$(LINUX_TARGETS) \
 	test vet check install install-eggs install-chef install-wizard clean
 
@@ -23,6 +26,22 @@ chef:
 wizard:
 	CGO_ENABLED=0 go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o wizard ./src/cmd/wizard
 
+setup:
+	@set -e; \
+	trap 'rm -f $(PAYLOAD_DIR)/eggs $(PAYLOAD_DIR)/chef $(PAYLOAD_DIR)/wizard' EXIT; \
+	echo "==> Building payload binaries (eggs, chef, wizard) for linux/$(TARGET_ARCH)..."; \
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(TARGET_ARCH) go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(PAYLOAD_DIR)/eggs ./src/cmd; \
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(TARGET_ARCH) go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(PAYLOAD_DIR)/chef ./src/cmd/chef; \
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(TARGET_ARCH) go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(PAYLOAD_DIR)/wizard ./src/cmd/wizard; \
+	echo "==> Embedding payload into eggs-setup-$(TARGET_ARCH)..."; \
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(TARGET_ARCH) go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o eggs-setup-$(TARGET_ARCH) ./src/cmd/eggs-setup; \
+	if [ "$(TARGET_ARCH)" = "$(HOST_ARCH)" ]; then \
+		cp -f eggs-setup-$(TARGET_ARCH) eggs-setup; \
+		echo "==> Built static installer: ./eggs-setup (and ./eggs-setup-$(TARGET_ARCH))"; \
+	else \
+		echo "==> Built static installer: ./eggs-setup-$(TARGET_ARCH)"; \
+	fi
+
 build-all: $(LINUX_TARGETS)
 
 cross: build-all
@@ -35,6 +54,19 @@ $(LINUX_TARGETS): linux-%:
 	CGO_ENABLED=0 GOOS=linux GOARCH=$* go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/linux-$*/chef ./src/cmd/chef
 	CGO_ENABLED=0 GOOS=linux GOARCH=$* go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/linux-$*/wizard ./src/cmd/wizard
 	@echo "==> Built static binaries for linux/$* in $(DIST_DIR)/linux-$*/"
+
+release: $(LINUX_TARGETS)
+	@set -e; \
+	trap 'rm -f $(PAYLOAD_DIR)/eggs $(PAYLOAD_DIR)/chef $(PAYLOAD_DIR)/wizard' EXIT; \
+	for arch in $(ARCHS); do \
+		echo "==> Packaging self-contained installer $(DIST_DIR)/eggs-setup-$$arch (linux/$$arch)..."; \
+		cp -f $(DIST_DIR)/linux-$$arch/eggs $(PAYLOAD_DIR)/eggs; \
+		cp -f $(DIST_DIR)/linux-$$arch/chef $(PAYLOAD_DIR)/chef; \
+		cp -f $(DIST_DIR)/linux-$$arch/wizard $(PAYLOAD_DIR)/wizard; \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/eggs-setup-$$arch ./src/cmd/eggs-setup; \
+		rm -f $(PAYLOAD_DIR)/eggs $(PAYLOAD_DIR)/chef $(PAYLOAD_DIR)/wizard; \
+	done; \
+	echo "==> Release installers ready in $(DIST_DIR)/eggs-setup-{amd64,arm64,riscv64}"
 
 test:
 	CGO_ENABLED=0 go test ./...
@@ -52,14 +84,12 @@ install-eggs: eggs
 
 install-chef: chef
 	install -m 0755 chef /usr/bin/chef
-	mkdir -p /usr/share/bash-completion/completions /usr/share/zsh/vendor-completions /usr/share/fish/vendor_completions.d
-	/usr/bin/chef completion bash > /usr/share/bash-completion/completions/chef
-	/usr/bin/chef completion zsh > /usr/share/zsh/vendor-completions/_chef
-	/usr/bin/chef completion fish > /usr/share/fish/vendor_completions.d/chef.fish
+	/usr/bin/chef completion --install
 
 install-wizard: wizard
 	install -m 0755 wizard /usr/bin/wizard
 
 clean:
-	rm -f eggs chef wizard
+	rm -f eggs chef wizard eggs-setup eggs-setup-*
+	rm -f $(PAYLOAD_DIR)/eggs $(PAYLOAD_DIR)/chef $(PAYLOAD_DIR)/wizard
 	rm -rf $(DIST_DIR)

@@ -173,7 +173,7 @@ func (s *Server) handleToolsList(id interface{}) {
 		},
 		{
 			Name:        "eggs_export",
-			Description: "Export ISO, binaries (eggs, chef, wizard), or logs to remote Proxmox storage (eggs export)",
+			Description: "Export ISO, eggs-setup installer package, or logs to remote Proxmox storage (eggs export)",
 			InputSchema: InputSchema{
 				Type: "object",
 				Properties: map[string]Property{

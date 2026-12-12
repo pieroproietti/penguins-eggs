@@ -16,6 +16,8 @@ func Execute() error {
 }
 
 func init() {
+	rootCmd.CompletionOptions.DisableDefaultCmd = true
+	rootCmd.AddCommand(completionCmd())
 	rootCmd.AddCommand(cookCmd())
 	rootCmd.AddCommand(versionCmd())
 }

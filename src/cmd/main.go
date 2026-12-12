@@ -156,7 +156,6 @@ func printUsage() {
 	fmt.Println("  export         Export artifacts (iso, pkg, log) to a remote Proxmox storage")
 	fmt.Println("  kill           Alias for destroy, (penguins-eggs compatibility)")
 	fmt.Println("  mcp            Model Context Protocol (MCP) server management for AI agents")
-	fmt.Println("  prerequisites  Check and install required host packages for remastering")
 	fmt.Println("  produce        Start a system remastering (ISO production)")
 	fmt.Println("  sysinstall     Launch the system installer (GUI or TUI)")
 	fmt.Println("  tools          Useful tools for maintenance and system management")

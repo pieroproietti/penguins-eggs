@@ -58,7 +58,7 @@ _eggs_completions() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-    local top_cmds="adapt cleanup completion config destroy detect export help kill krill mcp prerequisites produce status sysinstall tools version"
+    local top_cmds="adapt cleanup completion config destroy detect export help kill krill mcp produce status sysinstall tools version"
 
     # Individua comando principale (cmd) ed eventuale sottocomando (subcmd)
     cmd=""
@@ -192,11 +192,6 @@ _eggs_completions() {
             return 0
             ;;
 
-        prerequisites|deps)
-            COMPREPLY=( $(compgen -W "-y --yes --dry-run --root --help -h" -- "${cur}") )
-            return 0
-            ;;
-
         produce)
             COMPREPLY=( $(compgen -W "--work-dir --path --target-dir -t --output --prefix --label --compression --clone --crypted --user --password -y --yes --anonymous --dry-run --keep-work --tmpfs --help -h" -- "${cur}") )
             return 0
@@ -306,7 +301,6 @@ _eggs() {
         'kill:Alias for destroy (penguins-eggs compatibility)'
         'krill:Launch the Krill TUI system installer'
         'mcp:Model Context Protocol (MCP) server management for AI agents'
-        'prerequisites:Check and install required host packages'
         'produce:Start a system remastering (ISO production)'
         'sysinstall:Launch the system installer (GUI or TUI)'
         'tools:Useful tools for maintenance and system management'
@@ -335,9 +329,6 @@ _eggs() {
             ;;
         detect|status)
             _arguments '--root[Root directory]:dir:_files -/' '--label[ISO volume label]:label:' '--json[Output diagnostics as JSON]' '*:dir:_files -/'
-            ;;
-        prerequisites|deps)
-            _arguments '-y[Assume yes]' '--yes[Assume yes]' '--dry-run[Only list missing packages]' '--root[Root directory]:dir:_files -/'
             ;;
         produce)
             _arguments \
@@ -382,7 +373,7 @@ _eggs() {
             else
                 case "${words[3]}" in
                     iso) _arguments '--clean[Remove previous matching ISOs]' '--host[Remote SSH host]:host:' '--dest[Remote destination]:dir:' '--prefix[Custom ISO prefix]:prefix:' ;;
-                    pkg) _arguments '--clean[Remove previous binaries]' '--host[Remote SSH host]:host:' '--dest[Remote destination]:dir:' '--bin[Local binary or directory containing eggs, chef, wizard]:file:_files' ;;
+                    pkg) _arguments '--clean[Remove previous packages]' '--host[Remote SSH host]:host:' '--dest[Remote destination]:dir:' '--bin[Local eggs-setup package or directory]:file:_files' ;;
                     log) _arguments '--user[SSH user]:user:' '--ip[Remote IP]:ip:' '--dir[Remote directory]:dir:' ;;
                 esac
             fi
@@ -428,7 +419,6 @@ complete -c eggs -n "__fish_use_subcommand" -a "help" -d "Show help for any comm
 complete -c eggs -n "__fish_use_subcommand" -a "kill" -d "Alias for destroy"
 complete -c eggs -n "__fish_use_subcommand" -a "krill" -d "Launch Krill TUI installer"
 complete -c eggs -n "__fish_use_subcommand" -a "mcp" -d "MCP server management"
-complete -c eggs -n "__fish_use_subcommand" -a "prerequisites" -d "Check required packages"
 complete -c eggs -n "__fish_use_subcommand" -a "produce" -d "Start a system remastering"
 complete -c eggs -n "__fish_use_subcommand" -a "sysinstall" -d "Launch the system installer"
 complete -c eggs -n "__fish_use_subcommand" -a "tools" -d "Maintenance and packaging tools"

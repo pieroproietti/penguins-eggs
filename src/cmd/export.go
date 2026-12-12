@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -55,12 +56,12 @@ func runExport(args []string) int {
 
 	case "pkg":
 		fs := flag.NewFlagSet("export pkg", flag.ContinueOnError)
-		clean := fs.Bool("clean", false, "Clean old eggs, chef, and wizard binaries/artifacts on remote server before exporting")
+		clean := fs.Bool("clean", false, "Clean old eggs-setup packages and binaries on remote server before exporting")
 		host := fs.String("host", defaultExportHost, "Remote SSH user@host")
 		dest := fs.String("dest", defaultExportPkgDest, "Remote destination directory")
-		binFlag := fs.String("bin", "", "Directory containing eggs, chef, and wizard or explicit path to eggs executable (default: local build or installed binaries)")
+		binFlag := fs.String("bin", "", "Path to the eggs-setup installer package or directory containing it (default: ./eggs-setup)")
 		fs.Usage = func() {
-			fmt.Println("Usage:\n  eggs export pkg [--clean] [--host root@192.168.1.2] [--dest /eggs/] [--bin ./]")
+			fmt.Println("Usage:\n  eggs export pkg [--clean] [--host root@192.168.1.2] [--dest /eggs/] [--bin ./eggs-setup]")
 			fs.PrintDefaults()
 		}
 		if err := fs.Parse(rest); err != nil {
@@ -69,7 +70,7 @@ func runExport(args []string) int {
 			}
 			return 2
 		}
-		if err := exportPkgBinaries(*binFlag, *host, *dest, *clean); err != nil {
+		if err := exportSetupPackage(*binFlag, *host, *dest, *clean); err != nil {
 			fmt.Fprintf(os.Stderr, "Errore export pkg: %v\n", err)
 			return 1
 		}
@@ -127,7 +128,7 @@ Usage:
 Available Commands:
   iso         Export the latest ISO to a remote Proxmox storage
   log         Export logs and configuration to a remote host
-  pkg         Export the self-contained eggs, chef, and wizard executables to Proxmox`)
+  pkg         Export the self-contained eggs-setup installer package to Proxmox`)
 }
 
 func exportLatestISO(remoteHost, remoteDir, prefixOverride string, clean bool) error {
@@ -234,136 +235,76 @@ func shellQuoteLiteralPath(p string) string {
 	return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
 }
 
-var exportPkgBinaryNames = []string{"eggs", "chef", "wizard"}
+const exportPkgDefaultName = "eggs-setup"
 
 type pkgBinaryTarget struct {
 	Name      string
 	LocalPath string
 }
 
-func resolveEggsBinary(explicitPath string) (string, error) {
-	if strings.TrimSpace(explicitPath) != "" {
-		st, err := os.Stat(explicitPath)
-		if err != nil {
-			return "", fmt.Errorf("eseguibile specificato non trovato (%s): %w", explicitPath, err)
-		}
-		if st.IsDir() {
-			return "", fmt.Errorf("il percorso %s è una directory, non un eseguibile", explicitPath)
-		}
-		if abs, aErr := filepath.Abs(explicitPath); aErr == nil {
-			return abs, nil
-		}
-		return explicitPath, nil
-	}
-
-	// 1. Preferisce ./eggs nella directory corrente (es. appena compilato nel repository)
-	if st, err := os.Stat("eggs"); err == nil && !st.IsDir() {
-		if abs, aErr := filepath.Abs("eggs"); aErr == nil {
-			return abs, nil
-		}
-		return "eggs", nil
-	}
-
-	// 2. Il binario stesso attualmente in esecuzione (es. /usr/bin/eggs)
-	if self, err := os.Executable(); err == nil {
-		if resolved, rErr := filepath.EvalSymlinks(self); rErr == nil {
-			self = resolved
-		}
-		base := filepath.Base(self)
-		if base == "eggs" {
-			if st, sErr := os.Stat(self); sErr == nil && !st.IsDir() {
-				return self, nil
-			}
-		}
-	}
-
-	// 3. Fallback nel PATH di sistema
-	if found, err := exec.LookPath("eggs"); err == nil {
-		return found, nil
-	}
-
-	return "", fmt.Errorf("eseguibile 'eggs' non trovato (compilalo con './build.sh' o passa --bin <percorso>)")
-}
-
-func resolveCompanionBinary(name, preferredDir string) (string, error) {
-	// 1. Stessa directory del binario eggs selezionato (es. repo root, /usr/bin o dist/linux-*)
-	if strings.TrimSpace(preferredDir) != "" {
-		cand := filepath.Join(preferredDir, name)
-		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
-			if abs, aErr := filepath.Abs(cand); aErr == nil {
-				return abs, nil
-			}
-			return cand, nil
-		}
-	}
-
-	// 2. Directory corrente (./chef, ./wizard)
-	if st, err := os.Stat(name); err == nil && !st.IsDir() {
-		if abs, aErr := filepath.Abs(name); aErr == nil {
-			return abs, nil
-		}
-		return name, nil
-	}
-
-	// 3. Fratello dell'eseguibile attualmente in esecuzione
-	if self, err := os.Executable(); err == nil {
-		if resolved, rErr := filepath.EvalSymlinks(self); rErr == nil {
-			self = resolved
-		}
-		cand := filepath.Join(filepath.Dir(self), name)
-		if st, sErr := os.Stat(cand); sErr == nil && !st.IsDir() {
-			return cand, nil
-		}
-	}
-
-	// 4. Fallback nel PATH di sistema
-	if found, err := exec.LookPath(name); err == nil {
-		return found, nil
-	}
-
-	return "", fmt.Errorf("eseguibile %q non trovato (compilalo con './build.sh' o 'make', oppure passa --bin <directory>)", name)
-}
-
-func resolvePkgBinaries(binOverride string) ([]pkgBinaryTarget, error) {
+func resolveSetupPackage(binOverride string) (pkgBinaryTarget, error) {
+	archSetupName := exportPkgDefaultName + "-" + runtime.GOARCH
 	trimmed := strings.TrimSpace(binOverride)
+
 	if trimmed != "" {
 		st, err := os.Stat(trimmed)
 		if err != nil {
-			return nil, fmt.Errorf("percorso specificato non trovato (%s): %w", trimmed, err)
+			return pkgBinaryTarget{}, fmt.Errorf("percorso specificato non trovato (%s): %w", trimmed, err)
 		}
-		if st.IsDir() {
-			targets := make([]pkgBinaryTarget, 0, len(exportPkgBinaryNames))
-			for _, name := range exportPkgBinaryNames {
-				cand := filepath.Join(trimmed, name)
-				cst, cErr := os.Stat(cand)
-				if cErr != nil || cst.IsDir() {
-					return nil, fmt.Errorf("eseguibile %q non trovato nella directory %s", name, trimmed)
-				}
+		if !st.IsDir() {
+			localPath := trimmed
+			if abs, aErr := filepath.Abs(trimmed); aErr == nil {
+				localPath = abs
+			}
+			return pkgBinaryTarget{
+				Name:      filepath.Base(localPath),
+				LocalPath: localPath,
+			}, nil
+		}
+
+		for _, candName := range []string{exportPkgDefaultName, archSetupName} {
+			cand := filepath.Join(trimmed, candName)
+			if cst, cErr := os.Stat(cand); cErr == nil && !cst.IsDir() {
 				if abs, aErr := filepath.Abs(cand); aErr == nil {
 					cand = abs
 				}
-				targets = append(targets, pkgBinaryTarget{Name: name, LocalPath: cand})
+				return pkgBinaryTarget{Name: exportPkgDefaultName, LocalPath: cand}, nil
 			}
-			return targets, nil
+		}
+		return pkgBinaryTarget{}, fmt.Errorf("pacchetto %q (o %q) non trovato nella directory %s (compilalo con 'make setup')", exportPkgDefaultName, archSetupName, trimmed)
+	}
+
+	candidates := []string{
+		exportPkgDefaultName,
+		archSetupName,
+		filepath.Join("dist", exportPkgDefaultName),
+		filepath.Join("dist", archSetupName),
+	}
+	if self, err := os.Executable(); err == nil {
+		if resolved, rErr := filepath.EvalSymlinks(self); rErr == nil {
+			self = resolved
+		}
+		selfDir := filepath.Dir(self)
+		candidates = append(candidates,
+			filepath.Join(selfDir, exportPkgDefaultName),
+			filepath.Join(selfDir, archSetupName),
+		)
+	}
+
+	for _, cand := range candidates {
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			if abs, aErr := filepath.Abs(cand); aErr == nil {
+				cand = abs
+			}
+			return pkgBinaryTarget{Name: exportPkgDefaultName, LocalPath: cand}, nil
 		}
 	}
 
-	eggsPath, err := resolveEggsBinary(trimmed)
-	if err != nil {
-		return nil, err
+	if found, err := exec.LookPath(exportPkgDefaultName); err == nil {
+		return pkgBinaryTarget{Name: exportPkgDefaultName, LocalPath: found}, nil
 	}
-	preferredDir := filepath.Dir(eggsPath)
 
-	targets := make([]pkgBinaryTarget, 0, len(exportPkgBinaryNames))
-	targets = append(targets, pkgBinaryTarget{Name: "eggs", LocalPath: eggsPath})
-	for _, name := range exportPkgBinaryNames[1:] {
-		compPath, cErr := resolveCompanionBinary(name, preferredDir)
-		if cErr != nil {
-			return nil, cErr
-		}
-		targets = append(targets, pkgBinaryTarget{Name: name, LocalPath: compPath})
-	}
-	return targets, nil
+	return pkgBinaryTarget{}, fmt.Errorf("pacchetto %q non trovato (compilalo con 'make setup' o passa --bin <percorso>)", exportPkgDefaultName)
 }
 
 func normalizeRemotePkgDir(remoteDir string) string {
@@ -381,28 +322,28 @@ func buildRemotePrepPkgCommand(remoteDir string, clean bool) (cleanDir string, s
 		return cleanDir, "mkdir -p " + quotedDir
 	}
 	return cleanDir, fmt.Sprintf(
-		"mkdir -p %s && rm -f %s/eggs %s/chef %s/wizard %s/penguins-eggs*",
-		quotedDir, quotedDir, quotedDir, quotedDir, quotedDir,
+		"mkdir -p %s && rm -f %s/eggs-setup %s/eggs-setup-* %s/eggs %s/chef %s/wizard %s/penguins-eggs*",
+		quotedDir, quotedDir, quotedDir, quotedDir, quotedDir, quotedDir, quotedDir,
 	)
 }
 
-func buildRemoteChmodPkgCommand(remoteDir string) string {
+func buildRemoteChmodPkgCommand(remoteDir, remoteName string) string {
 	cleanDir := normalizeRemotePkgDir(remoteDir)
-	quotedDir := shellQuoteLiteralPath(cleanDir)
-	return fmt.Sprintf("chmod 0755 %s/eggs %s/chef %s/wizard", quotedDir, quotedDir, quotedDir)
+	if strings.TrimSpace(remoteName) == "" {
+		remoteName = exportPkgDefaultName
+	}
+	quotedFile := shellQuoteLiteralPath(cleanDir + "/" + remoteName)
+	return "chmod 0755 " + quotedFile
 }
 
-func exportPkgBinaries(binOverride, remoteHost, remoteDir string, clean bool) error {
-	targets, err := resolvePkgBinaries(binOverride)
+func exportSetupPackage(binOverride, remoteHost, remoteDir string, clean bool) error {
+	target, err := resolveSetupPackage(binOverride)
 	if err != nil {
 		return err
 	}
 
 	cleanRemoteDir, remotePrep := buildRemotePrepPkgCommand(remoteDir, clean)
-
-	for _, t := range targets {
-		fmt.Printf("==> Eseguibile %s rilevato: %s\n", t.Name, t.LocalPath)
-	}
+	fmt.Printf("==> Pacchetto %s rilevato: %s\n", target.Name, target.LocalPath)
 
 	socketPath := fmt.Sprintf("/tmp/eggs-ssh-mux-pkg-%d", os.Getpid())
 	muxArgs := []string{"-o", "ControlMaster=auto", "-o", "ControlPath=" + socketPath, "-o", "ControlPersist=2m"}
@@ -419,24 +360,22 @@ func exportPkgBinaries(binOverride, remoteHost, remoteDir string, clean bool) er
 		return fmt.Errorf("preparazione directory remota %s:%s fallita: %w", remoteHost, cleanRemoteDir, err)
 	}
 
-	for _, t := range targets {
-		remoteFile := cleanRemoteDir + "/" + t.Name
-		fmt.Printf("==> Invio %s -> %s:%s...\n", t.LocalPath, remoteHost, remoteFile)
-		scpArgs := append(append([]string{}, muxArgs...), t.LocalPath, remoteHost+":"+remoteFile)
-		scp := exec.Command("scp", scpArgs...)
-		scp.Stdout = os.Stdout
-		scp.Stderr = os.Stderr
-		if err := scp.Run(); err != nil {
-			return fmt.Errorf("trasferimento %s fallito: %w", t.LocalPath, err)
-		}
+	remoteFile := cleanRemoteDir + "/" + target.Name
+	fmt.Printf("==> Invio %s -> %s:%s...\n", target.LocalPath, remoteHost, remoteFile)
+	scpArgs := append(append([]string{}, muxArgs...), target.LocalPath, remoteHost+":"+remoteFile)
+	scp := exec.Command("scp", scpArgs...)
+	scp.Stdout = os.Stdout
+	scp.Stderr = os.Stderr
+	if err := scp.Run(); err != nil {
+		return fmt.Errorf("trasferimento %s fallito: %w", target.LocalPath, err)
 	}
 
-	chmodArgs := append(append([]string{}, muxArgs...), remoteHost, buildRemoteChmodPkgCommand(cleanRemoteDir))
+	chmodArgs := append(append([]string{}, muxArgs...), remoteHost, buildRemoteChmodPkgCommand(cleanRemoteDir, target.Name))
 	if err := exec.Command("ssh", chmodArgs...).Run(); err != nil {
-		return fmt.Errorf("impostazione permessi eseguibili remoti fallita: %w", err)
+		return fmt.Errorf("impostazione permessi pacchetto remoto fallita: %w", err)
 	}
 
-	fmt.Println("==> Export eseguibili (eggs, chef, wizard) completato.")
+	fmt.Printf("==> Export pacchetto (%s) completato.\n", target.Name)
 	return nil
 }
 
