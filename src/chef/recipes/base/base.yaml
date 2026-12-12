@@ -1,0 +1,124 @@
+version: 1
+name: base
+description: Base system packages, standard utilities, and core configuration
+
+profiles:
+  debian:
+    packages:
+      - sudo
+      - curl
+      - wget
+      - git
+      - ca-certificates
+      - nano
+      - vim-tiny
+      - htop
+      - pciutils
+      - usbutils
+      - bzip2
+      - xz-utils
+    files:
+      - path: /etc/profile.d/00-chef-base.sh
+        content: |
+          alias ll='ls -la --color=auto'
+          alias l='ls -CF --color=auto'
+          export EDITOR=nano
+      - path: /etc/sysctl.d/99-chef-base.conf
+        content: |
+          fs.inotify.max_user_watches=524288
+      - path: /etc/sudoers.d/99-chef-wheel
+        content: |
+          %sudo ALL=(ALL:ALL) ALL
+
+  debian:systemd:
+    packages:
+      - systemd-timesyncd
+    services:
+      - systemd-timesyncd.service
+
+  archlinux:
+    packages:
+      - sudo
+      - curl
+      - wget
+      - git
+      - ca-certificates
+      - nano
+      - vim
+      - htop
+      - pciutils
+      - usbutils
+      - bzip2
+      - xz
+    files:
+      - path: /etc/profile.d/00-chef-base.sh
+        content: |
+          alias ll='ls -la --color=auto'
+          alias l='ls -CF --color=auto'
+          export EDITOR=nano
+      - path: /etc/sysctl.d/99-chef-base.conf
+        content: |
+          fs.inotify.max_user_watches=524288
+      - path: /etc/sudoers.d/99-chef-wheel
+        content: |
+          %wheel ALL=(ALL:ALL) ALL
+    services:
+      - systemd-timesyncd.service
+
+  fedora:
+    packages:
+      - sudo
+      - curl
+      - wget2-wget
+      - git
+      - ca-certificates
+      - nano
+      - vim-minimal
+      - htop
+      - pciutils
+      - usbutils
+      - bzip2
+      - xz
+    files:
+      - path: /etc/profile.d/00-chef-base.sh
+        content: |
+          alias ll='ls -la --color=auto'
+          alias l='ls -CF --color=auto'
+          export EDITOR=nano
+      - path: /etc/sysctl.d/99-chef-base.conf
+        content: |
+          fs.inotify.max_user_watches=524288
+      - path: /etc/sudoers.d/99-chef-wheel
+        content: |
+          %wheel ALL=(ALL:ALL) ALL
+    services:
+      - systemd-timesyncd.service
+
+  opensuse:
+    packages:
+      - sudo
+      - curl
+      - wget
+      - git
+      - ca-certificates
+      - nano
+      - vim
+      - htop
+      - pciutils
+      - usbutils
+      - bzip2
+      - xz
+    files:
+      - path: /etc/profile.d/00-chef-base.sh
+        content: |
+          alias ll='ls -la --color=auto'
+          alias l='ls -CF --color=auto'
+          export EDITOR=nano
+      - path: /etc/sysctl.d/99-chef-base.conf
+        content: |
+          fs.inotify.max_user_watches=524288
+      - path: /etc/sudoers.d/99-chef-wheel
+        content: |
+          %wheel ALL=(ALL:ALL) ALL
+    services:
+      - systemd-timesyncd.service

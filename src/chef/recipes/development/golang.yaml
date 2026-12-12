@@ -1,0 +1,35 @@
+version: 1
+name: golang
+description: Go programming language compiler and toolchain
+
+profiles:
+  debian:
+    packages:
+      - golang-go
+      - build-essential
+      - gdb
+      - git
+
+  archlinux:
+    packages:
+      - go
+      - gcc
+      - make
+      - gdb
+      - git
+
+  fedora:
+    packages:
+      - golang
+      - gcc
+      - make
+      - gdb
+      - git
+
+  opensuse:
+    packages:
+      - go
+      - gcc
+      - make
+      - gdb
+      - git

@@ -1,6 +1,4 @@
-# 🥚 penguins-eggs
-
-**A universal Linux remastering and reinstallation system.**
+# penguins-eggs — Branch `devel` (Architettura Modulare)
 
 [![country](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpenguins-eggs.net%2Fapi%2Fcensus&query=%24.total_countries&label=country&color=orange)](https://penguins-eggs.net/api/census#country)
 [![distro](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpenguins-eggs.net%2Fapi%2Fcensus&query=%24.total_distros&label=distro&color=blueviolet)](https://penguins-eggs.net/api/census#distro)
@@ -9,109 +7,173 @@
 [![recent-events](https://img.shields.io/badge/recent-events-informational)](https://penguins-eggs.net/api/census#recent-events)
 [![donate](https://img.shields.io/badge/Donate-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/penguinseggs)
 
----
+Questo branch ospita la riscrittura modulare e minimale del motore di **penguins-eggs** (nome interno dell'architettura: *penguins-cells*).
 
-**penguins-eggs** is a command-line tool that lets you **remaster** your running Linux system into a bootable, hybrid live ISO (UEFI + BIOS) and easily **reinstall** it on other machines or virtual environments.
-
-Whether you want to build a custom Linux distribution, clone your workstation with all configurations and personal data intact, or deploy systems at scale, `eggs` provides a fast, unified, and consistent workflow across multiple Linux families.
+L'obiettivo è ripartire da una base pulita in Go puro (zero dipendenze esterne), lasciando il branch `main` intatto in produzione e usandolo come "cava di pezzi collaudati" (mount/umount, parametri `mksquashfs` e `xorriso`, partizionamento UEFI/BIOS) da trapiantare un mattoncino alla volta solo quando servono.
 
 ---
 
-### Key Features
+## L'idea centrale: due assi ortogonali
 
-* **Remastering (`eggs remaster`, `eggs wizard`)**:
-  - **Standard Live**: Generates a clean, redistributable live ISO stripped of personal credentials.
-  - **Clone Mode (`--clone`)**: Produces a full system backup preserving user accounts, configurations, and home directories.
-  - **Encrypted Clone (`--crypted`)**: Creates a secure, LUKS2-encrypted live system.
-* **Reinstallation (`eggs sysinstall`)**:
-  - **Krill (TUI)**: Fast, native text installer supporting full disk installations, pre-partitioned layouts (handling multi-ESP dual-boot and preserving `/home`), and **Coexist** multi-boot slots.
-  - **Calamares (GUI)**: Full integration with the Calamares graphical installer, complete with dynamic branding and custom artwork.
-* **Cross-Distribution**: Works across Alpine, Arch, Debian, Devuan, OpenKylin, Ubuntu, Fedora, Manjaro, openSUSE and derivatives.
-* **AI & Automation (`eggs mcp`)**: Built-in Model Context Protocol server enabling AI assistants to safely inspect and run remastering flights.
+Invece di ramificare il codice per singola distribuzione con lunghe catene di `if/else`, il sistema separa nettamente due responsabilità indipendenti tramite le interfacce definite in `src/detect/profile.go`:
 
----
+1. **`PackageManager`** — Come si gestiscono i pacchetti e si pulisce la cache prima dello squashfs:
+   - `apt` (Debian, Devuan, Ubuntu, Linux Mint, openKylin)
+   - `pacman` (Arch Linux, Manjaro, CachyOS, Garuda, BigLinux)
+   - `dnf` (Fedora, RHEL, Rocky, AlmaLinux)
+   - `zypper` (openSUSE Tumbleweed / Leap)
+   - `apk` (Alpine Linux)
 
-## 📜 Philosophy
+2. **`InitramfsDriver`** — Come si costruisce l'initramfs live e con quali parametri fa il boot (`BootParams`):
+   - `openkylin` (`update-initramfs` con hook UKUI/Kylin)
+   - `casper` (Ubuntu, Linux Mint)
+   - `live-boot` (Debian, Devuan)
+   - `miso` (Manjaro)
+   - `archiso` (Arch Linux e derivate dirette)
+   - `alpine` (`mkinitfs` Alpine Linux)
+   - `dracut` (Fedora, openSUSE, Garuda e sistemi `dmsquash-live`)
 
-The **penguins-eggs** project aims to provide a "Passepartout" for Linux remastering. By separating the **Mind** (Go) from the **Workhorse** (C), we achieve a clean, maintainable, and incredibly fast workflow that can adapt to any distribution without changing the user experience.
+### Ordine di priorità nel rilevamento
 
-For the founding vision and origins, see the [Manifestum](./DOCS/1-philosophy/1-manifestum.md) and the [eggs-bananas](https://penguins-eggs.net/blog/eggs-bananas) article. Full documentation can be found in [DOCS](./DOCS/README.md).
-
----
-
-## 🏗 Architecture: The Brain and The Muscle
-
-penguins-eggs is built with a dual architecture combining the performance of C with the flexibility of Go:
-
-### 🧠 [coa](./DOCS/3-developer-manual/architecture/1-overview.md) - The Brain (Go)
-The orchestration layer powering the primary **`eggs`** CLI. It manages configuration blueprints, distribution probing, installer routing, and the MCP agent daemon.
-
-*For command usage, see the [eggs Command Reference](./DOCS/2-user-manual/2-commands.md).*
-
-### 🦾 [oa](./DOCS/3-developer-manual/architecture/3-oa.md) - The Muscle (C)
-The low-level workhorse engine with zero third-party dependencies. It interacts directly with the Linux kernel:
-* Managing OverlayFS and chroot mounts.
-* Driving SquashFS compression engines.
-* Handling safe user and group synchronization.
-* Delivering maximum speed and zero-copy efficiency.
-
-## 🚀 Getting Started
-
-> The primary CLI command is **`eggs`** (e.g. `eggs remaster`, `eggs wizard`, `eggs sysinstall`, `eggs destroy`, `eggs mcp`). The binary is available as both `eggs` and `coa`. See the [Quick Start](./DOCS/2-user-manual/1-quickstart.md) for the full command usage.
-
-### Prerequisites
-- A Linux system (Debian-based, Arch-based, Fedora-based or Manjaro-based).
-  - *Note for Fedora users*: It is recommended to set `SELINUX=permissive` in `/etc/selinux/config` (or run `sudo setenforce 0`) to avoid unexplained permission blocks.
-- `gcc` and `make` (for `oa`).
-- `golang` 1.25+ (for `coa`).
-
-### Build Everything
-From this root directory, simply run:
-```bash
-make
-```
-
-This will compile both binaries:
-- `./oa/oa` (The Engine)
-- `./coa/coa` (The Orchestrator)
-
-> TIP: Actually you can get native packages, simply using `make clean package`
-
----
-
-## 🧩 The Ecosystem: penguins-gui & penguins-chef
-
-The engine that performs the live remastering remains **penguins-eggs**. Around it, a streamlined ecosystem of companion tools has developed, each with a focused responsibility:
+Alcune derivate contengono anche file della distribuzione madre (es. Ubuntu e openKylin hanno `initramfs-tools` come Debian; Manjaro ha `mkinitcpio` come Arch). Per questo `DetectProfile` valuta i driver **dal più specifico al più generico**:
 
 ```text
-penguins-gui ──┐
-               ├──> penguins-eggs ──> Live ISO
-CLI ──────────┘
-
-penguins-chef    →  system provisioning, recipes, and customizations
+openkylin ──▶ casper ──▶ live-boot
+miso      ──▶ archiso
+alpine
+dracut
 ```
 
-### **[penguins-gui](https://github.com/pieroproietti/penguins-gui)** (The Graphical Interface)
-An independent desktop application written in Go using Fyne, also distributed as an **AppImage** to run everywhere without installation. It acts as a friendly entry point: it automatically detects and installs the appropriate native `penguins-eggs` package for your distribution, triggers remastering flights graphically (Standard Live, System Clone, and Crypted Clone with graphical passphrase entry), displays real-time execution logs, automatically locates and opens the created ISO directory via `xdg-open`, configures repositories, and installs Calamares.
-![penguins-gui](https://github.com/pieroproietti/penguins-gui/blob/main/penguins-gui.png?raw=true)
-
-### **[penguins-chef](https://github.com/pieroproietti/penguins-chef)** (The Recipe & Provisioning Engine)
-A standalone tool for system provisioning and configuration. Chef configures Linux systems by applying explicit, reproducible recipes — installing packages, setting up services, and shaping desktop environments before the system is remastered by `eggs`. Think of Chef as the person who cooks the system:
-  ```bash
-  chef get
-  sudo chef apply
-  sudo chef apply .chef/recipes/dev/devel.yaml
-  ```
-![penguins-chef](https://github.com/pieroproietti/penguins-chef/blob/main/penguins-chef.png?raw=true)
-
-## 🌍 Star History
-This project collects stars, look to the sky... contribute!
-[![Star History Chart](https://api.star-history.com/svg?repos=pieroproietti/penguins-eggs&type=Date)](https://star-history.com/#pieroproietti/penguins-eggs&Date)
+In questo modo basta l'ordine della lista passata a `DetectProfile` per intercettare la variante giusta, senza sporcare i singoli driver con eccezioni incrociate.
 
 ---
-*Created with passion by Piero Proietti.*
-[![coaoa](./coaoa.jpeg "Visit the Penguins' eggs Telegram channel")](https://t.me/penguins_eggs)
 
-### blog
-* [https://penguins-eggs.net](https://penguins-eggs.net)
+## Alberatura attuale
 
+```text
+.
+├── DOCS/
+│   ├── STEP1.md                     # Filo di Arianna Stadio 1: i due assi ortogonali e priorità driver
+│   ├── STEP2.md                     # Filo di Arianna Stadio 2: Go puro, sicurezza Eternit, OverlayFS, ISO
+│   └── STEP3.md                     # Filo di Arianna Stadio 3: pipeline produce, utenti/$6$, bootloader e boot Debian
+├── build.sh                         # Build release multi-arch e installazione locale di eggs-setup
+├── go.mod
+├── LICENSE
+├── Makefile                         # Build statica (eggs, chef, wizard) e packaging auto-contenuto eggs-setup
+├── MAPPA.md                         # Mappa completa dei package e grafo delle dipendenze interne
+├── README.md
+├── testdata/
+│   └── roots/                       # 9 profili filesystem simulati (arch, debian, devuan, fedora, garuda, manjaro, openkylin, opensuse, ubuntu)
+└── src/
+    ├── cmd/                         # Comandi CLI di eggs (main, detect, produce, sysinstall, config, export, tools, ...)
+    │   ├── chef/                    # Entrypoint CLI autonomo per l'eseguibile indipendente `chef`
+    │   ├── wizard/                  # Entrypoint CLI autonomo per il frontend TUI indipendente `wizard`
+    │   └── eggs-setup/              # Installer statico auto-contenuto (go:embed di eggs, chef, wizard + completion)
+    ├── wizard/                      # Plancia TUI pure-Go per `eggs produce` (via os/exec, zero dipendenze interne)
+    │   ├── wizard.go                # Schermata unica Bubble Tea (header detect, form produce e anteprima CLI)
+    │   └── runner.go                # Esecutore os/exec con elevazione sudo/pkexec e streaming log live
+    ├── chef/                        # Motore dichiarativo delle ricette YAML (penguins-chef, disaccoppiato da ovary/krill)
+    │   ├── cmd/                     # Comandi CLI Cobra (`cook`, `export`, `completion`, `version`, `gen-docs`)
+    │   ├── pkg/
+    │   │   ├── chef/                # Risoluzione catalogo ricette e clone/pull repository Git (`~/.chef`)
+    │   │   ├── distro/              # Rilevamento famiglia distribuzione tramite `sys.ReadOSRelease`
+    │   │   ├── provision/           # Modello YAML, pianificazione step, backend pacchetti e sync `sysroot`
+    │   │   ├── tui/                 # Selettore interattivo ricette Bubble Tea
+    │   │   └── utils/               # Runner comandi e logging tecnico
+    │   └── recipes/                 # Ricette YAML e overlay sysroot (base, costumes, de, dm, development, ...)
+    ├── ovary/                       # Tutto ciò che "cova" e crea la ISO
+    │   ├── ovary.go                 # Flusso principale dei 7 step (Preflight, Produce, Destroy)
+    │   ├── naming.go                # Naming deterministico ISO, VolID dinamico e pattern di ricerca
+    │   ├── prerequisites.go         # Verifica e auto-installazione guidata ([S/n] o -y) dei pacchetti mancanti
+    │   ├── squashfs.go              # Creazione filesystem.squashfs (zstd/xz/gzip)
+    │   ├── bootloader.go            # GRUB / EFI / ISOLINUX, UUID .disk/id ed efi.img FAT per la ISO
+    │   ├── xorriso.go               # Impacchettamento finale della ISO ibrida BIOS/UEFI
+    │   ├── bleach.go                # Sanitizzazione sistema, excludes.list, utente live e autologin
+    │   └── luks.go                  # Cifratura LUKS2 / BELL (--crypted) per live-boot
+    ├── krill/                       # Tutto l'installer (TUI, unattended e Calamares)
+    │   ├── krill.go                 # Orchestratore dell'installazione su disco e invio census sysinstall
+    │   ├── disks.go                 # Rilevamento dischi e partizionamento GPT/MBR
+    │   ├── finalizer.go             # Initramfs, pulizia artefatti live e bootloader sul sistema installato
+    │   ├── tui.go                   # Interfaccia a terminale Bubble Tea e modalità unattended di Krill
+    │   ├── calamares.go             # Generatore dinamico configurazione e branding Calamares 3.2/3.3
+    │   ├── live.go                  # Rilevamento ambiente live, SquashFS sorgente e metadati live.conf
+    │   ├── live_provision.go        # Allestimento binario eggs e launcher desktop in liveroot
+    │   └── selinux_kamikaze.go      # Ripristino e relabeling SELinux post-installazione
+    ├── detect/                      # Gli "occhi" del sistema (PackageManager, InitramfsDriver, SELinux)
+    │   ├── profile.go               # Interfacce e DetectProfile
+    │   ├── pkg_{apt,pacman,dnf,zypper,apk}.go
+    │   ├── init_{liveboot,casper,openkylin,archiso,miso,mkinitcpio,alpine,dracut}.go
+    │   └── selinux.go               # Rilevamento SELinux universale
+    ├── sys/                         # Utility pure di basso livello
+    │   ├── mounts.go                # Bootstrap OverlayFS di liveroot e guardia Eternit
+    │   ├── exec.go                  # Esecuzione host/chroot, copia file, rilevamento kernel e crypt $6$
+    │   ├── os_release.go            # Parser centralizzato /etc/os-release e famiglie distro
+    │   └── live_medium.go           # Rilevamento dinamico mountpoint del supporto live e SquashFS
+    ├── config/                      # Gestione configurazione /etc/penguins-eggs.d (`config.go`)
+    ├── census/                      # Telemetria anonima (remaster/sysinstall), lineage parent_id e opt-out --anonymous
+    ├── tools/                       # Strumenti di manutenzione e completion (`clean.go`, `skel.go`, `grub40.go`, `completion.go`)
+    └── mcp/                         # Server JSON-RPC Model Context Protocol integrato (`server.go`, `manager.go`, `types.go`)
+```
+
+---
+
+## Uso rapido
+
+Rilevare il profilo del sistema locale (`/`):
+
+```bash
+go run ./src/cmd
+```
+
+Rilevare il profilo di un chroot o di uno dei 9 profili simulati (senza bisogno di permessi speciali per il solo `Detect`):
+
+```bash
+go run ./src/cmd detect testdata/roots/garuda
+go run ./src/cmd detect testdata/roots/openkylin
+```
+
+Smontare in sicurezza un'area di lavoro rimasta appesa dopo un'interruzione (`Eternit`):
+
+```bash
+sudo go run ./src/cmd cleanup /home/eggs
+```
+
+Verificare il piano di rimasterizzazione (`--dry-run`), controllare i prerequisiti o produrre una ISO live avviabile (su macchine vergini `eggs` propone di installare i soli pacchetti mancanti, oppure li installa direttamente con `-y` rendendo superflui i pacchetti `.deb`/`.rpm`):
+
+```bash
+make                        # Compila i binari statici indipendenti ./eggs, ./chef e ./wizard (CGO_ENABLED=0)
+make setup                  # Genera l'installer statico auto-contenuto ./eggs-setup-<ver>-<arch> (e ./eggs-setup)
+make release                # Genera in dist/ gli installer eggs-setup-<ver>-{amd64,arm64,riscv64}
+./eggs prerequisites
+./eggs produce --dry-run
+sudo ./eggs produce         # Chiede conferma [S/n] se mancano pacchetti
+sudo ./eggs produce -y      # Non interattivo (ideale per VM vergini e CI)
+./chef cook --dry-run base  # Valida il piano di provisioning di una ricetta YAML
+./wizard                    # Avvia il frontend TUI autonomo per eggs produce
+```
+
+Eseguire la suite di test su tutte le distribuzioni simulate e verificare la pulizia statica:
+
+```bash
+go test -v ./...
+go vet ./...
+```
+
+---
+
+## Roadmap "scatola per scatola"
+
+- [x] **Stadio 1 — Il rilevamento (`Detect`)** → vedi [DOCS/STEP1.md](./DOCS/STEP1.md)  
+  Contratti `PackageManager` e `InitramfsDriver`, rilevatori per i 4 gestori pacchetti (`apt`, `pacman`, `dnf`, `zypper`) e i 6 framework initramfs, CLI minimale e test sui 9 profili simulati.
+- [x] **Stadio 2 — Il guscio Low-level (Go puro, `CGO_ENABLED=0`)** → vedi [DOCS/STEP2.md](./DOCS/STEP2.md)  
+  Primitive a basso livello senza dipendenze C esterne: `Eternit` (smontaggio bottom-up da `/proc/mounts` con retry `EBUSY`, fallback `MNT_DETACH` e guardia automatica su `SIGINT`/`SIGTERM`/`SIGHUP` + `defer`), bootstrap `liveroot` in `OverlayFS`, `mksquashfs` e generazione ISO ibrida BIOS/UEFI con `xorriso`.
+- [x] **Stadio 3 — Primo ciclo completo su Debian (`produce`)** → vedi [DOCS/STEP3.md](./DOCS/STEP3.md)  
+  Pipeline completa da host a ISO ibrida BIOS/UEFI avviabile: preflight `--dry-run`, sanitizzazione utenti + `$6$` SHA-512 in Go puro, autologin TTY1/GUI, `mkinitramfs` anti-diversione Debian con moduli `virtio`/`overlay`, staging bootloader + `efi.img` FAT, compressione `mksquashfs` e packing `xorriso` sotto protezione Eternit.
+- [ ] **Stadio 4 — Espansione controllata**  
+  Attivare e verificare uno alla volta gli altri driver (`casper`, `archiso`, `miso`, `dracut`, `openkylin`) e agganciare infine i livelli superiori (installer `krill`/Calamares e GUI).
+
+---
+
+## Licenza
+
+Rilasciato sotto doppia licenza **MIT / GPL-2.0** (vedi [LICENSE](./LICENSE)), come l'intero progetto **penguins-eggs**.

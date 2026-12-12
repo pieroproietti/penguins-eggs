@@ -1,0 +1,79 @@
+version: 1
+name: plasma-desktop
+description: KDE Plasma desktop environment and core applications
+
+profiles:
+  debian:
+    packages:
+      - xserver-xorg
+      - kde-plasma-desktop
+      - dolphin
+      - konsole
+      - plasma-nm
+      - fonts-noto-core
+      - firefox-esr
+      - spice-vdagent
+      - xdg-user-dirs
+      - sddm-theme-breeze
+    files:
+      - path: /etc/sddm.conf.d/50-chef.conf
+        content: |
+          [Theme]
+          Current=breeze
+
+  archlinux:
+    packages:
+      - xorg-server
+      - plasma-desktop
+      - plasma-workspace
+      - dolphin
+      - konsole
+      - plasma-nm
+      - powerdevil
+      - noto-fonts
+      - firefox
+      - spice-vdagent
+      - xdg-user-dirs
+    files:
+      - path: /etc/sddm.conf.d/50-chef.conf
+        content: |
+          [Theme]
+          Current=breeze
+
+  fedora:
+    packages:
+      - plasma-desktop
+      - plasma-workspace
+      - dolphin
+      - konsole
+      - plasma-nm
+      - powerdevil
+      - google-noto-sans-fonts
+      - firefox
+      - spice-vdagent
+      - xdg-user-dirs
+      - sddm-breeze
+    files:
+      - path: /etc/sddm.conf.d/50-chef.conf
+        content: |
+          [Theme]
+          Current=breeze
+
+  opensuse:
+    packages:
+      - xorg-x11-server
+      - plasma6-session
+      - plasma6-workspace
+      - plasma6-desktop
+      - dolphin
+      - konsole
+      - plasma6-nm
+      - google-noto-sans-fonts
+      - MozillaFirefox
+      - spice-vdagent
+      - xdg-user-dirs
+    files:
+      - path: /etc/sddm.conf.d/50-chef.conf
+        content: |
+          [Theme]
+          Current=breeze

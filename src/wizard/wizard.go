@@ -1,0 +1,824 @@
+package wizard
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/mattn/go-isatty"
+)
+
+// Options configura l'avvio dell'eseguibile autonomo `wizard`.
+type Options struct {
+	AppVersion string
+	EggsBin    string
+	DryRun     bool
+}
+
+// SystemStatus contiene i dati essenziali rilevati da `eggs detect --json` e il binario `eggs` nel PATH.
+type SystemStatus struct {
+	EggsPath  string
+	EggsFound bool
+	Elevator  string // "", "sudo", "pkexec", "none"
+	EUID      int
+
+	Distro        string `json:"distro"`
+	Arch          string `json:"arch"`
+	HasDisplay    bool   `json:"has_display"`
+	AutoISOPrefix string `json:"auto_iso_prefix"`
+	IsLive        bool   `json:"is_live"`
+}
+
+// EnvironmentLabel restituisce "Desktop" o "CLI" in base ai dati rilevati da `eggs detect --json`.
+func (s SystemStatus) EnvironmentLabel() string {
+	if s.HasDisplay {
+		return "Desktop"
+	}
+	return "CLI"
+}
+
+// EggsConfig rappresenta i default operativi letti da `eggs config --json` (o fallback `--show`).
+type EggsConfig struct {
+	CompressionAlgo string `json:"compression_algo"`
+	ISOPrefix       string `json:"iso_prefix"`
+	AutoISOPrefix   string `json:"auto_iso_prefix"`
+	Anonymous       bool   `json:"anonymous"`
+}
+
+var (
+	produceCompressions = []struct {
+		Algo string
+		Desc string
+	}{
+		{"zstd", "zstd (veloce e bilanciata)"},
+		{"xz", "xz (massima compressione)"},
+		{"gzip", "gzip (compatibilità universale)"},
+	}
+
+	produceModes = []struct {
+		Flag string
+		Desc string
+	}{
+		{"", "standard (sessione live pulita)"},
+		{"--clone", "--clone (preserva utenti e /home)"},
+		{"--crypted", "--crypted (clone cifrato LUKS2)"},
+	}
+)
+
+const (
+	fieldPrefix = iota
+	fieldCompression
+	fieldMode
+	fieldAnonymous
+	fieldActions
+	fieldCount
+)
+
+const (
+	actionProduce = iota
+	actionDryRun
+	actionCount
+)
+
+// Palette colori identica a `src/krill/tui.go` (pure-Go, compatibile console Linux/SSH/terminali moderni).
+var (
+	wizTitleStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#C59B27")).Bold(true).MarginBottom(1)
+	wizCyan       = lipgloss.NewStyle().Foreground(lipgloss.Color("#00FFFF"))
+	wizGreen      = lipgloss.NewStyle().Foreground(lipgloss.Color("#00FF00"))
+	wizOrangeWarn = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFA550")).Bold(true)
+	wizRedBanner  = lipgloss.NewStyle().Background(lipgloss.Color("#FF0000")).Foreground(lipgloss.Color("#FFFFFF")).Bold(true)
+	wizRedText    = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5555")).Bold(true)
+	wizDim        = lipgloss.NewStyle().Foreground(lipgloss.Color("240"))
+
+	wizMinWindowWidth = 76
+)
+
+func isBasicTTY() bool {
+	term := os.Getenv("TERM")
+	return term == "linux" || term == "dumb" || term == ""
+}
+
+func arrowMarker() string {
+	if isBasicTTY() {
+		return "> "
+	}
+	return "→ "
+}
+
+// Model è la plancia TUI a singola schermata di `wizard` per `eggs produce`, modellata su `src/krill/tui.go`.
+type Model struct {
+	opts Options
+	sys  SystemStatus
+	cfg  EggsConfig
+
+	termWidth  int
+	termHeight int
+	bannerErr  string
+	bannerInfo string
+	quitting   bool
+
+	focus       int
+	actionIdx   int
+	prefixInput textinput.Model
+	compIdx     int
+	modeIdx     int
+	anonymous   bool
+
+	runner RunnerState
+}
+
+// Run avvia il binario autonomo `wizard` (oppure stampa il riepilogo non interattivo in `--dry-run`).
+func Run(opts Options) error {
+	if opts.AppVersion == "" {
+		opts.AppVersion = "devel"
+	}
+
+	m := NewModel(opts)
+	if opts.DryRun {
+		PrintDryRunSummary(os.Stdout, m)
+		return nil
+	}
+
+	if !isatty.IsTerminal(os.Stdin.Fd()) && !isatty.IsCygwinTerminal(os.Stdin.Fd()) {
+		return fmt.Errorf("wizard richiede un terminale interattivo (oppure usa --dry-run)")
+	}
+
+	p := tea.NewProgram(m, tea.WithAltScreen())
+	_, err := p.Run()
+	return err
+}
+
+// PrintDryRunSummary stampa il riepilogo diagnostico non interattivo di `wizard --dry-run`.
+func PrintDryRunSummary(out io.Writer, m Model) {
+	fmt.Fprintf(out, "penguins-wizard (wizard) %s\n", m.opts.AppVersion)
+	fmt.Fprintf(out, "Distro:          %s\n", m.sys.Distro)
+	fmt.Fprintf(out, "Ambiente:        %s\n", m.sys.EnvironmentLabel())
+	fmt.Fprintf(out, "Architettura:    %s\n", m.sys.Arch)
+	if m.sys.EggsFound {
+		fmt.Fprintf(out, "Binario eggs:    %s\n", m.sys.EggsPath)
+	} else {
+		fmt.Fprintln(out, "Binario eggs:    non trovato nel PATH")
+	}
+	fmt.Fprintf(out, "Comando:         %s\n", PreviewCommandLine(m.BuildProduceSpec(false), m.sys))
+}
+
+// NewModel costruisce e inizializza il modello interrogando esclusivamente `eggs` via os/exec.
+func NewModel(opts Options) Model {
+	if opts.AppVersion == "" {
+		opts.AppVersion = "devel"
+	}
+	sys := ProbeSystemStatus(opts.EggsBin)
+	cfg := ProbeEggsConfig(sys)
+	return newModelWithState(opts, sys, cfg)
+}
+
+func newModelWithState(opts Options, sys SystemStatus, cfg EggsConfig) Model {
+	if opts.AppVersion == "" {
+		opts.AppVersion = "devel"
+	}
+
+	ti := textinput.New()
+	ti.Prompt = ""
+	ti.CharLimit = 96
+	ti.Width = 44
+	ti.Placeholder = resolveAutoPrefixPlaceholder(sys, cfg)
+	ti.SetValue(cfg.ISOPrefix)
+
+	compIdx := 0
+	for i, c := range produceCompressions {
+		if c.Algo == cfg.CompressionAlgo {
+			compIdx = i
+			break
+		}
+	}
+
+	m := Model{
+		opts:        opts,
+		sys:         sys,
+		cfg:         cfg,
+		termWidth:   90,
+		termHeight:  26,
+		focus:       fieldPrefix,
+		actionIdx:   actionProduce,
+		prefixInput: ti,
+		compIdx:     compIdx,
+		modeIdx:     0,
+		anonymous:   cfg.Anonymous,
+		runner:      newRunnerState(),
+	}
+	m.runner.syncViewportSize(m.innerWidth(), m.logViewportHeight())
+	m.syncFocus()
+	return m
+}
+
+func resolveAutoPrefixPlaceholder(sys SystemStatus, cfg EggsConfig) string {
+	if cfg.AutoISOPrefix != "" {
+		return cfg.AutoISOPrefix
+	}
+	if sys.AutoISOPrefix != "" {
+		return sys.AutoISOPrefix
+	}
+	return "auto (egg-of-<distro>-<codename>-<host>-<arch>)"
+}
+
+// ProbeSystemStatus rileva `eggs` e `sudo`/`pkexec` nel PATH e interroga `eggs detect --json`
+// con fallback stdlib puro se `eggs` non è installato.
+func ProbeSystemStatus(eggsOverride string) SystemStatus {
+	st := SystemStatus{
+		EUID:       os.Geteuid(),
+		Arch:       runtime.GOARCH,
+		Distro:     readOSReleasePretty("/etc/os-release", "/usr/lib/os-release"),
+		HasDisplay: os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "",
+	}
+	if st.Distro == "" {
+		st.Distro = "Linux"
+	}
+
+	if st.EUID != 0 {
+		if _, err := exec.LookPath("sudo"); err == nil {
+			st.Elevator = "sudo"
+		} else if _, err := exec.LookPath("pkexec"); err == nil {
+			st.Elevator = "pkexec"
+		} else {
+			st.Elevator = "none"
+		}
+	}
+
+	if p, ok := resolveBinary(eggsOverride, "eggs"); ok {
+		st.EggsPath = p
+		st.EggsFound = true
+	}
+
+	if st.EggsFound {
+		out, err := exec.Command(st.EggsPath, "detect", "--json").Output()
+		if err == nil {
+			var parsed SystemStatus
+			if jsonErr := json.Unmarshal(out, &parsed); jsonErr == nil {
+				if parsed.Distro != "" {
+					st.Distro = parsed.Distro
+				}
+				if parsed.Arch != "" {
+					st.Arch = parsed.Arch
+				}
+				st.HasDisplay = parsed.HasDisplay
+				st.AutoISOPrefix = parsed.AutoISOPrefix
+				st.IsLive = parsed.IsLive
+				return st
+			}
+		}
+	}
+
+	return st
+}
+
+// ProbeEggsConfig legge i default operativi correnti tramite `eggs config --json` (o fallback `--show`).
+func ProbeEggsConfig(sys SystemStatus) EggsConfig {
+	cfg := EggsConfig{
+		CompressionAlgo: "zstd",
+		AutoISOPrefix:   sys.AutoISOPrefix,
+	}
+	if !sys.EggsFound {
+		return cfg
+	}
+
+	if out, err := exec.Command(sys.EggsPath, "config", "--json").Output(); err == nil {
+		var parsed EggsConfig
+		if json.Unmarshal(out, &parsed) == nil {
+			if parsed.CompressionAlgo == "" {
+				parsed.CompressionAlgo = "zstd"
+			}
+			if parsed.AutoISOPrefix == "" {
+				parsed.AutoISOPrefix = sys.AutoISOPrefix
+			}
+			return parsed
+		}
+	}
+
+	if out, err := exec.Command(sys.EggsPath, "config", "--show").Output(); err == nil {
+		parseConfigShowFallback(string(out), &cfg)
+	}
+	return cfg
+}
+
+func parseConfigShowFallback(text string, cfg *EggsConfig) {
+	for _, ln := range strings.Split(text, "\n") {
+		k, v, ok := strings.Cut(ln, ":")
+		if !ok {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(k))
+		val := strings.TrimSpace(v)
+		switch key {
+		case "compression":
+			if fields := strings.Fields(val); len(fields) > 0 {
+				cfg.CompressionAlgo = fields[0]
+			}
+		case "iso prefix":
+			if !strings.HasPrefix(val, "(auto") {
+				cfg.ISOPrefix = val
+			}
+		case "anonymous":
+			if b, err := strconv.ParseBool(val); err == nil {
+				cfg.Anonymous = b
+			}
+		}
+	}
+}
+
+func resolveBinary(override, name string) (string, bool) {
+	if strings.TrimSpace(override) != "" {
+		p := strings.TrimSpace(override)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			if abs, aErr := filepath.Abs(p); aErr == nil {
+				return abs, true
+			}
+			return p, true
+		}
+		return "", false
+	}
+	p, err := exec.LookPath(name)
+	if err != nil {
+		return "", false
+	}
+	return p, true
+}
+
+// readOSReleasePretty mantiene il fallback locale stdlib-only (senza importare src/sys)
+// per rispettare il vincolo di zero dipendenze interne del binario autonomo wizard.
+func readOSReleasePretty(paths ...string) string {
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var pretty, name string
+		for _, ln := range strings.Split(string(raw), "\n") {
+			k, v, ok := strings.Cut(strings.TrimSpace(ln), "=")
+			if !ok {
+				continue
+			}
+			v = strings.Trim(strings.TrimSpace(v), `"'`)
+			switch k {
+			case "PRETTY_NAME":
+				pretty = v
+			case "NAME":
+				name = v
+			}
+		}
+		if pretty != "" {
+			return pretty
+		}
+		if name != "" {
+			return name
+		}
+	}
+	return ""
+}
+
+// BuildProduceSpec costruisce il CommandSpec `eggs produce ...` corrispondente ai parametri selezionati.
+func (m Model) BuildProduceSpec(dryRun bool) CommandSpec {
+	args := []string{"produce"}
+
+	if prefix := strings.TrimSpace(m.prefixInput.Value()); prefix != "" {
+		args = append(args, "--prefix", prefix)
+	}
+
+	algo := produceCompressions[m.compIdx].Algo
+	args = append(args, "--compression", algo)
+
+	if modeFlag := produceModes[m.modeIdx].Flag; modeFlag != "" {
+		args = append(args, modeFlag)
+	}
+
+	if m.anonymous {
+		args = append(args, "--anonymous")
+	}
+
+	if dryRun {
+		args = append(args, "--dry-run")
+	} else {
+		args = append(args, "-y")
+	}
+
+	title := "Produzione ISO Live (eggs produce)"
+	if dryRun {
+		title = "Preflight Produzione ISO (eggs produce --dry-run)"
+	}
+
+	return CommandSpec{
+		Title:     title,
+		Binary:    "eggs",
+		Args:      args,
+		NeedsRoot: !dryRun,
+	}
+}
+
+func (m Model) currentPreviewSpec() CommandSpec {
+	return m.BuildProduceSpec(m.actionIdx == actionDryRun)
+}
+
+func (m *Model) syncFocus() tea.Cmd {
+	if m.runner.stage == runnerRunning || m.focus != fieldPrefix {
+		m.prefixInput.Blur()
+		return nil
+	}
+	return m.prefixInput.Focus()
+}
+
+func (m Model) isTextFocused() bool {
+	return m.runner.stage != runnerRunning && m.focus == fieldPrefix
+}
+
+func (m *Model) moveFocus(delta int) tea.Cmd {
+	m.focus = wrapIdx(m.focus+delta, fieldCount)
+	return m.syncFocus()
+}
+
+func (m *Model) reloadExternalState() {
+	m.sys = ProbeSystemStatus(m.opts.EggsBin)
+	m.cfg = ProbeEggsConfig(m.sys)
+	m.prefixInput.Placeholder = resolveAutoPrefixPlaceholder(m.sys, m.cfg)
+	m.anonymous = m.cfg.Anonymous
+	for i, c := range produceCompressions {
+		if c.Algo == m.cfg.CompressionAlgo {
+			m.compIdx = i
+			break
+		}
+	}
+}
+
+func (m Model) Init() tea.Cmd {
+	return textinput.Blink
+}
+
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.termWidth = msg.Width
+		m.termHeight = msg.Height
+		m.runner.syncViewportSize(m.innerWidth(), m.logViewportHeight())
+		return m, nil
+
+	case spinner.TickMsg:
+		if m.runner.stage == runnerRunning {
+			var cmd tea.Cmd
+			m.runner.spinner, cmd = m.runner.spinner.Update(msg)
+			return m, cmd
+		}
+		return m, nil
+
+	case sudoPreAuthDoneMsg:
+		if msg.err != nil {
+			m.runner.stage = runnerFinished
+			m.runner.exitCode = extractExitCode(msg.err)
+			m.runner.runErr = msg.err
+			m.runner.appendLog(LogEntry{
+				Text:     fmt.Sprintf("Autenticazione sudo annullata o fallita: %v", msg.err),
+				IsStderr: true,
+			})
+			return m, m.syncFocus()
+		}
+		return m, m.startStreamingProcess(msg.cmd)
+
+	case runnerLogMsg:
+		m.runner.appendLog(msg.entry)
+		if m.runner.msgCh != nil {
+			return m, waitForRunnerMsg(m.runner.msgCh)
+		}
+		return m, nil
+
+	case runnerExitMsg:
+		m.runner.stage = runnerFinished
+		m.runner.exitCode = msg.exitCode
+		m.runner.duration = msg.duration
+		m.runner.runErr = msg.err
+		m.runner.msgCh = nil
+		return m, m.syncFocus()
+
+	case tea.KeyMsg:
+		key := msg.String()
+		if key == "ctrl+c" {
+			if m.runner.stage == runnerRunning {
+				m.runner.interruptProcess()
+			}
+			m.quitting = true
+			return m, tea.Quit
+		}
+
+		// Durante l'esecuzione del processo, i tasti scorrono il log live o inviano SIGINT (Ctrl+X)
+		if m.runner.stage == runnerRunning {
+			if key == "ctrl+x" {
+				m.runner.appendLog(LogEntry{Text: "==> Invio SIGINT al processo in esecuzione...", IsStderr: true})
+				m.runner.interruptProcess()
+				return m, nil
+			}
+			m.runner.scrollByKey(key, true)
+			return m, nil
+		}
+
+		// Scroll rapido del pannello output anche da form fermo (PgUp/PgDn/Ctrl+U/Ctrl+D)
+		if m.runner.scrollByKey(key, false) {
+			return m, nil
+		}
+
+		switch key {
+		case "esc":
+			m.quitting = true
+			return m, tea.Quit
+		case "ctrl+r":
+			m.reloadExternalState()
+			m.bannerErr = ""
+			m.bannerInfo = "Stato rilevato da eggs ricaricato."
+			return m, nil
+		case "up", "shift+tab":
+			m.bannerErr = ""
+			m.bannerInfo = ""
+			return m, m.moveFocus(-1)
+		case "down", "tab":
+			m.bannerErr = ""
+			m.bannerInfo = ""
+			return m, m.moveFocus(1)
+		}
+
+		if !m.isTextFocused() {
+			switch key {
+			case "q":
+				m.quitting = true
+				return m, tea.Quit
+			case "k":
+				m.bannerErr = ""
+				m.bannerInfo = ""
+				return m, m.moveFocus(-1)
+			case "j":
+				m.bannerErr = ""
+				m.bannerInfo = ""
+				return m, m.moveFocus(1)
+			}
+		}
+
+		m.bannerErr = ""
+		m.bannerInfo = ""
+
+		switch m.focus {
+		case fieldPrefix:
+			if key == "enter" {
+				return m, m.moveFocus(1)
+			}
+			var cmd tea.Cmd
+			m.prefixInput, cmd = m.prefixInput.Update(msg)
+			return m, cmd
+
+		case fieldCompression:
+			switch key {
+			case "left", "h":
+				m.compIdx = wrapIdx(m.compIdx-1, len(produceCompressions))
+			case "right", "l", " ":
+				m.compIdx = wrapIdx(m.compIdx+1, len(produceCompressions))
+			case "enter":
+				return m, m.moveFocus(1)
+			}
+			return m, nil
+
+		case fieldMode:
+			switch key {
+			case "left", "h":
+				m.modeIdx = wrapIdx(m.modeIdx-1, len(produceModes))
+			case "right", "l", " ":
+				m.modeIdx = wrapIdx(m.modeIdx+1, len(produceModes))
+			case "enter":
+				return m, m.moveFocus(1)
+			}
+			return m, nil
+
+		case fieldAnonymous:
+			switch key {
+			case " ", "left", "right", "h", "l":
+				m.anonymous = !m.anonymous
+			case "enter":
+				return m, m.moveFocus(1)
+			}
+			return m, nil
+
+		case fieldActions:
+			switch key {
+			case "left", "h":
+				m.actionIdx = wrapIdx(m.actionIdx-1, actionCount)
+			case "right", "l":
+				m.actionIdx = wrapIdx(m.actionIdx+1, actionCount)
+			case "enter", " ":
+				return m, m.launchCommand(m.currentPreviewSpec())
+			}
+			return m, nil
+		}
+	}
+
+	return m, nil
+}
+
+// --- RENDERING LIPGLOSS (STILE CLASSICO KRILL CON CORNICE ARROTONDATA) ---
+
+func (m Model) windowWidth() int {
+	w := m.termWidth - 2
+	if w < wizMinWindowWidth {
+		w = wizMinWindowWidth
+	}
+	return w
+}
+
+func (m Model) innerWidth() int {
+	w := m.windowWidth() - 4
+	if w < 68 {
+		w = 68
+	}
+	return w
+}
+
+func (m Model) View() string {
+	if m.quitting {
+		return ""
+	}
+
+	ver := orFallback(m.opts.AppVersion, "devel")
+	title := wizTitleStyle.Render(fmt.Sprintf("PENGUINS-EGGS WIZARD (%s)", ver))
+
+	header := m.renderHeader()
+	form := m.renderProduceForm()
+	output := m.renderOutputPanel()
+
+	sections := []string{header, form}
+	if m.bannerErr != "" {
+		sections = append(sections, "  "+wizRedText.Render("Errore: "+m.bannerErr))
+	} else if m.bannerInfo != "" {
+		sections = append(sections, "  "+wizGreen.Render(m.bannerInfo))
+	}
+	sections = append(sections, output)
+
+	inside := lipgloss.JoinVertical(lipgloss.Left, sections...)
+
+	border := lipgloss.RoundedBorder()
+	if isBasicTTY() {
+		border = lipgloss.ASCIIBorder()
+	}
+	winStyle := lipgloss.NewStyle().
+		Border(border).
+		Padding(0, 1).
+		Width(m.windowWidth())
+
+	mainWindow := winStyle.Render(inside)
+	finalView := lipgloss.JoinVertical(lipgloss.Center, title, mainWindow)
+
+	footer := m.renderFooterBar()
+	return "\n" + finalView + "\n" + wizDim.Render(footer) + "\n"
+}
+
+func (m Model) renderHeader() string {
+	okIcon, failIcon := "✓", "✗"
+	ruleChar := "─"
+	if isBasicTTY() {
+		okIcon, failIcon = "*", "X"
+		ruleChar = "-"
+	}
+
+	eggsInfo := wizGreen.Render("eggs:" + okIcon)
+	if !m.sys.EggsFound {
+		eggsInfo = wizRedText.Render("eggs:" + failIcon)
+	}
+
+	headerLine := fmt.Sprintf("%s · %s · %s · %s",
+		wizCyan.Bold(true).Render(m.sys.Distro),
+		wizCyan.Render(m.sys.EnvironmentLabel()),
+		wizCyan.Render(m.sys.Arch),
+		eggsInfo,
+	)
+
+	rule := wizDim.Render(strings.Repeat(ruleChar, m.innerWidth()))
+	return lipgloss.JoinVertical(lipgloss.Left, headerLine, rule)
+}
+
+func (m Model) renderProduceForm() string {
+	const lw = 18
+	running := m.runner.stage == runnerRunning
+
+	var rows []string
+	if !m.sys.EggsFound {
+		rows = append(rows, "  "+wizOrangeWarn.Render("(*) Binario 'eggs' non trovato nel PATH: installa eggs per produrre la ISO."))
+	}
+
+	rows = append(rows,
+		inputRow(!running && m.focus == fieldPrefix, lw, "Prefisso ISO", m.prefixInput.View()),
+		selectorRow(!running && m.focus == fieldCompression, lw, "Compressione", produceCompressions[m.compIdx].Desc),
+		selectorRow(!running && m.focus == fieldMode, lw, "Modalità", produceModes[m.modeIdx].Desc),
+		checkboxRow(!running && m.focus == fieldAnonymous, lw, "Anonymous", m.anonymous, "opt-out telemetria (--anonymous)"),
+	)
+
+	preview := PreviewCommandLine(m.currentPreviewSpec(), m.sys)
+	rows = append(rows, renderCommandPreview(preview))
+
+	actions := []string{
+		"Produce ISO",
+		"Simula (--dry-run)",
+	}
+	rows = append(rows, "  "+renderActionRow(!running && m.focus == fieldActions, m.actionIdx, actions))
+
+	return lipgloss.JoinVertical(lipgloss.Left, rows...)
+}
+
+func (m Model) renderFooterBar() string {
+	if m.runner.stage == runnerRunning {
+		return "↑/↓/PgUp/PgDn: scorri output | Ctrl+X: interrompi processo | Ctrl+C: esci"
+	}
+	return "↑/↓/Tab: campo | ←/→/Space: modifica | Enter: avanti/avvia | PgUp/PgDn: log | Esc/q: esci"
+}
+
+// --- COMPONENTI TUI IN STILE KRILL ---
+
+func selectorRow(active bool, width int, label, value string) string {
+	marker := "  "
+	if active {
+		marker = wizCyan.Render(arrowMarker())
+	}
+	lBrace, rBrace := "‹ ", " ›"
+	if isBasicTTY() {
+		lBrace, rBrace = "< ", " >"
+	}
+	return fmt.Sprintf("%s%-*s: %s", marker, width, label, wizCyan.Render(lBrace+value+rBrace))
+}
+
+func inputRow(active bool, width int, label, inputView string) string {
+	marker := "  "
+	if active {
+		marker = wizCyan.Render(arrowMarker())
+	}
+	return fmt.Sprintf("%s%-*s: %s", marker, width, label, inputView)
+}
+
+func checkboxRow(active bool, width int, label string, checked bool, desc string) string {
+	marker := "  "
+	if active {
+		marker = wizCyan.Render(arrowMarker())
+	}
+	box := "[ ]"
+	descRendered := wizDim.Render(desc)
+	if checked {
+		box = "[x]"
+		descRendered = wizGreen.Render(desc)
+	}
+	return fmt.Sprintf("%s%-*s: %s %s", marker, width, label, wizCyan.Render(box), descRendered)
+}
+
+func renderActionRow(focused bool, selectedIdx int, actions []string) string {
+	arrow := arrowMarker()
+	var parts []string
+	for i, lbl := range actions {
+		text := "[ " + lbl + " ]"
+		switch {
+		case focused && selectedIdx == i:
+			parts = append(parts, wizCyan.Bold(true).Render(arrow+text))
+		case selectedIdx == i:
+			parts = append(parts, wizCyan.Render("  "+text))
+		default:
+			parts = append(parts, wizDim.Render("  "+text))
+		}
+	}
+	return strings.Join(parts, "   ")
+}
+
+func renderCommandPreview(cmdLine string) string {
+	return fmt.Sprintf("  %s %s", wizDim.Render("CLI:"), wizCyan.Bold(true).Render("$ "+cmdLine))
+}
+
+func wrapIdx(idx, length int) int {
+	if length <= 0 {
+		return 0
+	}
+	for idx < 0 {
+		idx += length
+	}
+	return idx % length
+}
+
+func truncateLine(s string, maxRunes int) string {
+	if maxRunes <= 4 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:maxRunes-1]) + "…"
+}
+
+func orFallback(s, fallback string) string {
+	if strings.TrimSpace(s) == "" {
+		return fallback
+	}
+	return s
+}

@@ -1,6 +1,15 @@
 # artisan/.gitignore
 
 # --- Binaries ---
+/eggs
+/chef
+/wizard
+/eggs-setup
+/eggs-setup-*
+/src/cmd/eggs-setup/payload/eggs
+/src/cmd/eggs-setup/payload/chef
+/src/cmd/eggs-setup/payload/wizard
+/dist/
 oa/oa
 coa/coa
 

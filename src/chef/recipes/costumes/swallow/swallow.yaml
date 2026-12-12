@@ -1,0 +1,11 @@
+version: 1
+name: swallow
+description: "Swallow costume: LXQt desktop with SDDM and customized theme"
+hostname: swallow
+
+include:
+  - ../../base/base.yaml
+  - ../../dm/sddm.yaml
+  - ../../de/lxqt.yaml
+
+sysroot: sysroot

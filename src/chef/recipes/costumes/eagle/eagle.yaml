@@ -1,0 +1,11 @@
+version: 1
+name: eagle
+description: "Eagle costume: GNOME desktop with GDM and customized theme"
+hostname: eagle
+
+include:
+  - ../../base/base.yaml
+  - ../../dm/gdm.yaml
+  - ../../de/gnome.yaml
+
+sysroot: sysroot

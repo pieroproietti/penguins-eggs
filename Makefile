@@ -1,78 +1,97 @@
-VERSION := $(shell git describe --tags --always 2>/dev/null | sed 's/-g[0-9a-f]*$$//' || echo "0.0.0-dev")
+BUILD_TIME  := $(shell date +%y.%m.%d-%H%M)
+VERSION     ?= $(BUILD_TIME)
+ARCHS       := amd64 arm64 riscv64
+HOST_ARCH   := $(shell go env GOARCH)
+TARGET_ARCH ?= $(HOST_ARCH)
+DIST_DIR    ?= dist
+PAYLOAD_DIR := src/cmd/eggs-setup/payload
+GOFLAGS     := -trimpath
+LDFLAGS     := -s -w -X main.AppVersion=$(VERSION)
 
-# 1. DEFINIAMO IL RUNNER (vuoto di default, si riempirà solo quando lo passiamo da fuori)
-RUNNER ?=
+LINUX_TARGETS := $(addprefix linux-,$(ARCHS))
 
-OA_DIR  = oa
-COA_DIR = coa
+.PHONY: all build eggs chef wizard setup release build-all cross dist \
+	$(LINUX_TARGETS) \
+	test vet check install install-eggs install-chef install-wizard clean
 
-OA_BUILD_DIR ?= $(if $(GITHUB_WORKSPACE),$(GITHUB_WORKSPACE)/build,/tmp/oa-build-dir)
-export OA_BUILD_DIR
+all: build
 
-OA_BIN  = $(OA_BUILD_DIR)/oa
-COA_BIN = $(OA_BUILD_DIR)/coa
+build: eggs chef wizard
 
-PACKAGES = *.deb *.rpm *.pkg.tar.zst PKGBUILD
+eggs:
+	CGO_ENABLED=0 go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o eggs ./src/cmd
 
-# -----------------------------------------------------------
-all: build_oa build_coa docs
-	@echo "--------------------------------------"
-	@echo "Hatching completed successfully! 🐣"
-	@echo "Version:           $(VERSION)"
-	@echo "coa Brain (Go):    $(COA_BIN)"
-	@echo "oa Workhorse (C):  $(OA_BIN)"
-	@echo "--------------------------------------"
+chef:
+	CGO_ENABLED=0 go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o chef ./src/cmd/chef
 
-# -----------------------------------------------------------
-# Build
-# -----------------------------------------------------------
-build_oa: | $(OA_BUILD_DIR)
-	@echo "  MAKING oa (C)..."
-	@$(MAKE) -C $(OA_DIR) VERSION="$(VERSION)" LIBS="-lcrypt"
-	@mv $(OA_DIR)/oa $(OA_BIN)
+wizard:
+	CGO_ENABLED=0 go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o wizard ./src/cmd/wizard
 
-build_coa: | $(OA_BUILD_DIR)
-	@echo "  MAKING coa (Go)..."
-	@cd $(COA_DIR) && go build -ldflags "-X 'coa/pkg/cmd.AppVersion=$(VERSION)'" -o $(COA_BIN) main.go
+setup:
+	@set -e; \
+	trap 'rm -f $(PAYLOAD_DIR)/eggs $(PAYLOAD_DIR)/chef $(PAYLOAD_DIR)/wizard' EXIT; \
+	echo "==> Building payload binaries (eggs, chef, wizard) for linux/$(TARGET_ARCH)..."; \
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(TARGET_ARCH) go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(PAYLOAD_DIR)/eggs ./src/cmd; \
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(TARGET_ARCH) go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(PAYLOAD_DIR)/chef ./src/cmd/chef; \
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(TARGET_ARCH) go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(PAYLOAD_DIR)/wizard ./src/cmd/wizard; \
+	echo "==> Embedding payload into eggs-setup-$(VERSION)-$(TARGET_ARCH)..."; \
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(TARGET_ARCH) go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o eggs-setup-$(VERSION)-$(TARGET_ARCH) ./src/cmd/eggs-setup; \
+	if [ "$(TARGET_ARCH)" = "$(HOST_ARCH)" ]; then \
+		cp -f eggs-setup-$(VERSION)-$(TARGET_ARCH) eggs-setup; \
+		echo "==> Built static installer: ./eggs-setup-$(VERSION)-$(TARGET_ARCH) (and ./eggs-setup)"; \
+	else \
+		echo "==> Built static installer: ./eggs-setup-$(VERSION)-$(TARGET_ARCH)"; \
+	fi
 
-$(OA_BUILD_DIR):
-	@mkdir -p $@
+build-all: $(LINUX_TARGETS)
 
-# -----------------------------------------------------------
-# Docs & packaging
-# -----------------------------------------------------------
-docs: build_coa
-	@echo "  GENERATING DOCUMENTATION & COMPLETIONS..."
-	@mkdir -p docs
-	# 2. AGGIUNTO IL RUNNER QUI (se pieno, avvierà qemu, altrimenti non farà nulla)
-	@-$(RUNNER) $(COA_BIN) _gen_docs --target $(OA_BUILD_DIR)/docs
+cross: build-all
 
-package: all
-	@echo "  PACKAGING NATIVE OS DISTRIBUTION..."
-	# 3. AGGIUNTO IL RUNNER QUI (fondamentale per impacchettare il .deb)
-	@OA_BUILD_DIR=$(OA_BUILD_DIR) OA_PROJ_ROOT=$(PWD) $(RUNNER) $(COA_BIN) tools build
+dist: build-all
 
-# -----------------------------------------------------------
-# Clean
-# -----------------------------------------------------------
+$(LINUX_TARGETS): linux-%:
+	@mkdir -p $(DIST_DIR)/linux-$*
+	CGO_ENABLED=0 GOOS=linux GOARCH=$* go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/linux-$*/eggs ./src/cmd
+	CGO_ENABLED=0 GOOS=linux GOARCH=$* go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/linux-$*/chef ./src/cmd/chef
+	CGO_ENABLED=0 GOOS=linux GOARCH=$* go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/linux-$*/wizard ./src/cmd/wizard
+	@echo "==> Built static binaries for linux/$* in $(DIST_DIR)/linux-$*/"
+
+release: $(LINUX_TARGETS)
+	@set -e; \
+	trap 'rm -f $(PAYLOAD_DIR)/eggs $(PAYLOAD_DIR)/chef $(PAYLOAD_DIR)/wizard' EXIT; \
+	rm -f $(DIST_DIR)/eggs-setup-*; \
+	for arch in $(ARCHS); do \
+		echo "==> Packaging self-contained installer $(DIST_DIR)/eggs-setup-$(VERSION)-$$arch (linux/$$arch)..."; \
+		cp -f $(DIST_DIR)/linux-$$arch/eggs $(PAYLOAD_DIR)/eggs; \
+		cp -f $(DIST_DIR)/linux-$$arch/chef $(PAYLOAD_DIR)/chef; \
+		cp -f $(DIST_DIR)/linux-$$arch/wizard $(PAYLOAD_DIR)/wizard; \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/eggs-setup-$(VERSION)-$$arch ./src/cmd/eggs-setup; \
+		rm -f $(PAYLOAD_DIR)/eggs $(PAYLOAD_DIR)/chef $(PAYLOAD_DIR)/wizard; \
+	done; \
+	echo "==> Release installers ready in $(DIST_DIR)/eggs-setup-$(VERSION)-{amd64,arm64,riscv64}"
+
+test:
+	CGO_ENABLED=0 go test ./...
+
+vet:
+	CGO_ENABLED=0 go vet ./...
+
+check: vet test
+
+install: install-eggs install-chef install-wizard
+
+install-eggs: eggs
+	install -m 0755 eggs /usr/bin/eggs
+	/usr/bin/eggs completion --install
+
+install-chef: chef
+	install -m 0755 chef /usr/bin/chef
+	/usr/bin/chef completion --install
+
+install-wizard: wizard
+	install -m 0755 wizard /usr/bin/wizard
+
 clean:
-	@echo "  Cleaning build artifacts..."
-	@$(MAKE) -C $(OA_DIR) clean || true
-	@rm -rf $(OA_BUILD_DIR)
-	@rm -f /tmp/oa-remaster.json /tmp/sysinstall.json /tmp/coa/finalize-plan.json
-	@rm -f $(PACKAGES)
-	@rm -rf docs/man docs/completion docs/md
-
-.PHONY: all build_oa build_coa docs package clean
-
-# Standalone x86_64 bundle; does not install anything on the build host.
-appimage:
-	@bash packaging/appimage/build.sh
-
-.PHONY: appimage
-
-# Replicate upload/sourceforge to upload/penguins-eggs.net converting README.md to README.html
-sync-upload:
-	@bash upload/sync.sh
-
-.PHONY: sync-upload
+	rm -f eggs chef wizard eggs-setup eggs-setup-*
+	rm -f $(PAYLOAD_DIR)/eggs $(PAYLOAD_DIR)/chef $(PAYLOAD_DIR)/wizard
+	rm -rf $(DIST_DIR)

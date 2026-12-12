@@ -1,0 +1,32 @@
+version: 1
+name: colibri
+description: Lightweight XFCE desktop with LightDM and Whisker Menu
+hostname: colibri
+
+include:
+  - ../../base/base.yaml
+  - ../../dm/lightdm.yaml
+  - ../../de/xfce4.yaml
+
+sysroot: sysroot
+
+profiles:
+  debian:
+    packages:
+      - xfce4-whiskermenu-plugin
+      - xfce4-pulseaudio-plugin
+
+  archlinux:
+    packages:
+      - xfce4-whiskermenu-plugin
+      - xfce4-pulseaudio-plugin
+
+  fedora:
+    packages:
+      - xfce4-whiskermenu-plugin
+      - xfce4-pulseaudio-plugin
+
+  opensuse:
+    packages:
+      - xfce4-whiskermenu-plugin
+      - xfce4-pulseaudio-plugin

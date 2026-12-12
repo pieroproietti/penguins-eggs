@@ -1,0 +1,36 @@
+version: 1
+name: albatros
+description: "Albatros costume: KDE Plasma desktop with SDDM and KDE utilities"
+hostname: albatros
+
+include:
+  - ../../base/base.yaml
+  - ../../dm/sddm.yaml
+  - ../../de/plasma.yaml
+
+sysroot: sysroot
+
+profiles:
+  debian:
+    packages:
+      - ark
+      - kcalc
+      - kate
+
+  archlinux:
+    packages:
+      - ark
+      - kcalc
+      - kate
+
+  fedora:
+    packages:
+      - ark
+      - kcalc
+      - kate
+
+  opensuse:
+    packages:
+      - ark
+      - kcalc
+      - kate
