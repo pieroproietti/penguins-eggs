@@ -1,4 +1,4 @@
-# penguins-eggs — Branch `devel` (Architettura Modulare)
+# penguins-eggs
 
 [![country](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpenguins-eggs.net%2Fapi%2Fcensus&query=%24.total_countries&label=country&color=orange)](https://penguins-eggs.net/api/census#country)
 [![distro](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpenguins-eggs.net%2Fapi%2Fcensus&query=%24.total_distros&label=distro&color=blueviolet)](https://penguins-eggs.net/api/census#distro)
@@ -7,9 +7,9 @@
 [![recent-events](https://img.shields.io/badge/recent-events-informational)](https://penguins-eggs.net/api/census#recent-events)
 [![donate](https://img.shields.io/badge/Donate-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/penguinseggs)
 
-Questo branch ospita la riscrittura modulare e minimale del motore di **penguins-eggs** (nome interno dell'architettura: *penguins-cells*).
+Questa è la terza riscrittura totale del motore di **penguins-eggs**.
 
-L'obiettivo è ripartire da una base pulita in Go puro (zero dipendenze esterne), lasciando il branch `main` intatto in produzione e usandolo come "cava di pezzi collaudati" (mount/umount, parametri `mksquashfs` e `xorriso`, partizionamento UEFI/BIOS) da trapiantare un mattoncino alla volta solo quando servono.
+L'obiettivo è ripartire da una base pulita in Go puro e con zero dipendenze esterne.
 
 ---
 
@@ -32,6 +32,9 @@ Invece di ramificare il codice per singola distribuzione con lunghe catene di `i
    - `archiso` (Arch Linux e derivate dirette)
    - `alpine` (`mkinitfs` Alpine Linux)
    - `dracut` (Fedora, openSUSE, Garuda e sistemi `dmsquash-live`)
+
+3. **Selinux**
+Su fedora e famiglia, la presenza di Selinux ci costringe ad aggiungere un meccanismo per il ripristino.
 
 ### Ordine di priorità nel rilevamento
 
