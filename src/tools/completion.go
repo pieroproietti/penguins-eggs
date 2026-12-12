@@ -221,7 +221,7 @@ _eggs_completions() {
                     COMPREPLY=( $(compgen -W "--clean --host --dest --prefix --help -h" -- "${cur}") )
                     ;;
                 pkg)
-                    COMPREPLY=( $(compgen -W "--clean --host --dest --bin --help -h" -- "${cur}") )
+                    COMPREPLY=( $(compgen -W "--all -a --clean --host --dest --bin --help -h" -- "${cur}") )
                     ;;
                 log)
                     COMPREPLY=( $(compgen -W "--user -u --ip -i --dir -d --help -h" -- "${cur}") )
@@ -373,7 +373,7 @@ _eggs() {
             else
                 case "${words[3]}" in
                     iso) _arguments '--clean[Remove previous matching ISOs]' '--host[Remote SSH host]:host:' '--dest[Remote destination]:dir:' '--prefix[Custom ISO prefix]:prefix:' ;;
-                    pkg) _arguments '--clean[Remove previous packages]' '--host[Remote SSH host]:host:' '--dest[Remote destination]:dir:' '--bin[Local eggs-setup package or directory]:file:_files' ;;
+                    pkg) _arguments '--all[Export packages for all architectures]' '-a[Export packages for all architectures]' '--clean[Remove previous packages]' '--host[Remote SSH host]:host:' '--dest[Remote destination]:dir:' '--bin[Local eggs-setup package or directory]:file:_files' ;;
                     log) _arguments '--user[SSH user]:user:' '--ip[Remote IP]:ip:' '--dir[Remote directory]:dir:' ;;
                 esac
             fi
@@ -435,6 +435,11 @@ complete -c eggs -n "__fish_seen_subcommand_from detect status" -l json -d "Outp
 complete -c eggs -n "__fish_seen_subcommand_from tools; and not __fish_seen_subcommand_from clean grub40 repo skel" -a "clean grub40 repo skel"
 complete -c eggs -n "__fish_seen_subcommand_from repo" -a "add rm"
 complete -c eggs -n "__fish_seen_subcommand_from export; and not __fish_seen_subcommand_from iso pkg log" -a "iso pkg log"
+complete -c eggs -n "__fish_seen_subcommand_from export; and __fish_seen_subcommand_from pkg" -l all -s a -d "Export eggs-setup packages for all architectures"
+complete -c eggs -n "__fish_seen_subcommand_from export; and __fish_seen_subcommand_from iso pkg" -l clean -d "Remove previous artifacts on remote server"
+complete -c eggs -n "__fish_seen_subcommand_from export; and __fish_seen_subcommand_from iso pkg" -l host -r -d "Remote SSH user@host"
+complete -c eggs -n "__fish_seen_subcommand_from export; and __fish_seen_subcommand_from iso pkg" -l dest -r -d "Remote destination directory"
+complete -c eggs -n "__fish_seen_subcommand_from export; and __fish_seen_subcommand_from pkg" -l bin -r -F -d "Local eggs-setup package or directory"
 complete -c eggs -n "__fish_seen_subcommand_from mcp; and not __fish_seen_subcommand_from start stop status enable disable" -a "start stop status enable disable"
 complete -c eggs -n "__fish_seen_subcommand_from sysinstall; and not __fish_seen_subcommand_from auto calamares krill" -a "auto calamares krill"
 

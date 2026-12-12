@@ -286,6 +286,67 @@ func TestResolveAndExportSetupPackage(t *testing.T) {
 			t.Errorf("log chiamate ssh/scp non deve trasferire i tre binari separati (%q):\n%s", forbidden, calls)
 		}
 	}
+
+	// 7. Risoluzione ed export multi-architettura (eggs export pkg --all)
+	allDir := t.TempDir()
+	for _, name := range []string{
+		"eggs-setup-amd64",
+		"eggs-setup-arm64",
+		"eggs-setup-riscv64",
+		"eggs-setup",              // non deve duplicare il binario senza suffisso arch
+		"eggs-setup-amd64.sha256", // i file ausiliari con estensione devono essere ignorati
+	} {
+		if err := os.WriteFile(filepath.Join(allDir, name), []byte("pkg-"+name), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	allTargets, err := resolveAllSetupPackages(allDir)
+	if err != nil {
+		t.Fatalf("resolveAllSetupPackages(allDir) fallita: %v", err)
+	}
+	wantNames := []string{"eggs-setup-amd64", "eggs-setup-arm64", "eggs-setup-riscv64"}
+	if len(allTargets) != len(wantNames) {
+		t.Fatalf("len(allTargets) = %d (%+v), attesi %d (%v)", len(allTargets), allTargets, len(wantNames), wantNames)
+	}
+	for i, want := range wantNames {
+		if allTargets[i].Name != want {
+			t.Errorf("allTargets[%d].Name = %q, atteso %q", i, allTargets[i].Name, want)
+		}
+	}
+
+	if _, err := resolveAllSetupPackages(emptyDir); err == nil {
+		t.Fatal("resolveAllSetupPackages su directory priva di eggs-setup-* doveva fallire")
+	}
+	if _, err := resolveAllSetupPackages(setupPath); err == nil {
+		t.Fatal("resolveAllSetupPackages su singolo file --bin doveva fallire")
+	}
+
+	allLogFile := filepath.Join(t.TempDir(), "calls-all.log")
+	allMockScript := "#!/bin/sh\nprintf '%s %s\\n' \"$(basename \"$0\")\" \"$*\" >> " + allLogFile + "\n"
+	for _, tool := range []string{"ssh", "scp"} {
+		if err := os.WriteFile(filepath.Join(mockBin, tool), []byte(allMockScript), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code := dispatch([]string{"export", "pkg", "--all", "--clean", "--bin", allDir}); code != 0 {
+		t.Fatalf("dispatch(export pkg --all --clean --bin ...) = %d, atteso 0", code)
+	}
+	rawAllLog, err := os.ReadFile(allLogFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allCalls := string(rawAllLog)
+	for _, expected := range []string{
+		"root@192.168.1.2:/eggs/eggs-setup-amd64",
+		"root@192.168.1.2:/eggs/eggs-setup-arm64",
+		"root@192.168.1.2:/eggs/eggs-setup-riscv64",
+		"chmod 0755 /eggs/eggs-setup-amd64 /eggs/eggs-setup-arm64 /eggs/eggs-setup-riscv64",
+	} {
+		if !containsSubstring(allCalls, expected) {
+			t.Errorf("log chiamate ssh/scp (--all) non contiene %q:\n%s", expected, allCalls)
+		}
+	}
 }
 
 func containsSubstring(s, sub string) bool {

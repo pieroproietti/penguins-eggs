@@ -141,6 +141,9 @@ func TestBashCompletionScriptExecution(t *testing.T) {
 	if got := runComplete("eggs", "export", ""); !strings.Contains(got, "iso") || !strings.Contains(got, "pkg") || !strings.Contains(got, "log") {
 		t.Errorf("completion 'eggs export' incompleta: %q", got)
 	}
+	if got := runComplete("eggs", "export", "pkg", "--"); !strings.Contains(got, "--all") || !strings.Contains(got, "--clean") || !strings.Contains(got, "--bin") {
+		t.Errorf("completion 'eggs export pkg --' non contiene --all/--clean/--bin: %q", got)
+	}
 	if got := runComplete("eggs", "mcp", ""); !strings.Contains(got, "start") || !strings.Contains(got, "enable") {
 		t.Errorf("completion 'eggs mcp' incompleta: %q", got)
 	}

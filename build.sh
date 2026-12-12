@@ -1,3 +1,4 @@
 #!/usr/bin/env bash
+rm ./eggs-setup*
 make release
-./eggs-setup
+sudo ./dist/eggs-setup-amd64

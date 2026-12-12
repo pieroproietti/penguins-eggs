@@ -179,6 +179,7 @@ func (s *Server) handleToolsList(id interface{}) {
 				Properties: map[string]Property{
 					"target": {Type: "string", Description: "Export target: iso, pkg, or log", Enum: []string{"iso", "pkg", "log"}},
 					"clean":  {Type: "boolean", Description: "Clean previous artifacts on remote server first"},
+					"all":    {Type: "boolean", Description: "Export eggs-setup packages for all available architectures (pkg target only)"},
 				},
 				Required: []string{"target"},
 			},
@@ -296,6 +297,9 @@ func (s *Server) handleToolCall(id interface{}, rawParams json.RawMessage) {
 		args = []string{"export", target}
 		if cl, _ := params.Arguments["clean"].(bool); cl {
 			args = append(args, "--clean")
+		}
+		if all, _ := params.Arguments["all"].(bool); all && target == "pkg" {
+			args = append(args, "--all")
 		}
 
 	case "eggs_tools":
