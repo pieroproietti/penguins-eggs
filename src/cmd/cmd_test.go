@@ -71,13 +71,16 @@ func TestDispatchSubcommands(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(tmpRoot, "usr/share/bash-completion/completions/eggs")); err != nil {
 		t.Fatalf("file bash completion non installato: %v", err)
 	}
-	for _, toolSub := range []string{"clean", "grub40", "repo", "skel"} {
+	for _, toolSub := range []string{"clean", "grub40", "skel"} {
 		if code := dispatch([]string{"tools", toolSub, "--help"}); code != 0 {
 			t.Fatalf("dispatch(tools %s --help) = %d, atteso 0", toolSub, code)
 		}
 	}
 	if code := dispatch([]string{"tools", "build"}); code != 2 {
 		t.Fatalf("dispatch(tools build) doveva essere rimosso (exit 2), got %d", code)
+	}
+	if code := dispatch([]string{"tools", "repo"}); code != 2 {
+		t.Fatalf("dispatch(tools repo) doveva essere rimosso (exit 2), got %d", code)
 	}
 	if code := dispatch([]string{"remaster"}); code != 2 {
 		t.Fatalf("dispatch(remaster) doveva essere rimosso (exit 2), got %d", code)

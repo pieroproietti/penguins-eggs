@@ -248,7 +248,7 @@ _eggs_completions() {
                 if [[ "${cur}" == -* ]]; then
                     COMPREPLY=( $(compgen -W "--help -h" -- "${cur}") )
                 else
-                    COMPREPLY=( $(compgen -W "clean grub40 repo skel" -- "${cur}") )
+                    COMPREPLY=( $(compgen -W "clean grub40 skel" -- "${cur}") )
                 fi
                 return 0
             fi
@@ -261,13 +261,6 @@ _eggs_completions() {
                         COMPREPLY=( $(compgen -W "--write -w --help -h" -- "${cur}") )
                     else
                         _eggs_complete_isos "${cur}"
-                    fi
-                    ;;
-                repo)
-                    if [[ "${cur}" == -* ]]; then
-                        COMPREPLY=( $(compgen -W "--help -h" -- "${cur}") )
-                    else
-                        COMPREPLY=( $(compgen -W "add rm" -- "${cur}") )
                     fi
                     ;;
                 skel)
@@ -382,12 +375,11 @@ _eggs() {
             ;;
         tools)
             if (( CURRENT == 3 )); then
-                _values 'tools subcommand' clean grub40 repo skel
+                _values 'tools subcommand' clean grub40 skel
             else
                 case "${words[3]}" in
                     clean) _arguments '--verbose[Verbose output]' '-v[Verbose output]' ;;
                     grub40) _arguments '--write[Write to /etc/grub.d/40_custom]' '-w[Write to 40_custom]' '*:iso:_files -g "*.iso"' ;;
-                    repo) _values 'repo action' add rm ;;
                     skel) _arguments '--user[Source desktop user]:user:_users' '-u[Source desktop user]:user:_users' ;;
                 esac
             fi
@@ -415,7 +407,7 @@ complete -c eggs -n "__fish_use_subcommand" -a "krill" -d "Launch Krill TUI inst
 complete -c eggs -n "__fish_use_subcommand" -a "mcp" -d "MCP server management"
 complete -c eggs -n "__fish_use_subcommand" -a "produce" -d "Start a system remastering"
 complete -c eggs -n "__fish_use_subcommand" -a "sysinstall" -d "Launch the system installer"
-complete -c eggs -n "__fish_use_subcommand" -a "tools" -d "Maintenance and packaging tools"
+complete -c eggs -n "__fish_use_subcommand" -a "tools" -d "Useful tools for maintenance and system management"
 complete -c eggs -n "__fish_use_subcommand" -a "version" -d "Print version"
 
 # Subcommands
@@ -426,8 +418,7 @@ complete -c eggs -n "__fish_seen_subcommand_from config" -l show -d "Print curre
 complete -c eggs -n "__fish_seen_subcommand_from config" -l json -d "Print current configuration as JSON"
 complete -c eggs -n "__fish_seen_subcommand_from config" -l set -r -d "Set key=value non-interactively"
 complete -c eggs -n "__fish_seen_subcommand_from detect status" -l json -d "Output diagnostics as JSON"
-complete -c eggs -n "__fish_seen_subcommand_from tools; and not __fish_seen_subcommand_from clean grub40 repo skel" -a "clean grub40 repo skel"
-complete -c eggs -n "__fish_seen_subcommand_from repo" -a "add rm"
+complete -c eggs -n "__fish_seen_subcommand_from tools; and not __fish_seen_subcommand_from clean grub40 skel" -a "clean grub40 skel"
 complete -c eggs -n "__fish_seen_subcommand_from export; and not __fish_seen_subcommand_from iso pkg log" -a "iso pkg log"
 complete -c eggs -n "__fish_seen_subcommand_from export; and __fish_seen_subcommand_from pkg" -l all -s a -d "Export eggs-setup packages for all architectures"
 complete -c eggs -n "__fish_seen_subcommand_from export; and __fish_seen_subcommand_from iso pkg" -l clean -d "Remove previous artifacts on remote server"
@@ -455,8 +446,7 @@ complete -c eggs -n "__fish_seen_subcommand_from sysinstall krill" -l dry-run -d
 `
 }
 
-// WriteShellCompletions scrive gli script di completamento (bash, zsh, fish) sotto rootDir
-// (es. "/" per l'installazione di sistema o stageDir durante 'eggs tools build').
+// WriteShellCompletions scrive gli script di completamento (bash, zsh, fish) sotto rootDir.
 func WriteShellCompletions(rootDir string) error {
 	targets := []struct {
 		relPath string

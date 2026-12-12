@@ -22,6 +22,7 @@ Invece di ramificare il codice per singola distribuzione con lunghe catene di `i
    - `pacman` (Arch Linux, Manjaro, CachyOS, Garuda, BigLinux)
    - `dnf` (Fedora, RHEL, Rocky, AlmaLinux)
    - `zypper` (openSUSE Tumbleweed / Leap)
+   - `apk` (Alpine Linux)
 
 2. **`InitramfsDriver`** — Come si costruisce l'initramfs live e con quali parametri fa il boot (`BootParams`):
    - `openkylin` (`update-initramfs` con hook UKUI/Kylin)
@@ -29,7 +30,8 @@ Invece di ramificare il codice per singola distribuzione con lunghe catene di `i
    - `live-boot` (Debian, Devuan)
    - `miso` (Manjaro)
    - `archiso` (Arch Linux e derivate dirette)
-   - `dracut` (Fedora, openSUSE e sistemi `dmsquash-live`)
+   - `alpine` (`mkinitfs` Alpine Linux)
+   - `dracut` (Fedora, openSUSE, Garuda e sistemi `dmsquash-live`)
 
 ### Ordine di priorità nel rilevamento
 
@@ -38,6 +40,7 @@ Alcune derivate contengono anche file della distribuzione madre (es. Ubuntu e op
 ```text
 openkylin ──▶ casper ──▶ live-boot
 miso      ──▶ archiso
+alpine
 dracut
 ```
 
@@ -53,53 +56,63 @@ In questo modo basta l'ordine della lista passata a `DetectProfile` per intercet
 │   ├── STEP1.md                     # Filo di Arianna Stadio 1: i due assi ortogonali e priorità driver
 │   ├── STEP2.md                     # Filo di Arianna Stadio 2: Go puro, sicurezza Eternit, OverlayFS, ISO
 │   └── STEP3.md                     # Filo di Arianna Stadio 3: pipeline produce, utenti/$6$, bootloader e boot Debian
+├── build.sh                         # Build release multi-arch e installazione locale di eggs-setup
 ├── go.mod
 ├── LICENSE
+├── Makefile                         # Build statica (eggs, chef, wizard) e packaging auto-contenuto eggs-setup
+├── MAPPA.md                         # Mappa completa dei package e grafo delle dipendenze interne
 ├── README.md
 ├── testdata/
 │   └── roots/                       # 9 profili filesystem simulati (arch, debian, devuan, fedora, garuda, manjaro, openkylin, opensuse, ubuntu)
 └── src/
-    ├── cmd/                         # Comandi CLI di eggs (main, detect, produce, sysinstall, ecc.)
+    ├── cmd/                         # Comandi CLI di eggs (main, detect, produce, sysinstall, config, export, tools, ...)
     │   ├── chef/                    # Entrypoint CLI autonomo per l'eseguibile indipendente `chef`
-    │   └── wizard/                  # Entrypoint CLI autonomo per il frontend TUI indipendente `wizard`
-    ├── wizard/                      # Plancia TUI pure-Go per `eggs produce` (via os/exec, zero CGO)
+    │   ├── wizard/                  # Entrypoint CLI autonomo per il frontend TUI indipendente `wizard`
+    │   └── eggs-setup/              # Installer statico auto-contenuto (go:embed di eggs, chef, wizard + completion)
+    ├── wizard/                      # Plancia TUI pure-Go per `eggs produce` (via os/exec, zero dipendenze interne)
     │   ├── wizard.go                # Schermata unica Bubble Tea (header detect, form produce e anteprima CLI)
     │   └── runner.go                # Esecutore os/exec con elevazione sudo/pkexec e streaming log live
-    ├── chef/                        # Motore delle ricette YAML dichiarative (penguins-chef, disaccoppiato da ovary/krill)
-    │   ├── types.go                 # Modello ricette, ingredienti/step, variabili, JSON e validazione
-    │   ├── yaml.go                  # Parser YAML pure-Go zero-dependency
-    │   ├── loader.go                # Caricamento ricette locali, /etc/penguins-chef/recipes e repo Git/HTTP
-    │   ├── engine.go                # Esecuzione sequenziale e idempotente su host o target --root
-    │   └── completion.go            # Autocompletamento shell (bash, zsh, fish) e installazione di sistema
+    ├── chef/                        # Motore dichiarativo delle ricette YAML (penguins-chef, disaccoppiato da ovary/krill)
+    │   ├── cmd/                     # Comandi CLI Cobra (`cook`, `export`, `completion`, `version`, `gen-docs`)
+    │   ├── pkg/
+    │   │   ├── chef/                # Risoluzione catalogo ricette e clone/pull repository Git (`~/.chef`)
+    │   │   ├── distro/              # Rilevamento famiglia distribuzione tramite `sys.ReadOSRelease`
+    │   │   ├── provision/           # Modello YAML, pianificazione step, backend pacchetti e sync `sysroot`
+    │   │   ├── tui/                 # Selettore interattivo ricette Bubble Tea
+    │   │   └── utils/               # Runner comandi e logging tecnico
+    │   └── recipes/                 # Ricette YAML e overlay sysroot (base, costumes, de, dm, development, ...)
     ├── ovary/                       # Tutto ciò che "cova" e crea la ISO
     │   ├── ovary.go                 # Flusso principale dei 7 step (Preflight, Produce, Destroy)
+    │   ├── naming.go                # Naming deterministico ISO, VolID dinamico e pattern di ricerca
     │   ├── prerequisites.go         # Verifica e auto-installazione guidata ([S/n] o -y) dei pacchetti mancanti
     │   ├── squashfs.go              # Creazione filesystem.squashfs (zstd/xz/gzip)
-    │   ├── bootloader.go            # GRUB / EFI / ISOLINUX ed efi.img FAT per la ISO
+    │   ├── bootloader.go            # GRUB / EFI / ISOLINUX, UUID .disk/id ed efi.img FAT per la ISO
     │   ├── xorriso.go               # Impacchettamento finale della ISO ibrida BIOS/UEFI
     │   ├── bleach.go                # Sanitizzazione sistema, excludes.list, utente live e autologin
     │   └── luks.go                  # Cifratura LUKS2 / BELL (--crypted) per live-boot
     ├── krill/                       # Tutto l'installer (TUI, unattended e Calamares)
-    │   ├── krill.go                 # Orchestratore dell'installazione su disco
+    │   ├── krill.go                 # Orchestratore dell'installazione su disco e invio census sysinstall
     │   ├── disks.go                 # Rilevamento dischi e partizionamento GPT/MBR
     │   ├── finalizer.go             # Initramfs, pulizia artefatti live e bootloader sul sistema installato
-    │   ├── tui.go                   # Interfaccia a terminale interattiva di Krill
-    │   ├── calamares.go             # Generatore config Calamares
-    │   ├── live.go                  # Rilevamento ambiente live e metadati
+    │   ├── tui.go                   # Interfaccia a terminale Bubble Tea e modalità unattended di Krill
+    │   ├── calamares.go             # Generatore dinamico configurazione e branding Calamares 3.2/3.3
+    │   ├── live.go                  # Rilevamento ambiente live, SquashFS sorgente e metadati live.conf
     │   ├── live_provision.go        # Allestimento binario eggs e launcher desktop in liveroot
     │   └── selinux_kamikaze.go      # Ripristino e relabeling SELinux post-installazione
     ├── detect/                      # Gli "occhi" del sistema (PackageManager, InitramfsDriver, SELinux)
     │   ├── profile.go               # Interfacce e DetectProfile
-    │   ├── pkg_{apt,pacman,dnf,zypper}.go
-    │   ├── init_{liveboot,casper,openkylin,archiso,miso,mkinitcpio,dracut}.go
+    │   ├── pkg_{apt,pacman,dnf,zypper,apk}.go
+    │   ├── init_{liveboot,casper,openkylin,archiso,miso,mkinitcpio,alpine,dracut}.go
     │   └── selinux.go               # Rilevamento SELinux universale
     ├── sys/                         # Utility pure di basso livello
     │   ├── mounts.go                # Bootstrap OverlayFS di liveroot e guardia Eternit
-    │   └── exec.go                  # Esecuzione host/chroot, copia file, rilevamento kernel e crypt $6$
-    ├── config/                      # Gestione configurazione /etc/penguins-eggs.d
+    │   ├── exec.go                  # Esecuzione host/chroot, copia file, rilevamento kernel e crypt $6$
+    │   ├── os_release.go            # Parser centralizzato /etc/os-release e famiglie distro
+    │   └── live_medium.go           # Rilevamento dinamico mountpoint del supporto live e SquashFS
+    ├── config/                      # Gestione configurazione /etc/penguins-eggs.d (`config.go`)
     ├── census/                      # Telemetria anonima (remaster/sysinstall), lineage parent_id e opt-out --anonymous
-    ├── tools/                       # Strumenti di manutenzione (clean, repo, skel, grub40, completion)
-    └── mcp/                         # Server Model Context Protocol integrato
+    ├── tools/                       # Strumenti di manutenzione e completion (`clean.go`, `skel.go`, `grub40.go`, `completion.go`)
+    └── mcp/                         # Server JSON-RPC Model Context Protocol integrato (`server.go`, `manager.go`, `types.go`)
 ```
 
 ---
@@ -129,14 +142,14 @@ Verificare il piano di rimasterizzazione (`--dry-run`), controllare i prerequisi
 
 ```bash
 make                        # Compila i binari statici indipendenti ./eggs, ./chef e ./wizard (CGO_ENABLED=0)
-make build-all              # Cross-compila eggs, chef e wizard statici per linux/amd64, linux/arm64 e linux/riscv64
+make setup                  # Genera l'installer statico auto-contenuto ./eggs-setup-<ver>-<arch> (e ./eggs-setup)
+make release                # Genera in dist/ gli installer eggs-setup-<ver>-{amd64,arm64,riscv64}
 ./eggs prerequisites
 ./eggs produce --dry-run
 sudo ./eggs produce         # Chiede conferma [S/n] se mancano pacchetti
 sudo ./eggs produce -y      # Non interattivo (ideale per VM vergini e CI)
-./chef list --json          # Elenca le ricette YAML disponibili in formato JSON
-./chef cook <ricetta> --dry-run
-./wizard                    # Avvia il frontend TUI autonomo per eggs
+./chef cook --dry-run base  # Valida il piano di provisioning di una ricetta YAML
+./wizard                    # Avvia il frontend TUI autonomo per eggs produce
 ```
 
 Eseguire la suite di test su tutte le distribuzioni simulate e verificare la pulizia statica:

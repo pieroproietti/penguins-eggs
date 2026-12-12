@@ -74,27 +74,6 @@ func runTools(args []string) int {
 		}
 		return 0
 
-	case "repo":
-		fs := flag.NewFlagSet("tools repo", flag.ContinueOnError)
-		fs.Usage = func() {
-			fmt.Println("Usage:\n  sudo eggs tools repo <add|rm>\n\nAdds or removes the official penguins-eggs repository.")
-		}
-		if err := fs.Parse(rest); err != nil {
-			if err == flag.ErrHelp {
-				return 0
-			}
-			return 2
-		}
-		if fs.NArg() < 1 {
-			fs.Usage()
-			return 2
-		}
-		if err := tools.ConfigureRepo(fs.Arg(0), os.Stdout); err != nil {
-			fmt.Fprintf(os.Stderr, "Errore tools repo: %v\n", err)
-			return 1
-		}
-		return 0
-
 	case "skel":
 		fs := flag.NewFlagSet("tools skel", flag.ContinueOnError)
 		userFlag := fs.String("user", "", "Source desktop user (default: SUDO_USER)")
@@ -135,6 +114,5 @@ Usage:
 Available Commands:
   clean       Log rotation, package manager cache cleanup, and host system remnants
   grub40      Generate GRUB configuration to boot ANY ISO via loopback
-  repo        Adds or removes the official penguins-eggs repository
   skel        Create /etc/skel based on the current user's configurations`)
 }

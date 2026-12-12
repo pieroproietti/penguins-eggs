@@ -155,9 +155,6 @@ func TestBashCompletionScriptExecution(t *testing.T) {
 	if got := runComplete("eggs", "tools", "gr"); !strings.Contains(got, "grub40") {
 		t.Errorf("completion 'eggs tools gr' non contiene grub40: %q", got)
 	}
-	if got := runComplete("eggs", "tools", "repo", ""); !strings.Contains(got, "add") || !strings.Contains(got, "rm") {
-		t.Errorf("completion 'eggs tools repo' non contiene add/rm: %q", got)
-	}
 	if got := runComplete("eggs", "export", ""); !strings.Contains(got, "iso") || !strings.Contains(got, "pkg") || !strings.Contains(got, "log") {
 		t.Errorf("completion 'eggs export' incompleta: %q", got)
 	}
@@ -199,8 +196,8 @@ func TestBashCompletionScriptExecution(t *testing.T) {
 	if got := runComplete("eggs", "produce", "--compression", ""); !strings.Contains(got, "zstd") || !strings.Contains(got, "xz") {
 		t.Errorf("completion '--compression' non contiene zstd/xz: %q", got)
 	}
-	if got := runComplete("eggs", "tools", ""); strings.Contains(got, "build") {
-		t.Errorf("completion 'eggs tools' non deve più contenere 'build': %q", got)
+	if got := runComplete("eggs", "tools", ""); strings.Contains(got, "build") || strings.Contains(got, "repo") {
+		t.Errorf("completion 'eggs tools' non deve più contenere 'build' né 'repo': %q", got)
 	}
 	if got := runComplete("eggs", "sysinstall", "krill", "--fstype", ""); !strings.Contains(got, "btrfs") || !strings.Contains(got, "ext4") {
 		t.Errorf("completion '--fstype' non contiene btrfs/ext4: %q", got)

@@ -186,11 +186,11 @@ func (s *Server) handleToolsList(id interface{}) {
 		},
 		{
 			Name:        "eggs_tools",
-			Description: "Execute penguins-eggs system utilities: clean, grub40, repo, skel (eggs tools)",
+			Description: "Execute penguins-eggs system utilities: clean, grub40, skel (eggs tools)",
 			InputSchema: InputSchema{
 				Type: "object",
 				Properties: map[string]Property{
-					"tool": {Type: "string", Description: "Subcommand: clean, grub40, repo, skel", Enum: []string{"clean", "grub40", "repo", "skel"}},
+					"tool": {Type: "string", Description: "Subcommand: clean, grub40, skel", Enum: []string{"clean", "grub40", "skel"}},
 					"args": {Type: "string", Description: "Space-separated extra arguments for the tool"},
 				},
 				Required: []string{"tool"},
