@@ -443,11 +443,9 @@ jobs:
           VM_USER: ${{ env.VM_USER }}
           VM_IP: ${{ env.VM_IP }}
           PVE_PASS: ${{ env.PVE_PASS }}
-          PVE_USER: ${{ env.PVE_USER }}
-          PVE_HOST: ${{ env.PVE_HOST }}
         run: |
           sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${VM_USER}@${VM_IP}" \
-            "VM_PASS='$VM_PASS' VM_USER='$VM_USER' PVE_PASS='$PVE_PASS' PVE_USER='$PVE_USER' PVE_HOST='$PVE_HOST' sh -s" << 'EOF'
+            "VM_PASS='$VM_PASS' VM_USER='$VM_USER' PVE_PASS='$PVE_PASS' sh -s" << 'EOF'
           set -eu
 
           run_sudo() {
@@ -485,12 +483,12 @@ jobs:
           echo "💿 Creazione Live ISO (sudo eggs produce -y)..."
           run_sudo eggs produce -y
 
-          echo "🚀 Configurazione SSH ed Export ISO verso Proxmox (${PVE_USER}@${PVE_HOST})..."
+          echo "🚀 Configurazione SSH ed Export ISO verso Proxmox..."
           mkdir -p "/home/${VM_USER}/.ssh"
           printf 'Host *\n    StrictHostKeyChecking no\n    UserKnownHostsFile /dev/null\n' > "/home/${VM_USER}/.ssh/config"
           chmod 600 "/home/${VM_USER}/.ssh/config"
 
-          SSHPASS="$PVE_PASS" sshpass -e eggs export iso --clean --host "${PVE_USER}@${PVE_HOST}"
+          SSHPASS="$PVE_PASS" sshpass -e eggs export iso --clean
 
           echo "🧹 Pulizia finale nido post-export (sudo eggs destroy)..."
           run_sudo eggs destroy
