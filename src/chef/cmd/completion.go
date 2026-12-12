@@ -22,10 +22,36 @@ func completionCmd() *cobra.Command {
 	var rootDir string
 
 	cmd := &cobra.Command{
-		Use:       "completion [bash|zsh|fish|powershell]",
-		Short:     "Generate or install shell autocompletion scripts for chef",
-		ValidArgs: []string{"bash", "zsh", "fish", "powershell"},
-		Args:      cobra.MaximumNArgs(1),
+		Use:   "completion [bash|zsh|fish|powershell]",
+		Short: "Generate or install shell autocompletion scripts for chef",
+		Long: `Generate shell autocompletion scripts for chef (bash, zsh, fish, powershell),
+or install them system-wide under /usr/share/ using --install.`,
+		Example: `  # Enable immediately in the current Bash session:
+  source <(chef completion bash)
+
+  # Enable immediately in the current Zsh session:
+  source <(chef completion zsh)
+
+  # Enable immediately in the current Fish session:
+  chef completion fish | source
+
+  # Install completions system-wide for Bash, Zsh, and Fish:
+  sudo chef completion --install
+
+  # Install completion system-wide for a single shell:
+  sudo chef completion --install bash`,
+		Args: cobra.MaximumNArgs(1),
+		ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+			if len(args) > 0 {
+				return nil, cobra.ShellCompDirectiveNoFileComp
+			}
+			return []string{
+				"bash\tGenerate Bash completion script",
+				"zsh\tGenerate Zsh completion script",
+				"fish\tGenerate Fish completion script",
+				"powershell\tGenerate PowerShell completion script",
+			}, cobra.ShellCompDirectiveNoFileComp
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			shellArg := ""
 			if len(args) > 0 {
@@ -57,6 +83,7 @@ func completionCmd() *cobra.Command {
 
 	cmd.Flags().BoolVar(&installSys, "install", false, "Install completion scripts system-wide under /usr/share/")
 	cmd.Flags().StringVar(&rootDir, "root", "/", "Target root directory when using --install")
+	_ = cmd.MarkFlagDirname("root")
 
 	return cmd
 }

@@ -17,17 +17,13 @@ if [ "$(id -u)" -eq 0 ]; then
     install -m 0755 chef /usr/bin/chef
     install -m 0755 wizard /usr/bin/wizard
     /usr/bin/eggs completion --install
-    mkdir -p /usr/share/bash-completion/completions /usr/share/zsh/vendor-completions /usr/share/fish/vendor_completions.d
-    /usr/bin/chef completion bash > /usr/share/bash-completion/completions/chef
-    /usr/bin/chef completion zsh > /usr/share/zsh/vendor-completions/_chef
-    /usr/bin/chef completion fish > /usr/share/fish/vendor_completions.d/chef.fish
+    /usr/bin/chef completion --install
 else
     sudo install -m 0755 eggs /usr/bin/eggs
     sudo install -m 0755 chef /usr/bin/chef
     sudo install -m 0755 wizard /usr/bin/wizard
     sudo /usr/bin/eggs completion --install
-    sudo mkdir -p /usr/share/bash-completion/completions /usr/share/zsh/vendor-completions /usr/share/fish/vendor_completions.d
-    sudo sh -c '/usr/bin/chef completion bash > /usr/share/bash-completion/completions/chef && /usr/bin/chef completion zsh > /usr/share/zsh/vendor-completions/_chef && /usr/bin/chef completion fish > /usr/share/fish/vendor_completions.d/chef.fish'
+    sudo /usr/bin/chef completion --install
 fi
 
 echo "==> Installato: $(/usr/bin/eggs version)"

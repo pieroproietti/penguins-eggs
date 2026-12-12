@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"penguins-eggs/src/chef/pkg/chef"
 	"penguins-eggs/src/chef/pkg/distro"
@@ -35,9 +36,10 @@ func cookCmd() *cobra.Command {
 	var repoURL, branch string
 
 	cmd := &cobra.Command{
-		Use:   "cook [recipe.yaml]",
-		Short: "Cook a recipe (automatically downloads recipes to ~/.chef if missing)",
-		Args:  cobra.MaximumNArgs(1),
+		Use:               "cook [recipe.yaml]",
+		Short:             "Cook a recipe (automatically downloads recipes to ~/.chef if missing)",
+		Args:              cobra.MaximumNArgs(1),
+		ValidArgsFunction: completeCookRecipes,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !dryRun && (family != "" || initSystem != "") {
 				return fmt.Errorf("--family and --init are only allowed with --dry-run")
@@ -191,7 +193,90 @@ func cookCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&repoURL, "url", "u", "", "URL of the chef repository")
 	cmd.Flags().StringVarP(&branch, "branch", "b", "", "Branch of the chef repository")
 
+	_ = cmd.MarkFlagDirname("sysroot")
+	_ = cmd.RegisterFlagCompletionFunc("family", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		return []string{
+			"debian\tDebian / Ubuntu family",
+			"devuan\tDevuan (sysvinit)",
+			"openkylin\tOpenKylin",
+			"archlinux\tArch Linux / Manjaro family",
+			"fedora\tFedora / RHEL family",
+			"opensuse\topenSUSE family",
+		}, cobra.ShellCompDirectiveNoFileComp
+	})
+	_ = cmd.RegisterFlagCompletionFunc("init", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		return []string{
+			"systemd\tsystemd service manager",
+			"sysvinit\tSysVinit scripts",
+			"openrc\tOpenRC init system",
+		}, cobra.ShellCompDirectiveNoFileComp
+	})
+
 	return cmd
+}
+
+func completeCookRecipes(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	if len(args) > 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	if strings.HasPrefix(toComplete, "./") || strings.HasPrefix(toComplete, "../") || strings.HasPrefix(toComplete, "/") {
+		return []string{"yaml", "yml"}, cobra.ShellCompDirectiveFilterFileExt
+	}
+
+	recipes, err := findRecipesFn()
+	if err != nil || len(recipes) == 0 {
+		return []string{"yaml", "yml"}, cobra.ShellCompDirectiveFilterFileExt
+	}
+
+	var absRoots []string
+	for _, d := range tui.DefaultRecipeDirs() {
+		if abs, err := filepath.Abs(d); err == nil {
+			absRoots = append(absRoots, abs)
+		}
+	}
+
+	seen := make(map[string]bool)
+	var suggestions []string
+	for _, r := range recipes {
+		key := recipeCompletionKey(r, absRoots)
+		if key == "" || seen[key] {
+			continue
+		}
+		if toComplete != "" && !strings.HasPrefix(key, toComplete) {
+			continue
+		}
+		seen[key] = true
+		if r.Desc != "" {
+			suggestions = append(suggestions, fmt.Sprintf("%s\t%s", key, r.Desc))
+		} else {
+			suggestions = append(suggestions, key)
+		}
+	}
+
+	if len(suggestions) == 0 {
+		return []string{"yaml", "yml"}, cobra.ShellCompDirectiveFilterFileExt
+	}
+	return suggestions, cobra.ShellCompDirectiveNoFileComp
+}
+
+func recipeCompletionKey(r tui.RecipeItem, absRoots []string) string {
+	for _, root := range absRoots {
+		rel, err := filepath.Rel(root, r.Path)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			continue
+		}
+		slashRel := filepath.ToSlash(rel)
+		noExt := strings.TrimSuffix(slashRel, filepath.Ext(slashRel))
+		parts := strings.Split(noExt, "/")
+		if len(parts) >= 3 && parts[len(parts)-1] == parts[len(parts)-2] {
+			return strings.Join(parts[:len(parts)-1], "/")
+		}
+		return noExt
+	}
+	if r.RelPath != "" {
+		return filepath.ToSlash(r.RelPath)
+	}
+	return r.Name
 }
 
 func resolveRecipePath(arg string) (string, bool) {
