@@ -25,6 +25,15 @@ func TestSimulatedProfiles(t *testing.T) {
 		wantKernelSub []string
 	}{
 		{
+			distro:        "alpine",
+			volID:         "ALPINE_3_21_0_NAKED",
+			wantPkg:       "apk",
+			wantInit:      "alpine",
+			wantLiveDir:   "live",
+			wantSquashFS:  "filesystem.squashfs",
+			wantKernelSub: []string{"modules=loop,squashfs,sd-mod,usb-storage", "alpinelivelabel=ALPINE_3_21_0_NAKED", "alpinelivesquashfs=/mnt/live/filesystem.squashfs"},
+		},
+		{
 			distro:        "arch",
 			volID:         "ARCH_NAKED",
 			wantPkg:       "pacman",
@@ -610,5 +619,111 @@ func TestOpenKylinBuildEnforcesBusyboxAndMostModulesDropin(t *testing.T) {
 	// Il drop-in temporaneo zz-eggs-live deve essere rimosso dopo la build
 	if _, err := os.Stat(filepath.Join(rootDir, "etc/initramfs-tools/conf.d/zz-eggs-live")); !os.IsNotExist(err) {
 		t.Errorf("zz-eggs-live non rimosso da liveroot dopo Build")
+	}
+}
+
+func TestAlpineDriverBuildOASidecarAndCleanup(t *testing.T) {
+	rootDir := t.TempDir()
+	outInitrd := filepath.Join(t.TempDir(), "isodir", "live", "initrd.img")
+
+	origInit := "#!/bin/sh\necho 'Alpine upstream init'\nrecovery_shell() {\n    echo 'dropping to emergency shell'\n    /bin/sh\n}\n"
+	origMkinitfsConf := "features=\"ata base ide scsi usb virtio ext4\"\n"
+
+	files := map[string]string{
+		"sbin/mkinitfs":                           "#!/bin/sh\n",
+		"usr/share/mkinitfs/initramfs-init":       origInit,
+		"etc/mkinitfs/mkinitfs.conf":              origMkinitfsConf,
+		"etc/mkinitfs/features.d/base.files":      "/bin/busybox\n",
+		"etc/mkinitfs/features.d/virtio.modules":  "kernel/drivers/virtio\n",
+		"etc/mkinitfs/features.d/squashfs.modules": "kernel/fs/squashfs\n",
+		"etc/mkinitfs/features.d/ext4.modules":    "kernel/fs/ext4\n",
+		"etc/mkinitfs/features.d/btrfs.modules":   "kernel/fs/btrfs\n",
+	}
+	for rel, content := range files {
+		full := filepath.Join(rootDir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	origExec := execInitramfsCmd
+	defer func() { execInitramfsCmd = origExec }()
+
+	var capturedInit, capturedLiveConf, capturedOAMods string
+	var capturedArgs []string
+	execInitramfsCmd = func(rDir string, name string, args ...string) error {
+		if name != "mkinitfs" {
+			t.Fatalf("binario inatteso %q, atteso mkinitfs", name)
+		}
+		capturedArgs = append([]string{}, args...)
+
+		rawCustomInit, err := os.ReadFile(filepath.Join(rDir, "tmp/initramfs-penguins-eggs-init"))
+		if err != nil {
+			t.Fatalf("custom init OA-SIDECAR mancante durante mkinitfs: %v", err)
+		}
+		capturedInit = string(rawCustomInit)
+
+		rawLiveConf, err := os.ReadFile(filepath.Join(rDir, "etc/mkinitfs/eggs-live.conf"))
+		if err != nil {
+			t.Fatalf("eggs-live.conf mancante durante mkinitfs: %v", err)
+		}
+		capturedLiveConf = string(rawLiveConf)
+
+		rawMods, err := os.ReadFile(filepath.Join(rDir, "etc/mkinitfs/features.d/oalive.modules"))
+		if err != nil {
+			t.Fatalf("oalive.modules mancante durante mkinitfs: %v", err)
+		}
+		capturedOAMods = string(rawMods)
+
+		return os.WriteFile(filepath.Join(rDir, "boot/eggs-initrd.img"), []byte("FAKE-ALPINE-INITRD"), 0644)
+	}
+
+	drv := &AlpineDriver{}
+	if err := drv.Build(rootDir, "6.12.13-0-lts", outInitrd); err != nil {
+		t.Fatalf("AlpineDriver.Build fallita: %v", err)
+	}
+
+	wantArgs := "-i /tmp/initramfs-penguins-eggs-init -c /etc/mkinitfs/eggs-live.conf -o /boot/eggs-initrd.img 6.12.13-0-lts"
+	if strings.Join(capturedArgs, " ") != wantArgs {
+		t.Fatalf("argomenti mkinitfs = %q, atteso %q", strings.Join(capturedArgs, " "), wantArgs)
+	}
+
+	for _, want := range []string{"[OA-SIDECAR]", "alpinelivelabel=*", "/sysroot/lib/live/mount", "switch_root -c /dev/console /sysroot /sbin/init"} {
+		if !strings.Contains(capturedInit, want) {
+			t.Errorf("custom init OA-SIDECAR privo di %q:\n%s", want, capturedInit)
+		}
+	}
+	for _, feat := range []string{"base", "virtio", "ext4", "btrfs", "squashfs", "oalive"} {
+		if !strings.Contains(capturedLiveConf, feat) {
+			t.Errorf("eggs-live.conf privo della feature %q: %s", feat, capturedLiveConf)
+		}
+	}
+	for _, mod := range []string{"kernel/fs/isofs", "kernel/fs/squashfs", "kernel/fs/overlayfs", "kernel/fs/loop"} {
+		if !strings.Contains(capturedOAMods, mod) {
+			t.Errorf("oalive.modules privo di %q: %s", mod, capturedOAMods)
+		}
+	}
+
+	// Verifica isolamento: initramfs-init e mkinitfs.conf originali intatti e tutti i temporanei rimossi
+	afterInit, _ := os.ReadFile(filepath.Join(rootDir, "usr/share/mkinitfs/initramfs-init"))
+	if string(afterInit) != origInit {
+		t.Errorf("initramfs-init originale modificato su disco!")
+	}
+	afterConf, _ := os.ReadFile(filepath.Join(rootDir, "etc/mkinitfs/mkinitfs.conf"))
+	if string(afterConf) != origMkinitfsConf {
+		t.Errorf("mkinitfs.conf originale modificato su disco!")
+	}
+	for _, tmpRel := range []string{
+		"tmp/initramfs-penguins-eggs-init",
+		"etc/mkinitfs/eggs-live.conf",
+		"etc/mkinitfs/features.d/oalive.modules",
+		"boot/eggs-initrd.img",
+	} {
+		if _, err := os.Stat(filepath.Join(rootDir, tmpRel)); !os.IsNotExist(err) {
+			t.Errorf("file temporaneo %s non rimosso dopo AlpineDriver.Build", tmpRel)
+		}
 	}
 }

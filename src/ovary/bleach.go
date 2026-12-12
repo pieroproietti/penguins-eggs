@@ -266,8 +266,12 @@ func ConfigureStandardLiveUser(liveRoot string, opts LiveUserOptions) error {
 
 	// 2. Aggiunge l'utente live (1000:1000) e allinea eventuale password di root se abilitata sull'host
 	shell := "/bin/bash"
-	if !sys.RegularFileExists(filepath.Join(liveRoot, "bin/bash")) && !sys.RegularFileExists(filepath.Join(liveRoot, "usr/bin/bash")) {
-		shell = "/bin/sh"
+	if !sys.FileExists(liveRoot, "bin/bash") && !sys.FileExists(liveRoot, "usr/bin/bash") {
+		if sys.FileExists(liveRoot, "bin/ash") {
+			shell = "/bin/ash"
+		} else {
+			shell = "/bin/sh"
+		}
 	}
 	homeRel := filepath.Join("home", user)
 
@@ -322,6 +326,15 @@ func ConfigureStandardLiveUser(liveRoot string, opts LiveUserOptions) error {
 	)
 	if err := os.WriteFile(filepath.Join(sudoersDir, "99-live"), []byte(sudoersContent), 0440); err != nil {
 		return err
+	}
+
+	// Supporto doas NOPASSWD per Alpine Linux / sistemi con OpenDoas
+	if sys.FileExists(liveRoot, "usr/bin/doas") || sys.FileExists(liveRoot, "etc/doas.conf") {
+		doasDir := filepath.Join(etcDir, "doas.d")
+		if err := os.MkdirAll(doasDir, 0755); err == nil {
+			doasContent := fmt.Sprintf("permit nopass %s\npermit nopass :wheel\n", user)
+			_ = os.WriteFile(filepath.Join(doasDir, "99-live.conf"), []byte(doasContent), 0600)
+		}
 	}
 
 	// 6. Autologin su console TTY1 (fondamentale per Debian naked!) e Display Manager se installato
@@ -480,9 +493,13 @@ func chownRecursive(root string, uid, gid int) error {
 }
 
 func configureAutologin(liveRoot, user string) error {
+	hasAgetty := false
 	agettyBin := "/sbin/agetty"
-	if sys.RegularFileExists(filepath.Join(liveRoot, "usr/sbin/agetty")) {
+	if sys.FileExists(liveRoot, "usr/sbin/agetty") {
 		agettyBin = "/usr/sbin/agetty"
+		hasAgetty = true
+	} else if sys.FileExists(liveRoot, "sbin/agetty") {
+		hasAgetty = true
 	}
 	gettyDropinDir := filepath.Join(liveRoot, "etc/systemd/system/getty@tty1.service.d")
 	if err := os.MkdirAll(gettyDropinDir, 0755); err != nil {
@@ -496,12 +513,37 @@ func configureAutologin(liveRoot, user string) error {
 	inittabPath := filepath.Join(liveRoot, "etc/inittab")
 	if raw, err := os.ReadFile(inittabPath); err == nil {
 		lines := strings.Split(string(raw), "\n")
+		changed := false
+		needBusyboxWrapper := false
 		for i, ln := range lines {
+			// SysVinit / Devuan: 1:2345:respawn:/sbin/getty 38400 tty1
 			if strings.HasPrefix(ln, "1:2345:respawn:") && strings.Contains(ln, "getty") && !strings.Contains(ln, "--autologin") {
 				lines[i] = fmt.Sprintf("1:2345:respawn:%s --autologin %s 38400 tty1", agettyBin, user)
+				changed = true
+				continue
+			}
+			// BusyBox init / Alpine OpenRC: tty1::respawn:/sbin/getty 38400 tty1
+			if strings.HasPrefix(ln, "tty1::respawn:") && strings.Contains(ln, "getty") &&
+				!strings.Contains(ln, "--autologin") && !strings.Contains(ln, "eggs-autologin") {
+				if hasAgetty {
+					lines[i] = fmt.Sprintf("tty1::respawn:%s --autologin %s 38400 tty1", agettyBin, user)
+				} else {
+					lines[i] = "tty1::respawn:/sbin/getty -n -l /usr/local/sbin/eggs-autologin 38400 tty1"
+					needBusyboxWrapper = true
+				}
+				changed = true
 			}
 		}
-		_ = os.WriteFile(inittabPath, []byte(strings.Join(lines, "\n")), 0644)
+		if needBusyboxWrapper {
+			wrapperPath := filepath.Join(liveRoot, "usr/local/sbin/eggs-autologin")
+			if err := os.MkdirAll(filepath.Dir(wrapperPath), 0755); err == nil {
+				wrapperBody := fmt.Sprintf("#!/bin/sh\nexec /bin/login -f %s\n", user)
+				_ = os.WriteFile(wrapperPath, []byte(wrapperBody), 0755)
+			}
+		}
+		if changed {
+			_ = os.WriteFile(inittabPath, []byte(strings.Join(lines, "\n")), 0644)
+		}
 	}
 
 	lightdmDir := filepath.Join(liveRoot, "etc/lightdm")

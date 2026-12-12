@@ -180,6 +180,21 @@ func TestCheckPrerequisitesVirginDistros(t *testing.T) {
 			mustHave: []string{"squashfs", "xorriso", "dracut", "grub2-x86_64-efi"},
 			mustNot:  []string{"squashfs-tools"},
 		},
+		{
+			name: "virgin-alpine",
+			files: map[string]string{
+				"etc/os-release": "ID=alpine\nVERSION_ID=3.21.0\n",
+				"sbin/apk":       "#!/bin/sh\n",
+				"bin/busybox":    "#!/bin/sh\n",
+			},
+			wantMgr: "apk",
+			mustHave: []string{
+				"squashfs-tools", "xorriso", "dosfstools", "mtools",
+				"mkinitfs", "grub", "grub-efi", "efibootmgr",
+				"syslinux", "grub-bios",
+				"lsblk", "sfdisk", "wipefs", "blkid", "e2fsprogs", "shadow", "sudo",
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -684,5 +699,42 @@ func TestCanonicalISONamingAndSearchPattern(t *testing.T) {
 	}
 	if gotPat := FormatISOSearchPattern(debID, "my-custom"); gotPat != "my-custom-*.iso" {
 		t.Errorf("custom search pattern = %q", gotPat)
+	}
+}
+
+func TestConfigureStandardLiveUserAlpineBusyboxAutologin(t *testing.T) {
+	root := t.TempDir()
+	writeFakeFiles(t, root, map[string]string{
+		"bin/ash":     "#!/bin/sh\n",
+		"bin/sh":      "#!/bin/sh\n",
+		"usr/bin/doas": "#!/bin/sh\n",
+		"etc/passwd":  "root:x:0:0:root:/root:/bin/ash\nartisan:x:1000:1000:Artisan:/home/artisan:/bin/ash\n",
+		"etc/shadow":  "root:*:19000:0:99999:7:::\nartisan:$6$rounds=5000$saltsalt$hash:19000:0:99999:7:::\n",
+		"etc/group":   "root:x:0:root\nwheel:x:10:root,artisan\nartisan:x:1000:\n",
+		"etc/inittab": "::sysinit:/sbin/openrc sysinit\ntty1::respawn:/sbin/getty 38400 tty1\ntty2::respawn:/sbin/getty 38400 tty2\n",
+	})
+
+	if err := ConfigureStandardLiveUser(root, LiveUserOptions{Username: "live", Password: "evolution"}); err != nil {
+		t.Fatalf("ConfigureStandardLiveUser(alpine): %v", err)
+	}
+
+	passwdRaw, _ := os.ReadFile(filepath.Join(root, "etc/passwd"))
+	if !strings.Contains(string(passwdRaw), "live:x:1000:1000:Live User:/home/live:/bin/ash") {
+		t.Errorf("passwd Alpine privo di utente live con shell /bin/ash:\n%s", string(passwdRaw))
+	}
+
+	inittabRaw, _ := os.ReadFile(filepath.Join(root, "etc/inittab"))
+	if !strings.Contains(string(inittabRaw), "tty1::respawn:/sbin/getty -n -l /usr/local/sbin/eggs-autologin 38400 tty1") {
+		t.Errorf("inittab BusyBox Alpine non aggiornato per autologin:\n%s", string(inittabRaw))
+	}
+
+	wrapperRaw, err := os.ReadFile(filepath.Join(root, "usr/local/sbin/eggs-autologin"))
+	if err != nil || !strings.Contains(string(wrapperRaw), "exec /bin/login -f live") {
+		t.Errorf("wrapper /usr/local/sbin/eggs-autologin mancante o incompleto: %q (%v)", string(wrapperRaw), err)
+	}
+
+	doasRaw, err := os.ReadFile(filepath.Join(root, "etc/doas.d/99-live.conf"))
+	if err != nil || !strings.Contains(string(doasRaw), "permit nopass live") {
+		t.Errorf("etc/doas.d/99-live.conf mancante o incompleto: %q (%v)", string(doasRaw), err)
 	}
 }

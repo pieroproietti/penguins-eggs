@@ -198,10 +198,18 @@ func findVmlinuzForVersion(rootDir, kver string) (string, error) {
 		filepath.Join(rootDir, "boot", "vmlinuz-"+kver),
 		filepath.Join(rootDir, "usr/lib/modules", kver, "vmlinuz"),
 		filepath.Join(rootDir, "lib/modules", kver, "vmlinuz"),
+	}
+	// Su Alpine Linux i moduli risiedono in /lib/modules/<ver>-<rel>-<flavor> (es. 6.12.13-0-lts)
+	// mentre il kernel in /boot è nominato per flavor (/boot/vmlinuz-lts, /boot/vmlinuz-virt).
+	if dash := strings.LastIndexByte(kver, '-'); dash > 0 && dash+1 < len(kver) {
+		flavor := kver[dash+1:]
+		candidates = append(candidates, filepath.Join(rootDir, "boot", "vmlinuz-"+flavor))
+	}
+	candidates = append(candidates,
 		filepath.Join(rootDir, "boot", "vmlinuz-linux"),
 		filepath.Join(rootDir, "boot", "vmlinuz"),
 		filepath.Join(rootDir, "vmlinuz"),
-	}
+	)
 
 	for _, c := range candidates {
 		if RegularFileExists(c) {

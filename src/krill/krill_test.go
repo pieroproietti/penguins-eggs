@@ -1454,3 +1454,124 @@ func TestSysinstallCensusNoDuplicateOrCancelledCalamaresDispatch(t *testing.T) {
 		t.Fatalf("Action = %q, atteso sysinstall", received[0].Action)
 	}
 }
+
+func TestFinalizeAlpineMkinitfsGrubAndBtrfs(t *testing.T) {
+	origChroot := chrootExec
+	defer func() { chrootExec = origChroot }()
+
+	writeTree := func(t *testing.T, root string, files map[string]string) {
+		t.Helper()
+		for rel, content := range files {
+			full := filepath.Join(root, rel)
+			if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(content), 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	alpRoot := t.TempDir()
+	kver := "6.12.13-0-lts"
+	writeTree(t, alpRoot, map[string]string{
+		"etc/os-release":                     "ID=alpine\nVERSION_ID=3.21.0\nPRETTY_NAME=\"Alpine Linux v3.21\"\n",
+		"etc/fstab":                          "UUID=1111-2222 / btrfs subvol=/@,defaults,compress=zstd:1 0 1\nUUID=3333-4444 /boot/efi vfat defaults 0 2\n",
+		"etc/inittab":                        "tty1::respawn:/sbin/getty -n -l /usr/local/sbin/eggs-autologin 38400 tty1\ntty2::respawn:/sbin/getty 38400 tty2\n",
+		"etc/doas.d/99-live.conf":            "permit nopass live\n",
+		"usr/local/sbin/eggs-autologin":      "#!/bin/sh\nexec /bin/login -f live\n",
+		"etc/mkinitfs/mkinitfs.conf":         "features=\"ata base ide scsi usb virtio ext4 oalive\"\n",
+		"etc/default/grub":                   "GRUB_TIMEOUT=2\nGRUB_CMDLINE_LINUX_DEFAULT=\"modules=sd-mod,usb-storage,ext4 quiet rootfstype=ext4\"\n",
+		"sbin/apk":                           "#!/bin/sh\n",
+		"sbin/mkinitfs":                      "#!/bin/sh\n",
+		"sbin/rc-update":                     "#!/bin/sh\n",
+		"sbin/depmod":                        "#!/bin/sh\n",
+		"usr/sbin/grub-install":              "#!/bin/sh\n",
+		"usr/sbin/grub-mkconfig":             "#!/bin/sh\n",
+		"etc/init.d/btrfs-scan":              "#!/sbin/openrc-run\n",
+		"lib/modules/" + kver + "/modules.order": "",
+		"boot/vmlinuz-lts":                   "ALPINE-LTS-KERNEL",
+	})
+
+	prof, err := DetectInstalledTarget(alpRoot, "/dev/vda", "")
+	if err != nil {
+		t.Fatalf("DetectInstalledTarget(alpine): %v", err)
+	}
+	if prof.PkgManagerName != "apk" || prof.InitramfsDriverName != "alpine" || prof.RootFsType != "btrfs" {
+		t.Fatalf("TargetProfile Alpine inatteso: %+v", prof)
+	}
+
+	if err := CleanLiveArtifacts(alpRoot, io.Discard); err != nil {
+		t.Fatalf("CleanLiveArtifacts(alpine): %v", err)
+	}
+	inittabAfter, _ := os.ReadFile(filepath.Join(alpRoot, "etc/inittab"))
+	if strings.Contains(string(inittabAfter), "eggs-autologin") || !strings.Contains(string(inittabAfter), "tty1::respawn:/sbin/getty 38400 tty1") {
+		t.Fatalf("inittab Alpine non ripulito da eggs-autologin:\n%s", string(inittabAfter))
+	}
+	for _, removed := range []string{"etc/doas.d/99-live.conf", "usr/local/sbin/eggs-autologin"} {
+		if pathExists(filepath.Join(alpRoot, removed)) {
+			t.Errorf("artefatto live %s non rimosso", removed)
+		}
+	}
+
+	var calls []string
+	chrootExec = func(rDir string, _ io.Writer, name string, args ...string) error {
+		call := name + " " + strings.Join(args, " ")
+		calls = append(calls, call)
+		if name == "grub-install" {
+			arch := currentEFIArchSpec()
+			espDir := filepath.Join(rDir, "boot/efi/EFI/alpine")
+			_ = os.MkdirAll(espDir, 0755)
+			_ = os.WriteFile(filepath.Join(espDir, arch.GrubBin), []byte("FAKE-GRUB-EFI"), 0644)
+		}
+		return nil
+	}
+
+	if err := regenerateTargetInitramfs(prof, io.Discard); err != nil {
+		t.Fatalf("regenerateTargetInitramfs(alpine): %v", err)
+	}
+
+	mkConfAfter, _ := os.ReadFile(filepath.Join(alpRoot, "etc/mkinitfs/mkinitfs.conf"))
+	if !strings.Contains(string(mkConfAfter), "btrfs") || strings.Contains(string(mkConfAfter), "oalive") {
+		t.Fatalf("mkinitfs.conf non aggiornato correttamente per Btrfs: %s", string(mkConfAfter))
+	}
+
+	wantInitCalls := []string{
+		"depmod -a " + kver,
+		"rc-update add btrfs-scan boot",
+		"mkinitfs -o /boot/initramfs-lts " + kver,
+	}
+	if strings.Join(calls, "\n") != strings.Join(wantInitCalls, "\n") {
+		t.Fatalf("chiamate initramfs Alpine inattese:\ngot:  %v\nwant: %v", calls, wantInitCalls)
+	}
+
+	// Verifica installazione bootloader UEFI Alpine + Btrfs (--no-nvram, --modules=btrfs zstd, bind-mount / e /etc/default/grub)
+	prof.IsUEFI = true
+	calls = nil
+	if err := installTargetBootloader(prof, io.Discard); err != nil {
+		t.Fatalf("installTargetBootloader(alpine uefi btrfs): %v", err)
+	}
+
+	grubDefAfter, _ := os.ReadFile(filepath.Join(alpRoot, "etc/default/grub"))
+	for _, want := range []string{"rootfstype=btrfs", "modules=sd-mod,usb-storage,btrfs"} {
+		if !strings.Contains(string(grubDefAfter), want) {
+			t.Errorf("/etc/default/grub Alpine non allineato a Btrfs (manca %q):\n%s", want, string(grubDefAfter))
+		}
+	}
+
+	joinedBootCalls := strings.Join(calls, "\n")
+	for _, wantCall := range []string{
+		"mount --bind / /",
+		"--no-nvram --modules=btrfs zstd",
+		"grub-mkconfig -o /boot/grub/grub.cfg",
+		"umount -l /",
+	} {
+		if !strings.Contains(joinedBootCalls, wantCall) {
+			t.Errorf("chiamata attesa %q assente in:\n%s", wantCall, joinedBootCalls)
+		}
+	}
+
+	if gotUUID := parseBusyboxBlkidTag(`/dev/vda2: LABEL="root" UUID="deadbeef-1234" TYPE="btrfs"`, "UUID"); gotUUID != "deadbeef-1234" {
+		t.Errorf("parseBusyboxBlkidTag UUID = %q, atteso deadbeef-1234", gotUUID)
+	}
+}

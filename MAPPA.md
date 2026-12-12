@@ -98,7 +98,7 @@ src/
 │   ├── init_archiso.go         # Initramfs archiso (Arch)
 │   ├── init_miso.go            # Initramfs miso (Manjaro)
 │   ├── init_mkinitcpio.go      # Motore comune mkinitcpio live con isolamento drop-in
-│   ├── init_alpine.go          # Initramfs mkinitfs Alpine
+│   ├── init_alpine.go          # Initramfs mkinitfs Alpine con iniezione Go-nativa paracadute live OA-SIDECAR
 │   ├── init_dracut.go          # Initramfs dracut dmsquash-live (Fedora, openSUSE, Garuda)
 │   └── selinux.go              # Rilevamento SELinux cross-distro e parametri boot live
 │

@@ -141,6 +141,31 @@ func TestDetectKernelSimulated(t *testing.T) {
 	if info.Version != kver || info.VmlinuzPath != vmlinuz {
 		t.Errorf("DetectKernel = %+v, atteso version=%s path=%s", info, kver, vmlinuz)
 	}
+
+	// Alpine Linux: /lib/modules/6.12.13-0-lts deve risolvere /boot/vmlinuz-lts anche se è presente vmlinuz-virt
+	alpRoot := t.TempDir()
+	alpKver := "6.12.13-0-lts"
+	if err := os.MkdirAll(filepath.Join(alpRoot, "lib/modules", alpKver), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(alpRoot, "boot"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	vmlinuzLts := filepath.Join(alpRoot, "boot", "vmlinuz-lts")
+	vmlinuzVirt := filepath.Join(alpRoot, "boot", "vmlinuz-virt")
+	if err := os.WriteFile(vmlinuzLts, []byte("alpine-lts"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(vmlinuzVirt, []byte("alpine-virt"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	alpInfo, err := DetectKernel(alpRoot)
+	if err != nil {
+		t.Fatalf("DetectKernel(alpine) fallita: %v", err)
+	}
+	if alpInfo.Version != alpKver || alpInfo.VmlinuzPath != vmlinuzLts {
+		t.Errorf("DetectKernel(alpine) = %+v, atteso version=%s path=%s", alpInfo, alpKver, vmlinuzLts)
+	}
 }
 
 func TestDetectEmbeddedEFIVendor(t *testing.T) {

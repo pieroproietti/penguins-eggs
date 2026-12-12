@@ -1,0 +1,4 @@
+#!/bin/sh
+recovery_shell() {
+    /bin/sh
+}

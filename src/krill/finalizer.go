@@ -155,6 +155,8 @@ func detectInstalledTarget(targetRoot string, explicitDevice string, explicitDis
 		switch {
 		case prefersInitramfsTools || hasTargetInitramfsToolsBin(cleanRoot):
 			initName = "initramfs-tools"
+		case hasTargetBin(cleanRoot, "mkinitfs") && !detect.IsDracutSystem(cleanRoot):
+			initName = "alpine"
 		case detect.IsDracutSystem(cleanRoot) || (hasTargetBin(cleanRoot, "dracut") && !hasTargetBin(cleanRoot, "mkinitcpio")):
 			initName = "dracut"
 		case hasTargetBin(cleanRoot, "mkinitcpio"):
@@ -255,6 +257,10 @@ func CleanLiveArtifacts(targetRoot string, out io.Writer) error {
 		"etc/penguins-eggs.d/sibling.yaml",
 		"etc/sudoers.d/99-live",
 		"etc/sudoers.d/00-live",
+		"etc/doas.d/99-live.conf",
+		"usr/local/sbin/eggs-autologin",
+		"etc/mkinitfs/eggs-live.conf",
+		"etc/mkinitfs/features.d/oalive.modules",
 		"etc/systemd/system/getty@tty1.service.d/autologin.conf",
 		"etc/lightdm/lightdm.conf.d/99-eggs-autologin.conf",
 		"etc/sddm.conf.d/99-eggs-autologin.conf",
@@ -347,6 +353,10 @@ func CleanLiveArtifacts(targetRoot string, out io.Writer) error {
 func stripInittabAutologin(content string) string {
 	var lines []string
 	for _, ln := range strings.Split(content, "\n") {
+		if strings.Contains(ln, "/usr/local/sbin/eggs-autologin") {
+			ln = strings.ReplaceAll(ln, " -n -l /usr/local/sbin/eggs-autologin", "")
+			ln = strings.ReplaceAll(ln, "-n -l /usr/local/sbin/eggs-autologin ", "")
+		}
 		for {
 			idx := strings.Index(ln, "--autologin ")
 			if idx < 0 {
@@ -437,12 +447,17 @@ func regenerateTargetInitramfs(prof *TargetProfile, out io.Writer) error {
 			ensureMkinitcpioBtrfsHook(filepath.Join(root, "etc/mkinitcpio.conf"))
 		}
 		return chrootExec(root, out, "mkinitcpio", "-P")
+
+	case "apk":
+		return regenerateAlpineMkinitfs(prof, modKvers, out)
 	}
 
 	// Fallback puramente guidato dai binari rilevati nel target
 	switch {
 	case hasTargetInitramfsToolsBin(root):
 		return regenerateDebianInitramfsTools(prof, modKvers, out)
+	case hasTargetBin(root, "mkinitfs") && !detect.IsDracutSystem(root):
+		return regenerateAlpineMkinitfs(prof, modKvers, out)
 	case hasTargetBin(root, "dracut"):
 		return regenerateStandardDracut(prof, out)
 	case hasTargetBin(root, "mkinitcpio"):
@@ -882,6 +897,121 @@ func ensureMkinitcpioBtrfsHook(confPath string) {
 	}
 }
 
+func regenerateAlpineMkinitfs(prof *TargetProfile, modKvers []string, out io.Writer) error {
+	root := prof.TargetRoot
+	mkinitfsConf := filepath.Join(root, "etc/mkinitfs/mkinitfs.conf")
+	ensureAlpineMkinitfsConfig(mkinitfsConf, prof.RootFsType)
+
+	if prof.RootFsType == "btrfs" && hasTargetBin(root, "rc-update") {
+		if pathExists(filepath.Join(root, "etc/init.d/btrfs-scan")) {
+			_ = chrootExec(root, out, "rc-update", "add", "btrfs-scan", "boot")
+		}
+	}
+
+	kvers := modKvers
+	if len(kvers) == 0 {
+		if entries, err := os.ReadDir(filepath.Join(root, "boot")); err == nil {
+			for _, e := range entries {
+				if !e.IsDir() && strings.HasPrefix(e.Name(), "vmlinuz-") {
+					kvers = append(kvers, strings.TrimPrefix(e.Name(), "vmlinuz-"))
+				}
+			}
+		}
+	}
+	if len(kvers) == 0 {
+		return fmt.Errorf("nessun kernel trovato in %s/lib/modules per mkinitfs", root)
+	}
+
+	built := 0
+	for _, kver := range kvers {
+		targets := alpineInitramfsTargetsForKernel(root, kver)
+		for _, relOut := range targets {
+			if err := chrootExec(root, out, "mkinitfs", "-o", relOut, kver); err != nil {
+				return fmt.Errorf("mkinitfs (%s -> %s): %w", kver, relOut, err)
+			}
+			built++
+		}
+	}
+	if built == 0 {
+		return fmt.Errorf("nessuna immagine initramfs generata da mkinitfs in %s", root)
+	}
+	return nil
+}
+
+func alpineInitramfsTargetsForKernel(targetRoot, kver string) []string {
+	var targets []string
+	seen := make(map[string]bool)
+	add := func(p string) {
+		if !seen[p] {
+			seen[p] = true
+			targets = append(targets, p)
+		}
+	}
+
+	if dash := strings.LastIndexByte(kver, '-'); dash > 0 && dash+1 < len(kver) {
+		flavor := kver[dash+1:]
+		if pathExists(filepath.Join(targetRoot, "boot", "vmlinuz-"+flavor)) ||
+			!pathExists(filepath.Join(targetRoot, "boot", "vmlinuz-"+kver)) {
+			add("/boot/initramfs-" + flavor)
+		}
+	}
+	if pathExists(filepath.Join(targetRoot, "boot", "vmlinuz-"+kver)) || len(targets) == 0 {
+		add("/boot/initramfs-" + kver)
+	}
+	return targets
+}
+
+// ensureAlpineMkinitfsConfig rimuove eventuali residui oalive da /etc/mkinitfs/mkinitfs.conf
+// e aggiunge dinamicamente la feature del filesystem root (es. btrfs, xfs, f2fs) se necessaria.
+func ensureAlpineMkinitfsConfig(confPath, rootFsType string) {
+	raw, err := os.ReadFile(confPath)
+	if err != nil {
+		return
+	}
+	needFeat := ""
+	switch strings.ToLower(strings.TrimSpace(rootFsType)) {
+	case "btrfs", "xfs", "f2fs", "ext4":
+		needFeat = strings.ToLower(strings.TrimSpace(rootFsType))
+	}
+
+	lines := strings.Split(string(raw), "\n")
+	changed := false
+	for i, ln := range lines {
+		trimmed := strings.TrimSpace(ln)
+		if !strings.HasPrefix(trimmed, "features=") {
+			continue
+		}
+		_, val, ok := strings.Cut(ln, "=")
+		if !ok {
+			continue
+		}
+		valTrim := strings.Trim(strings.TrimSpace(val), `"'`)
+		fields := strings.Fields(valTrim)
+		var kept []string
+		hasNeed := false
+		for _, f := range fields {
+			if f == "oalive" {
+				changed = true
+				continue
+			}
+			if f == needFeat {
+				hasNeed = true
+			}
+			kept = append(kept, f)
+		}
+		if needFeat != "" && !hasNeed {
+			kept = append(kept, needFeat)
+			changed = true
+		}
+		if changed {
+			lines[i] = fmt.Sprintf("features=%q", strings.Join(kept, " "))
+		}
+	}
+	if changed {
+		_ = os.WriteFile(confPath, []byte(strings.Join(lines, "\n")), 0644)
+	}
+}
+
 func installTargetBootloader(prof *TargetProfile, out io.Writer) error {
 	root := prof.TargetRoot
 
@@ -891,6 +1021,9 @@ func installTargetBootloader(prof *TargetProfile, out io.Writer) error {
 	grubDefaultPath := filepath.Join(root, "etc/default/grub")
 	enableGrubOSProber(grubDefaultPath, disableBLS)
 	sanitizeTargetGrubCmdline(grubDefaultPath, prof.SwapUUID, hasActiveTargetCrypttab(root))
+	if prof.PkgManagerName == "apk" {
+		alignAlpineGrubRootFs(grubDefaultPath, prof.RootFsType)
+	}
 
 	switch prof.PkgManagerName {
 	case "zypper":
@@ -898,6 +1031,18 @@ func installTargetBootloader(prof *TargetProfile, out io.Writer) error {
 	case "pacman":
 		ensureBtrfsRootBootSymlink(prof, out)
 		ensurePacmanBootVmlinuz(root)
+	case "apk":
+		ensureBtrfsRootBootSymlink(prof, out)
+	}
+
+	// Su Alpine con filesystem root Btrfs (subvolume /@), un bind-mount di / su se stesso dentro il chroot
+	// consente a grub-probe / grub-mkconfig di rilevare correttamente il layout Btrfs senza fallire.
+	if prof.PkgManagerName == "apk" && prof.RootFsType == "btrfs" {
+		if err := chrootExec(root, out, "mount", "--bind", "/", "/"); err == nil {
+			defer func() {
+				_ = chrootExec(root, out, "umount", "-l", "/")
+			}()
+		}
 	}
 
 	// Gestione universale SELinux post-installazione (indipendente dalla distro):
@@ -983,8 +1128,14 @@ func installUEFIBootloader(prof *TargetProfile, out io.Writer) error {
 	if prof.PkgManagerName == "dnf" || prof.PkgManagerName == "zypper" {
 		installArgs = append(installArgs, "--force")
 	}
+	if prof.PkgManagerName == "apk" {
+		installArgs = append(installArgs, "--no-nvram")
+		if prof.RootFsType == "btrfs" {
+			installArgs = append(installArgs, "--modules=btrfs zstd")
+		}
+	}
 
-	if err := chrootRun(root, out, grubInstall, installArgs...); err != nil {
+	if err := chrootExec(root, out, grubInstall, installArgs...); err != nil {
 		// Tollera errori di scrittura NVRAM efibootmgr in VM/QEMU se il binario .efi è stato scritto sulla ESP
 		hasEFI := pathExists(filepath.Join(espIDDir, arch.GrubBin)) ||
 			pathExists(filepath.Join(espIDDir, arch.ShimBin)) ||
@@ -1005,14 +1156,14 @@ func installUEFIBootloader(prof *TargetProfile, out io.Writer) error {
 	mirrorVendorESPGrubCfg(root, espIDDir, prof.DistroID, arch)
 
 	if prof.PkgManagerName == "apt" && hasTargetBin(root, "update-grub") {
-		return chrootRun(root, out, "update-grub")
+		return chrootExec(root, out, "update-grub")
 	}
-	if err := chrootRun(root, out, grubMkconfig, "-o", grubCfgDest); err != nil {
+	if err := chrootExec(root, out, grubMkconfig, "-o", grubCfgDest); err != nil {
 		return err
 	}
 	if prof.PkgManagerName == "dnf" || prof.PkgManagerName == "zypper" {
 		_ = os.MkdirAll(espIDDir, 0755)
-		_ = chrootRun(root, out, grubMkconfig, "-o", fmt.Sprintf("/boot/efi/EFI/%s/grub.cfg", prof.DistroID))
+		_ = chrootExec(root, out, grubMkconfig, "-o", fmt.Sprintf("/boot/efi/EFI/%s/grub.cfg", prof.DistroID))
 		if pathExists(filepath.Join(espIDDir, "grub.cfg")) && pathExists(espBootDir) {
 			_ = sys.CopyFileStreaming(filepath.Join(espIDDir, "grub.cfg"), filepath.Join(espBootDir, "grub.cfg"))
 		}
@@ -1153,13 +1304,13 @@ func installBIOSBootloader(prof *TargetProfile, out io.Writer) error {
 		grubCfgDest = "/boot/grub2/grub.cfg"
 	}
 
-	if err := chrootRun(root, out, grubInstall, "--target=i386-pc", "--recheck", disk); err != nil {
+	if err := chrootExec(root, out, grubInstall, "--target=i386-pc", "--recheck", disk); err != nil {
 		return err
 	}
 	if prof.PkgManagerName == "apt" && hasTargetBin(root, "update-grub") {
-		return chrootRun(root, out, "update-grub")
+		return chrootExec(root, out, "update-grub")
 	}
-	return chrootRun(root, out, grubMkconfig, "-o", grubCfgDest)
+	return chrootExec(root, out, grubMkconfig, "-o", grubCfgDest)
 }
 
 func installSpacemitRISCVBootloader(prof *TargetProfile, out io.Writer) error {
@@ -1382,6 +1533,106 @@ func rewriteStaleGrubLine(line, key, swapUUID string, hasActiveCrypt bool) strin
 		}
 	}
 	return fmt.Sprintf("%s=%s%s%s", key, quote, strings.Join(out, " "), quote)
+}
+
+// alignAlpineGrubRootFs allinea su Alpine Linux i parametri rootfstype= e modules=
+// in /etc/default/grub (che upstream cabla a ext4) con il vero filesystem root scelto in Krill.
+func alignAlpineGrubRootFs(grubDefaultPath, rootFsType string) {
+	fsType := strings.ToLower(strings.TrimSpace(rootFsType))
+	if fsType == "" {
+		fsType = "ext4"
+	}
+	raw, err := os.ReadFile(grubDefaultPath)
+	if err != nil {
+		return
+	}
+
+	knownFs := map[string]bool{
+		"ext4": true, "ext3": true, "ext2": true,
+		"btrfs": true, "xfs": true, "f2fs": true, "zfs": true,
+	}
+
+	lines := strings.Split(string(raw), "\n")
+	changed := false
+	foundDefault := false
+
+	for i, ln := range lines {
+		trimmed := strings.TrimSpace(ln)
+		if !strings.HasPrefix(trimmed, "GRUB_CMDLINE_LINUX_DEFAULT=") {
+			continue
+		}
+		foundDefault = true
+		_, rawVal, ok := strings.Cut(ln, "=")
+		if !ok {
+			continue
+		}
+		trimmedVal := strings.TrimSpace(rawVal)
+		quote := `"`
+		if strings.HasPrefix(trimmedVal, `'`) && strings.HasSuffix(trimmedVal, `'`) && len(trimmedVal) >= 2 {
+			quote = `'`
+			trimmedVal = trimmedVal[1 : len(trimmedVal)-1]
+		} else if strings.HasPrefix(trimmedVal, `"`) && strings.HasSuffix(trimmedVal, `"`) && len(trimmedVal) >= 2 {
+			trimmedVal = trimmedVal[1 : len(trimmedVal)-1]
+		}
+
+		tokens := strings.Fields(trimmedVal)
+		hasRootFsType := false
+		hasModules := false
+		for j, tok := range tokens {
+			switch {
+			case strings.HasPrefix(tok, "rootfstype="):
+				tokens[j] = "rootfstype=" + fsType
+				hasRootFsType = true
+			case strings.HasPrefix(tok, "modules="):
+				hasModules = true
+				modsRaw := strings.TrimPrefix(tok, "modules=")
+				var mods []string
+				hasTargetMod := false
+				replacedFsMod := false
+				for _, m := range strings.Split(modsRaw, ",") {
+					m = strings.TrimSpace(m)
+					if m == "" {
+						continue
+					}
+					if m == fsType {
+						hasTargetMod = true
+						mods = append(mods, m)
+					} else if knownFs[m] && !replacedFsMod {
+						mods = append(mods, fsType)
+						hasTargetMod = true
+						replacedFsMod = true
+					} else {
+						mods = append(mods, m)
+					}
+				}
+				if !hasTargetMod {
+					mods = append(mods, fsType)
+				}
+				tokens[j] = "modules=" + strings.Join(mods, ",")
+			}
+		}
+		if !hasRootFsType {
+			tokens = append(tokens, "rootfstype="+fsType)
+		}
+		if !hasModules {
+			tokens = append(tokens, "modules=sd-mod,usb-storage,"+fsType)
+		}
+
+		updated := fmt.Sprintf("GRUB_CMDLINE_LINUX_DEFAULT=%s%s%s", quote, strings.Join(tokens, " "), quote)
+		if updated != ln {
+			lines[i] = updated
+			changed = true
+		}
+	}
+
+	if !foundDefault {
+		lines = append(lines, fmt.Sprintf(`GRUB_CMDLINE_LINUX_DEFAULT="modules=sd-mod,usb-storage,%s rootfstype=%s quiet"`, fsType, fsType))
+		changed = true
+	}
+
+	if changed {
+		_ = os.WriteFile(grubDefaultPath, []byte(strings.Join(lines, "\n")), 0644)
+	}
 }
 
 func enableGrubOSProber(grubDefaultPath string, disableBLS bool) {

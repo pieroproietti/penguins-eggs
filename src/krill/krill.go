@@ -409,7 +409,7 @@ func stepPartition(c *engineCtx) error {
 		if err := c.formatFs(p.TargetPartition, p.FsType); err != nil {
 			return err
 		}
-		_ = c.run("udevadm", "settle")
+		c.settleDevices()
 		return nil
 	}
 
@@ -443,7 +443,7 @@ func stepPartition(c *engineCtx) error {
 	if err := c.runInput(script, "sfdisk", "--wipe", "always", p.Device); err != nil {
 		return err
 	}
-	_ = c.run("udevadm", "settle")
+	c.settleDevices()
 
 	l := computeLayout(p)
 	if l.Esp != "" {
@@ -459,8 +459,18 @@ func stepPartition(c *engineCtx) error {
 	if err := c.formatFs(l.Root, p.FsType); err != nil {
 		return err
 	}
-	_ = c.run("udevadm", "settle")
+	c.settleDevices()
 	return nil
+}
+
+func (c *engineCtx) settleDevices() {
+	if _, err := lookupSystemBin("udevadm"); err == nil {
+		_ = c.run("udevadm", "settle")
+		return
+	}
+	if _, err := lookupSystemBin("mdev"); err == nil {
+		_ = c.run("mdev", "-s")
+	}
 }
 
 func partitionSpacemitRISCV(c *engineCtx) error {
@@ -824,11 +834,31 @@ func (c *engineCtx) blkidValue(device, tag string) string {
 	if err != nil {
 		return ""
 	}
-	out, err := exec.Command(blkidBin, "-s", tag, "-o", "value", device).Output()
+	if out, err := exec.Command(blkidBin, "-s", tag, "-o", "value", device).Output(); err == nil {
+		if v := strings.TrimSpace(string(out)); v != "" {
+			return v
+		}
+	}
+	// Fallback per BusyBox blkid (che non supporta -s / -o e stampa: /dev/vda2: UUID="..." TYPE="...")
+	rawOut, err := exec.Command(blkidBin, device).Output()
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(out))
+	return parseBusyboxBlkidTag(string(rawOut), tag)
+}
+
+func parseBusyboxBlkidTag(output, tag string) string {
+	prefix := tag + `="`
+	idx := strings.Index(output, prefix)
+	if idx < 0 {
+		return ""
+	}
+	rest := output[idx+len(prefix):]
+	end := strings.IndexByte(rest, '"')
+	if end < 0 {
+		return ""
+	}
+	return strings.TrimSpace(rest[:end])
 }
 
 func (c *engineCtx) createSwapfile(path string) error {
@@ -908,6 +938,15 @@ func stepKeyboard(c *engineCtx) error {
 		_ = os.WriteFile(c.tpath("etc/default/keyboard"), []byte(conf), 0644)
 	}
 	_ = os.WriteFile(c.tpath("etc/vconsole.conf"), []byte("KEYMAP="+layout+"\n"), 0644)
+
+	// Alpine Linux / OpenRC: configura la keymap di console tramite setup-keymap se presente
+	if hasTargetBin(c.plan.TargetRoot, "setup-keymap") {
+		kmVariant := variant
+		if kmVariant == "" {
+			kmVariant = layout
+		}
+		_ = c.chroot("setup-keymap", layout, kmVariant)
+	}
 
 	if pathExists(c.tpath("etc/X11")) {
 		xDir := c.tpath("etc/X11/xorg.conf.d")
@@ -1023,13 +1062,26 @@ func stepRemoveLiveUser(c *engineCtx) error {
 	if liveUser == "" || liveUser == c.plan.Login {
 		return nil
 	}
-	args := []string{"userdel"}
-	if c.plan.HomePartition == "" {
-		args = append(args, "-r")
+	if hasTargetBin(c.plan.TargetRoot, "userdel") {
+		args := []string{"userdel"}
+		if c.plan.HomePartition == "" {
+			args = append(args, "-r")
+		}
+		args = append(args, liveUser)
+		if err := c.chroot(args...); err != nil {
+			c.logf("avviso userdel %s: %v", liveUser, err)
+		}
+		return nil
 	}
-	args = append(args, liveUser)
-	if err := c.chroot(args...); err != nil {
-		c.logf("avviso userdel %s: %v", liveUser, err)
+	if hasTargetBin(c.plan.TargetRoot, "deluser") {
+		args := []string{"deluser"}
+		if c.plan.HomePartition == "" {
+			args = append(args, "--remove-home")
+		}
+		args = append(args, liveUser)
+		if err := c.chroot(args...); err != nil {
+			c.logf("avviso deluser %s: %v", liveUser, err)
+		}
 	}
 	return nil
 }
@@ -1038,29 +1090,50 @@ func stepUsers(c *engineCtx) error {
 	p := c.plan
 	shell := "/bin/bash"
 	if !pathExists(c.tpath("bin/bash")) && !pathExists(c.tpath("usr/bin/bash")) {
-		shell = "/bin/sh"
+		if pathExists(c.tpath("bin/ash")) {
+			shell = "/bin/ash"
+		} else {
+			shell = "/bin/sh"
+		}
 	}
 
 	userHome := c.tpath("home", p.Login)
 	homeExisted := pathExists(userHome)
 
-	args := []string{"useradd"}
-	if homeExisted {
-		args = append(args, "-M")
-	} else {
-		args = append(args, "-m")
-	}
 	fullname := strings.TrimSpace(p.Fullname)
 	if fullname == "" {
 		fullname = p.Login
 	}
-	args = append(args, "-s", shell, "-c", fullname)
-	if validGroups := filterExistingTargetGroups(c.tpath("etc/group"), p.Groups); len(validGroups) > 0 {
-		args = append(args, "-G", strings.Join(validGroups, ","))
-	}
-	args = append(args, p.Login)
-	if err := c.chroot(args...); err != nil {
-		return err
+	validGroups := filterExistingTargetGroups(c.tpath("etc/group"), p.Groups)
+
+	if hasTargetBin(c.plan.TargetRoot, "useradd") {
+		args := []string{"useradd"}
+		if homeExisted {
+			args = append(args, "-M")
+		} else {
+			args = append(args, "-m")
+		}
+		args = append(args, "-s", shell, "-c", fullname)
+		if len(validGroups) > 0 {
+			args = append(args, "-G", strings.Join(validGroups, ","))
+		}
+		args = append(args, p.Login)
+		if err := c.chroot(args...); err != nil {
+			return err
+		}
+	} else {
+		// Fallback BusyBox adduser / addgroup (Alpine minimale senza pacchetto shadow)
+		args := []string{"adduser", "-D", "-s", shell, "-g", fullname}
+		if homeExisted {
+			args = append(args, "-H")
+		}
+		args = append(args, p.Login)
+		if err := c.chroot(args...); err != nil {
+			return err
+		}
+		for _, grp := range validGroups {
+			_ = c.chroot("addgroup", p.Login, grp)
+		}
 	}
 
 	if homeExisted {

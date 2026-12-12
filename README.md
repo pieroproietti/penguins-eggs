@@ -13,7 +13,7 @@ L'obiettivo è ripartire da una base pulita in Go puro e con zero dipendenze est
 
 ---
 
-## L'idea centrale: due assi ortogonali
+## L'idea centrale: rilevare le caratteristiche anzichè dipendere dalla distribuzione
 
 Invece di ramificare il codice per singola distribuzione con lunghe catene di `if/else`, il sistema separa nettamente due responsabilità indipendenti tramite le interfacce definite in `src/detect/profile.go`:
 
@@ -51,6 +51,18 @@ In questo modo basta l'ordine della lista passata a `DetectProfile` per intercet
 
 ---
 
+## Dai pacchetti nativi agli eseguibili statici universali
+
+Nelle generazioni precedenti distribuire **penguins-eggs** significava costruire e mantenere pacchetti nativi distinti per ogni famiglia di distribuzioni (`.deb` per Debian/Ubuntu/Devuan, `.rpm` per Fedora/openSUSE, `PKGBUILD`/AUR per Arch/Manjaro, `APKBUILD` per Alpine), con repository dedicati e liste di dipendenze cablate sui nomi dei pacchetti di ciascuna distro.
+
+Con la riscrittura in Go puro (`CGO_ENABLED=0`) questo intero livello di complessità scompare:
+
+1. **Binari statici universali (`glibc` e `musl`)** — `eggs`, `chef` e `wizard` sono compilati senza dipendenze C o runtime esterni. Lo stesso identico eseguibile per una data architettura (`amd64`, `arm64`, `riscv64`) funziona su qualunque distribuzione Linux — da Debian, Fedora, Arch e openSUSE fino ad Alpine Linux — senza ricompilazioni né problemi di compatibilità tra versioni delle librerie di sistema.
+2. **Un unico installer auto-contenuto (`eggs-setup`)** — Tramite `go:embed`, un singolo binario statico (`eggs-setup-<versione>-<arch>`) racchiude l'intera suite (`eggs`, `chef`, `wizard`). Basta copiarlo su qualsiasi macchina Linux ed eseguirlo (`sudo ./eggs-setup-<versione>-<arch>`) per installare atomicamente gli eseguibili, configurare le shell completion (`bash`, `zsh`, `fish`) o rimuovere tutto in modo pulito (`--uninstall`), senza passare dal gestore pacchetti della distribuzione.
+3. **Dipendenze di sistema risolte a runtime** — Ciò che in passato obbligava a impacchettare `.deb` o `.rpm` specifici era soprattutto l'elenco degli strumenti esterni richiesti per creare la ISO (`squashfs-tools` vs `squashfs`, `xorriso` vs `libisoburn`, `live-boot` vs `casper`/`archiso`/`dracut`, bootloader BIOS/UEFI). Ora è `eggs` stesso (`src/ovary/prerequisites.go`) a verificare a runtime cosa è già presente su disco e, solo se manca qualcosa, a tradurlo nei pacchetti nativi della distro ospite proponendone l'installazione tramite il `PackageManager` rilevato (`[S/n]` oppure `-y`).
+
+---
+
 ## Alberatura attuale
 
 ```text
@@ -66,7 +78,7 @@ In questo modo basta l'ordine della lista passata a `DetectProfile` per intercet
 ├── MAPPA.md                         # Mappa completa dei package e grafo delle dipendenze interne
 ├── README.md
 ├── testdata/
-│   └── roots/                       # 9 profili filesystem simulati (arch, debian, devuan, fedora, garuda, manjaro, openkylin, opensuse, ubuntu)
+│   └── roots/                       # 10 profili filesystem simulati (alpine, arch, debian, devuan, fedora, garuda, manjaro, openkylin, opensuse, ubuntu)
 └── src/
     ├── cmd/                         # Comandi CLI di eggs (main, detect, produce, sysinstall, config, export, tools, ...)
     │   ├── chef/                    # Entrypoint CLI autonomo per l'eseguibile indipendente `chef`
@@ -128,9 +140,10 @@ Rilevare il profilo del sistema locale (`/`):
 go run ./src/cmd
 ```
 
-Rilevare il profilo di un chroot o di uno dei 9 profili simulati (senza bisogno di permessi speciali per il solo `Detect`):
+Rilevare il profilo di un chroot o di uno dei 10 profili simulati (senza bisogno di permessi speciali per il solo `Detect`):
 
 ```bash
+go run ./src/cmd detect testdata/roots/alpine
 go run ./src/cmd detect testdata/roots/garuda
 go run ./src/cmd detect testdata/roots/openkylin
 ```

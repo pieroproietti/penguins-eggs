@@ -89,6 +89,39 @@ func CheckPrerequisites(rootDir string, goarch string) (*PrerequisitesPlan, erro
 		}
 	}
 
+	// 4. Su Alpine Linux (apk / BusyBox) i tool di partizionamento, formattazione, gestione
+	// utenti e moduli GRUB per la successiva installazione su disco (krill) non fanno parte
+	// di busybox base: ne verifichiamo la presenza effettiva su disco.
+	if pkgMgr.Name() == "apk" {
+		if !hasSystemBinary(rootDir, "lsblk") {
+			addPkg("lsblk")
+		}
+		if !hasSystemBinary(rootDir, "sfdisk") {
+			addPkg("sfdisk")
+		}
+		if !hasSystemBinary(rootDir, "wipefs") {
+			addPkg("wipefs")
+		}
+		if !hasNonBusyboxBinary(rootDir, "blkid") {
+			addPkg("blkid")
+		}
+		if !hasSystemBinary(rootDir, "mkfs.ext4") {
+			addPkg("e2fsprogs")
+		}
+		if !hasSystemBinary(rootDir, "useradd") {
+			addPkg("shadow")
+		}
+		if !hasSystemBinary(rootDir, "sudo") {
+			addPkg("sudo")
+		}
+		if !hasSystemBinary(rootDir, "efibootmgr") {
+			addPkg("efibootmgr")
+		}
+		if (goarch == "amd64" || goarch == "386") && !dirExists(filepath.Join(rootDir, "usr/lib/grub/i386-pc")) {
+			addPkg("grub-bios")
+		}
+	}
+
 	return &PrerequisitesPlan{
 		PkgManager:      pkgMgr,
 		MissingPackages: missing,
@@ -244,6 +277,9 @@ func missingInitramfsPackages(rootDir, pkgMgrName string) []string {
 		if initDrv.Name() == "live-boot" && osRel.HasToken("ubuntu") && !hasInitramfsBusybox(rootDir) {
 			return []string{"busybox-initramfs"}
 		}
+		if initDrv.Name() == "alpine" && !fileExistsIn(filepath.Join(rootDir, "usr/share/mkinitfs/initramfs-init")) {
+			return []string{"mkinitfs"}
+		}
 		return nil
 	}
 
@@ -303,7 +339,7 @@ func missingUEFIPackages(pkgMgrName, goarch string) []string {
 		}
 		return []string{"grub2-x86_64-efi"}
 	case "apk":
-		return []string{"grub", "grub-efi"}
+		return []string{"grub", "grub-efi", "efibootmgr"}
 	}
 	return nil
 }
@@ -317,7 +353,7 @@ func missingBIOSPackages(pkgMgrName string) []string {
 	case "zypper":
 		return []string{"syslinux"}
 	case "apk":
-		return []string{"syslinux"}
+		return []string{"syslinux", "grub-bios"}
 	}
 	// Su Fedora recente isolinux non è sempre presente o si usa pure-UEFI
 	return nil
@@ -427,6 +463,29 @@ func hasSystemBinary(rootDir, name string) bool {
 		if fileExistsIn(filepath.Join(rootDir, dir, name)) {
 			return true
 		}
+	}
+	return false
+}
+
+// hasNonBusyboxBinary verifica che il comando esista come binario autonomo (es. pacchetto apk "blkid"
+// con supporto a "-s UUID -o value") e non sia soltanto un applet symlinkato a /bin/busybox.
+func hasNonBusyboxBinary(rootDir, name string) bool {
+	for _, dir := range []string{"usr/local/sbin", "usr/local/bin", "usr/sbin", "usr/bin", "sbin", "bin"} {
+		cand := filepath.Join(rootDir, dir, name)
+		st, err := os.Lstat(cand)
+		if err != nil || st.IsDir() {
+			continue
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			target, lErr := os.Readlink(cand)
+			if lErr != nil || strings.Contains(filepath.Base(target), "busybox") {
+				continue
+			}
+			if !fileExistsIn(cand) {
+				continue
+			}
+		}
+		return true
 	}
 	return false
 }
