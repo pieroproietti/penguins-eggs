@@ -16,11 +16,47 @@ func (d *DracutDriver) Name() string {
 }
 
 func (d *DracutDriver) Detect(rootDir string) bool {
-	return hasDracutBinary(rootDir)
+	return IsDracutSystem(rootDir)
+}
+
+// IsDebianFamily verifica se rootDir appartiene alla famiglia Debian/Ubuntu/Devuan
+// (tramite /etc/os-release, /etc/debian_version o gli strumenti apt/dpkg).
+func IsDebianFamily(rootDir string) bool {
+	if rootDir == "" {
+		rootDir = "/"
+	}
+	if sys.FileExists(rootDir, "etc/debian_version") {
+		return true
+	}
+	if hasOSReleaseID(rootDir) {
+		return hasOSReleaseToken(rootDir, "debian", "ubuntu", "devuan", "openkylin", "linuxmint", "kali", "pop", "raspbian")
+	}
+	return (&AptManager{}).Detect(rootDir) || sys.FileExists(rootDir, "var/lib/dpkg/status")
+}
+
+// HasInitramfsTools verifica se initramfs-tools (update-initramfs / mkinitramfs o i relativi script live)
+// è presente nel filesystem target.
+func HasInitramfsTools(rootDir string) bool {
+	if rootDir == "" {
+		rootDir = "/"
+	}
+	return hasAnyInitBin(rootDir, "update-initramfs", "mkinitramfs") ||
+		sys.FileExists(rootDir, "usr/sbin/update-initramfs.orig.initramfs-tools") ||
+		sys.FileExists(rootDir, "usr/share/initramfs-tools/scripts/live") ||
+		sys.FileExists(rootDir, "usr/lib/initramfs-tools/scripts/live") ||
+		sys.FileExists(rootDir, "usr/share/initramfs-tools/scripts/casper") ||
+		sys.FileExists(rootDir, "usr/lib/initramfs-tools/scripts/casper")
+}
+
+// PrefersInitramfsTools restituisce true sulle distribuzioni di famiglia Debian/Ubuntu/Devuan
+// quando update-initramfs (initramfs-tools) è installato: in tal caso initramfs-tools ha sempre
+// la precedenza su un eventuale binario dracut coesistente.
+func PrefersInitramfsTools(rootDir string) bool {
+	return IsDebianFamily(rootDir) && HasInitramfsTools(rootDir)
 }
 
 // IsDracutSystem verifica se rootDir utilizza dracut come gestore initramfs primario
-// (es. Fedora, openSUSE, Garuda, EndeavourOS o sistemi Arch/Debian migrati a dracut),
+// (es. Fedora, openSUSE, Garuda, EndeavourOS o sistemi Arch/Debian privi di initramfs-tools),
 // distinguendolo dai sistemi mkinitcpio/initramfs-tools in cui il binario dracut è
 // installato solo come dipendenza collaterale.
 func IsDracutSystem(rootDir string) bool {
@@ -28,6 +64,12 @@ func IsDracutSystem(rootDir string) bool {
 		rootDir = "/"
 	}
 	if !hasDracutBinary(rootDir) {
+		return false
+	}
+
+	// Su Debian/Ubuntu/Devuan, se initramfs-tools (update-initramfs) è presente,
+	// ha sempre la priorità su dracut (usato solo come fallback quando update-initramfs manca).
+	if PrefersInitramfsTools(rootDir) {
 		return false
 	}
 
@@ -42,12 +84,11 @@ func IsDracutSystem(rootDir string) bool {
 	}
 
 	hasMkinitcpio := hasAnyInitBin(rootDir, "mkinitcpio")
-	hasInitramfsTools := hasAnyInitBin(rootDir, "update-initramfs", "mkinitramfs") ||
-		sys.FileExists(rootDir, "usr/share/initramfs-tools/scripts/live") ||
-		sys.FileExists(rootDir, "usr/share/initramfs-tools/scripts/casper")
+	hasInitramfsTools := HasInitramfsTools(rootDir)
+	hasMkinitfs := hasAnyInitBin(rootDir, "mkinitfs")
 
-	// 3. Se né mkinitcpio né initramfs-tools sono presenti, dracut è il generatore nativo
-	return !hasMkinitcpio && !hasInitramfsTools
+	// 3. Se né mkinitcpio né initramfs-tools né mkinitfs sono presenti, dracut è il generatore nativo
+	return !hasMkinitcpio && !hasInitramfsTools && !hasMkinitfs
 }
 
 func hasDracutBinary(rootDir string) bool {
@@ -129,12 +170,11 @@ func hasGlobMatch(rootDir, relPattern string) bool {
 	return err == nil && len(matches) > 0
 }
 
-func hasOSReleaseToken(rootDir string, tokens ...string) bool {
+func readOSReleaseIDAndLike(rootDir string) (id string, idLike string) {
 	raw, err := os.ReadFile(filepath.Join(rootDir, "etc/os-release"))
 	if err != nil {
-		return false
+		return "", ""
 	}
-	var id, idLike string
 	for _, ln := range strings.Split(string(raw), "\n") {
 		ln = strings.TrimSpace(ln)
 		switch {
@@ -143,6 +183,19 @@ func hasOSReleaseToken(rootDir string, tokens ...string) bool {
 		case strings.HasPrefix(ln, "ID_LIKE="):
 			idLike = strings.ToLower(strings.Trim(strings.TrimPrefix(ln, "ID_LIKE="), `"'`))
 		}
+	}
+	return id, idLike
+}
+
+func hasOSReleaseID(rootDir string) bool {
+	id, idLike := readOSReleaseIDAndLike(rootDir)
+	return id != "" || idLike != ""
+}
+
+func hasOSReleaseToken(rootDir string, tokens ...string) bool {
+	id, idLike := readOSReleaseIDAndLike(rootDir)
+	if id == "" && idLike == "" {
+		return false
 	}
 	paddedLike := " " + idLike + " "
 	for _, tok := range tokens {

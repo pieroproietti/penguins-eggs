@@ -54,6 +54,19 @@ func TestCheckPrerequisitesVirginDistros(t *testing.T) {
 			mustNot:  []string{"live-boot"},
 		},
 		{
+			name: "ubuntu-with-update-initramfs-and-incidental-dracut",
+			files: map[string]string{
+				"etc/os-release":                           "ID=ubuntu\nID_LIKE=debian\n",
+				"usr/bin/apt-get":                          "#!/bin/sh\n",
+				"usr/sbin/update-initramfs":                "#!/bin/sh\n",
+				"usr/bin/dracut":                           "#!/bin/sh\n",
+				"usr/lib/dracut/modules.d/90dmsquash-live": "# dracut live\n",
+			},
+			wantMgr:  "apt",
+			mustHave: []string{"casper"},
+			mustNot:  []string{"dracut", "live-boot"},
+		},
+		{
 			name: "virgin-arch",
 			files: map[string]string{
 				"etc/os-release": "ID=arch\n",

@@ -27,14 +27,11 @@ src/
 │   │   ├── commands.go   # Implementazione comandi e output strutturato --json / --names
 │   │   └── completion.go # Comando CLI `chef completion` (bash, zsh, fish e --install)
 │   └── wizard/           # Entrypoint CLI autonomo del binario TUI separato `wizard`
-│       └── main.go       # Avvio TUI (produce, install, config, output), --dry-run e version
+│       └── main.go       # Avvio plancia TUI per `eggs produce`, --dry-run e version
 │
-├── wizard/               # Frontend TUI pure-Go per `eggs` (zero dipendenze da ovary/krill/chef)
-│   ├── wizard.go         # Loop principale Bubble Tea, barra di stato superiore e navigazione viste
-│   ├── runner.go         # Wrapper os/exec con conferma comando CLI, sudo/pkexec e log streaming live
-│   ├── view_produce.go   # Vista TUI creazione ISO (`eggs produce`) con anteprima CLI dinamica
-│   ├── view_install.go   # Vista TUI installazione sistema in Live (`eggs sysinstall` / Krill)
-│   └── view_config.go    # Vista TUI configurazione rapida (`eggs config --set`, `anonymous`) e diagnostica
+├── wizard/               # Plancia TUI pure-Go per `eggs produce` (zero dipendenze da ovary/krill/chef)
+│   ├── wizard.go         # Schermata unica Bubble Tea (header detect, form produce e anteprima CLI)
+│   └── runner.go         # Esecutore os/exec con elevazione sudo/pkexec e log streaming live
 │
 ├── chef/                 # Motore dichiarativo delle ricette YAML (dipende solo da detect e sys)
 │   ├── types.go          # Strutture dati per ricette, step, variabili, JSON e validazione

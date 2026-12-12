@@ -62,10 +62,9 @@ In questo modo basta l'ordine della lista passata a `DetectProfile` per intercet
     ├── cmd/                         # Comandi CLI di eggs (main, detect, produce, sysinstall, ecc.)
     │   ├── chef/                    # Entrypoint CLI autonomo per l'eseguibile indipendente `chef`
     │   └── wizard/                  # Entrypoint CLI autonomo per il frontend TUI indipendente `wizard`
-    ├── wizard/                      # Frontend TUI pure-Go per `eggs` (via os/exec, zero CGO)
-    │   ├── wizard.go                # Loop Bubble Tea, barra di stato (distro/arch/live) e navigazione viste
-    │   ├── runner.go                # Esecutore os/exec con conferma comando CLI, sudo/pkexec e streaming log
-    │   └── view_{produce,install,config}.go
+    ├── wizard/                      # Plancia TUI pure-Go per `eggs produce` (via os/exec, zero CGO)
+    │   ├── wizard.go                # Schermata unica Bubble Tea (header detect, form produce e anteprima CLI)
+    │   └── runner.go                # Esecutore os/exec con elevazione sudo/pkexec e streaming log live
     ├── chef/                        # Motore delle ricette YAML dichiarative (penguins-chef, disaccoppiato da ovary/krill)
     │   ├── types.go                 # Modello ricette, ingredienti/step, variabili, JSON e validazione
     │   ├── yaml.go                  # Parser YAML pure-Go zero-dependency

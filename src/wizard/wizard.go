@@ -19,72 +19,77 @@ import (
 	"github.com/mattn/go-isatty"
 )
 
-// ViewID identifica le schermate principali della TUI `wizard` (dedicata esclusivamente a `eggs`).
-type ViewID int
-
-const (
-	ViewProduce ViewID = iota
-	ViewInstall
-	ViewConfig
-	ViewLogs
-	viewCount
-)
-
 // Options configura l'avvio dell'eseguibile autonomo `wizard`.
 type Options struct {
-	AppVersion     string
-	EggsBin        string
-	DryRun         bool
-	InitialView    ViewID
-	AutoSelectLive bool
+	AppVersion string
+	EggsBin    string
+	DryRun     bool
 }
 
-// SystemStatus contiene lo stato host/live letto da `eggs detect --json` e il binario `eggs` rilevato nel PATH.
+// SystemStatus contiene i dati essenziali rilevati da `eggs detect --json` e il binario `eggs` nel PATH.
 type SystemStatus struct {
 	EggsPath  string
 	EggsFound bool
 	Elevator  string // "", "sudo", "pkexec", "none"
 	EUID      int
 
-	Distro               string   `json:"distro"`
-	Arch                 string   `json:"arch"`
-	Hostname             string   `json:"hostname"`
-	KernelVersion        string   `json:"kernel_version"`
-	Firmware             string   `json:"firmware"`
-	PkgManager           string   `json:"pkg_manager"`
-	InitramfsDriver      string   `json:"initramfs_driver"`
-	SELinux              string   `json:"selinux"`
-	MissingPrerequisites []string `json:"missing_prerequisites"`
-	VolID                string   `json:"vol_id"`
-	AutoISOPrefix        string   `json:"auto_iso_prefix"`
-
-	IsLive               bool     `json:"is_live"`
-	LiveSquashFS         string   `json:"live_squashfs"`
-	LiveMode             string   `json:"live_mode"`
-	LiveUser             string   `json:"live_user"`
-	RecommendedInstaller string   `json:"recommended_installer"`
-	HasCalamares         bool     `json:"has_calamares"`
-	HasDisplay           bool     `json:"has_display"`
-	Filesystems          []string `json:"filesystems"`
-	Disks                []string `json:"disks"`
+	Distro        string `json:"distro"`
+	Arch          string `json:"arch"`
+	HasDisplay    bool   `json:"has_display"`
+	AutoISOPrefix string `json:"auto_iso_prefix"`
+	IsLive        bool   `json:"is_live"`
 }
 
-// EggsConfig rappresenta la configurazione letta tramite `eggs config --json` (o fallback `--show`).
+// EnvironmentLabel restituisce "Desktop" o "CLI" in base ai dati rilevati da `eggs detect --json`.
+func (s SystemStatus) EnvironmentLabel() string {
+	if s.HasDisplay {
+		return "Desktop"
+	}
+	return "CLI"
+}
+
+// EggsConfig rappresenta i default operativi letti da `eggs config --json` (o fallback `--show`).
 type EggsConfig struct {
-	ConfigPath       string `json:"config_path"`
-	ExcludePath      string `json:"exclude_path"`
-	WorkDir          string `json:"work_dir"`
-	TargetDir        string `json:"target_dir"`
-	User             string `json:"user"`
-	Password         string `json:"password"`
-	CompressionAlgo  string `json:"compression_algo"`
-	CompressionLevel int    `json:"compression_level"`
-	ISOPrefix        string `json:"iso_prefix"`
-	AutoISOPrefix    string `json:"auto_iso_prefix"`
-	Installer        string `json:"installer"`
-	RamMode          bool   `json:"ram_mode"`
-	Anonymous        bool   `json:"anonymous"`
+	CompressionAlgo string `json:"compression_algo"`
+	ISOPrefix       string `json:"iso_prefix"`
+	AutoISOPrefix   string `json:"auto_iso_prefix"`
+	Anonymous       bool   `json:"anonymous"`
 }
+
+var (
+	produceCompressions = []struct {
+		Algo string
+		Desc string
+	}{
+		{"zstd", "zstd (veloce e bilanciata)"},
+		{"xz", "xz (massima compressione)"},
+		{"gzip", "gzip (compatibilità universale)"},
+	}
+
+	produceModes = []struct {
+		Flag string
+		Desc string
+	}{
+		{"", "standard (sessione live pulita)"},
+		{"--clone", "--clone (preserva utenti e /home)"},
+		{"--crypted", "--crypted (clone cifrato LUKS2)"},
+	}
+)
+
+const (
+	fieldPrefix = iota
+	fieldCompression
+	fieldMode
+	fieldAnonymous
+	fieldActions
+	fieldCount
+)
+
+const (
+	actionProduce = iota
+	actionDryRun
+	actionCount
+)
 
 // Palette colori identica a `src/krill/tui.go` (pure-Go, compatibile console Linux/SSH/terminali moderni).
 var (
@@ -111,12 +116,11 @@ func arrowMarker() string {
 	return "→ "
 }
 
-// Model è il modello principale Bubble Tea di `wizard`, modellato su `krillModel` (`src/krill/tui.go`).
+// Model è la plancia TUI a singola schermata di `wizard` per `eggs produce`, modellata su `src/krill/tui.go`.
 type Model struct {
-	opts       Options
-	sys        SystemStatus
-	cfg        EggsConfig
-	activeView ViewID
+	opts Options
+	sys  SystemStatus
+	cfg  EggsConfig
 
 	termWidth  int
 	termHeight int
@@ -124,10 +128,14 @@ type Model struct {
 	bannerInfo string
 	quitting   bool
 
-	produce produceViewState
-	install installViewState
-	config  configViewState
-	runner  RunnerState
+	focus       int
+	actionIdx   int
+	prefixInput textinput.Model
+	compIdx     int
+	modeIdx     int
+	anonymous   bool
+
+	runner RunnerState
 }
 
 // Run avvia il binario autonomo `wizard` (oppure stampa il riepilogo non interattivo in `--dry-run`).
@@ -154,14 +162,15 @@ func Run(opts Options) error {
 // PrintDryRunSummary stampa il riepilogo diagnostico non interattivo di `wizard --dry-run`.
 func PrintDryRunSummary(out io.Writer, m Model) {
 	fmt.Fprintf(out, "penguins-wizard (wizard) %s\n", m.opts.AppVersion)
-	fmt.Fprintf(out, "Distro / Arch:   %s (%s)\n", m.sys.Distro, m.sys.Arch)
-	fmt.Fprintf(out, "Sessione Live:   %v\n", m.sys.IsLive)
+	fmt.Fprintf(out, "Distro:          %s\n", m.sys.Distro)
+	fmt.Fprintf(out, "Ambiente:        %s\n", m.sys.EnvironmentLabel())
+	fmt.Fprintf(out, "Architettura:    %s\n", m.sys.Arch)
 	if m.sys.EggsFound {
 		fmt.Fprintf(out, "Binario eggs:    %s\n", m.sys.EggsPath)
 	} else {
 		fmt.Fprintln(out, "Binario eggs:    non trovato nel PATH")
 	}
-	fmt.Fprintf(out, "Elevazione:      %s\n", orFallback(m.sys.Elevator, "root diretto"))
+	fmt.Fprintf(out, "Comando:         %s\n", PreviewCommandLine(m.BuildProduceSpec(false), m.sys))
 }
 
 // NewModel costruisce e inizializza il modello interrogando esclusivamente `eggs` via os/exec.
@@ -169,43 +178,68 @@ func NewModel(opts Options) Model {
 	if opts.AppVersion == "" {
 		opts.AppVersion = "devel"
 	}
-
 	sys := ProbeSystemStatus(opts.EggsBin)
 	cfg := ProbeEggsConfig(sys)
+	return newModelWithState(opts, sys, cfg)
+}
 
-	initial := opts.InitialView
-	if opts.AutoSelectLive && sys.IsLive {
-		initial = ViewInstall
+func newModelWithState(opts Options, sys SystemStatus, cfg EggsConfig) Model {
+	if opts.AppVersion == "" {
+		opts.AppVersion = "devel"
+	}
+
+	ti := textinput.New()
+	ti.Prompt = ""
+	ti.CharLimit = 96
+	ti.Width = 44
+	ti.Placeholder = resolveAutoPrefixPlaceholder(sys, cfg)
+	ti.SetValue(cfg.ISOPrefix)
+
+	compIdx := 0
+	for i, c := range produceCompressions {
+		if c.Algo == cfg.CompressionAlgo {
+			compIdx = i
+			break
+		}
 	}
 
 	m := Model{
-		opts:       opts,
-		sys:        sys,
-		cfg:        cfg,
-		activeView: initial,
-		termWidth:  90,
-		termHeight: 26,
-		runner:     newRunnerState(),
+		opts:        opts,
+		sys:         sys,
+		cfg:         cfg,
+		termWidth:   90,
+		termHeight:  26,
+		focus:       fieldPrefix,
+		actionIdx:   actionProduce,
+		prefixInput: ti,
+		compIdx:     compIdx,
+		modeIdx:     0,
+		anonymous:   cfg.Anonymous,
+		runner:      newRunnerState(),
 	}
-	m.runner.syncViewportSize(m.innerWidth()-2, m.logViewportHeight())
-	m.produce = newProduceViewState(sys, cfg)
-	m.install = newInstallViewState(sys, cfg)
-	m.config = newConfigViewState(sys, cfg)
-	m.syncFocusForActiveView()
+	m.runner.syncViewportSize(m.innerWidth(), m.logViewportHeight())
+	m.syncFocus()
 	return m
+}
+
+func resolveAutoPrefixPlaceholder(sys SystemStatus, cfg EggsConfig) string {
+	if cfg.AutoISOPrefix != "" {
+		return cfg.AutoISOPrefix
+	}
+	if sys.AutoISOPrefix != "" {
+		return sys.AutoISOPrefix
+	}
+	return "auto (egg-of-<distro>-<codename>-<host>-<arch>)"
 }
 
 // ProbeSystemStatus rileva `eggs` e `sudo`/`pkexec` nel PATH e interroga `eggs detect --json`
 // con fallback stdlib puro se `eggs` non è installato.
 func ProbeSystemStatus(eggsOverride string) SystemStatus {
 	st := SystemStatus{
-		EUID:     os.Geteuid(),
-		Arch:     runtime.GOARCH,
-		Distro:   readOSReleasePretty("/etc/os-release"),
-		Firmware: detectLocalFirmware(),
-	}
-	if h, err := os.Hostname(); err == nil {
-		st.Hostname = h
+		EUID:       os.Geteuid(),
+		Arch:       runtime.GOARCH,
+		Distro:     readOSReleasePretty("/etc/os-release"),
+		HasDisplay: os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "",
 	}
 	if st.Distro == "" {
 		st.Distro = "Linux"
@@ -231,65 +265,28 @@ func ProbeSystemStatus(eggsOverride string) SystemStatus {
 		if err == nil {
 			var parsed SystemStatus
 			if jsonErr := json.Unmarshal(out, &parsed); jsonErr == nil {
-				mergeDetectedStatus(&st, parsed)
+				if parsed.Distro != "" {
+					st.Distro = parsed.Distro
+				}
+				if parsed.Arch != "" {
+					st.Arch = parsed.Arch
+				}
+				st.HasDisplay = parsed.HasDisplay
+				st.AutoISOPrefix = parsed.AutoISOPrefix
+				st.IsLive = parsed.IsLive
 				return st
 			}
 		}
 	}
 
-	st.IsLive = detectLocalLiveMount()
 	return st
 }
 
-func mergeDetectedStatus(dst *SystemStatus, src SystemStatus) {
-	if src.Distro != "" {
-		dst.Distro = src.Distro
-	}
-	if src.Arch != "" {
-		dst.Arch = src.Arch
-	}
-	if src.Hostname != "" {
-		dst.Hostname = src.Hostname
-	}
-	if src.KernelVersion != "" {
-		dst.KernelVersion = src.KernelVersion
-	}
-	if src.Firmware != "" {
-		dst.Firmware = src.Firmware
-	}
-	dst.PkgManager = src.PkgManager
-	dst.InitramfsDriver = src.InitramfsDriver
-	dst.SELinux = src.SELinux
-	dst.MissingPrerequisites = src.MissingPrerequisites
-	dst.VolID = src.VolID
-	dst.AutoISOPrefix = src.AutoISOPrefix
-	dst.IsLive = src.IsLive
-	dst.LiveSquashFS = src.LiveSquashFS
-	dst.LiveMode = src.LiveMode
-	dst.LiveUser = src.LiveUser
-	dst.RecommendedInstaller = src.RecommendedInstaller
-	dst.HasCalamares = src.HasCalamares
-	dst.HasDisplay = src.HasDisplay
-	dst.Filesystems = src.Filesystems
-	dst.Disks = src.Disks
-}
-
-// ProbeEggsConfig legge la configurazione corrente tramite `eggs config --json` (o fallback `--show`).
+// ProbeEggsConfig legge i default operativi correnti tramite `eggs config --json` (o fallback `--show`).
 func ProbeEggsConfig(sys SystemStatus) EggsConfig {
 	cfg := EggsConfig{
-		ConfigPath:       "/etc/penguins-eggs.d/custom.yaml",
-		ExcludePath:      "/etc/penguins-eggs.d/custom.exclude.list",
-		WorkDir:          "/home/eggs",
-		User:             "live",
-		Password:         "evolution",
-		CompressionAlgo:  "zstd",
-		CompressionLevel: 3,
-		Installer:        "krill",
-		RamMode:          true,
-		AutoISOPrefix:    sys.AutoISOPrefix,
-	}
-	if sys.HasCalamares {
-		cfg.Installer = "calamares"
+		CompressionAlgo: "zstd",
+		AutoISOPrefix:   sys.AutoISOPrefix,
 	}
 	if !sys.EggsFound {
 		return cfg
@@ -298,23 +295,8 @@ func ProbeEggsConfig(sys SystemStatus) EggsConfig {
 	if out, err := exec.Command(sys.EggsPath, "config", "--json").Output(); err == nil {
 		var parsed EggsConfig
 		if json.Unmarshal(out, &parsed) == nil {
-			if parsed.WorkDir == "" {
-				parsed.WorkDir = "/home/eggs"
-			}
-			if parsed.User == "" {
-				parsed.User = "live"
-			}
-			if parsed.Password == "" {
-				parsed.Password = "evolution"
-			}
 			if parsed.CompressionAlgo == "" {
 				parsed.CompressionAlgo = "zstd"
-			}
-			if parsed.CompressionLevel <= 0 {
-				parsed.CompressionLevel = 3
-			}
-			if parsed.Installer == "" {
-				parsed.Installer = "krill"
 			}
 			if parsed.AutoISOPrefix == "" {
 				parsed.AutoISOPrefix = sys.AutoISOPrefix
@@ -323,7 +305,6 @@ func ProbeEggsConfig(sys SystemStatus) EggsConfig {
 		}
 	}
 
-	// Fallback testuale se la versione di `eggs` nel PATH supporta solo `--show`
 	if out, err := exec.Command(sys.EggsPath, "config", "--show").Output(); err == nil {
 		parseConfigShowFallback(string(out), &cfg)
 	}
@@ -339,36 +320,13 @@ func parseConfigShowFallback(text string, cfg *EggsConfig) {
 		key := strings.ToLower(strings.TrimSpace(k))
 		val := strings.TrimSpace(v)
 		switch key {
-		case "workdir":
-			if val != "" {
-				cfg.WorkDir = val
-			}
-		case "targetdir":
-			cfg.TargetDir = val
-		case "live user":
-			if val != "" {
-				cfg.User = val
-			}
-		case "live password":
-			if val != "" {
-				cfg.Password = val
-			}
 		case "compression":
-			fields := strings.Fields(val)
-			if len(fields) > 0 {
+			if fields := strings.Fields(val); len(fields) > 0 {
 				cfg.CompressionAlgo = fields[0]
 			}
 		case "iso prefix":
 			if !strings.HasPrefix(val, "(auto") {
 				cfg.ISOPrefix = val
-			}
-		case "ram mode":
-			if b, err := strconv.ParseBool(val); err == nil {
-				cfg.RamMode = b
-			}
-		case "installer":
-			if val != "" {
-				cfg.Installer = val
 			}
 		case "anonymous":
 			if b, err := strconv.ParseBool(val); err == nil {
@@ -382,8 +340,7 @@ func resolveBinary(override, name string) (string, bool) {
 	if strings.TrimSpace(override) != "" {
 		p := strings.TrimSpace(override)
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			abs, aErr := filepath.Abs(p)
-			if aErr == nil {
+			if abs, aErr := filepath.Abs(p); aErr == nil {
 				return abs, true
 			}
 			return p, true
@@ -422,20 +379,76 @@ func readOSReleasePretty(path string) string {
 	return name
 }
 
-func detectLocalFirmware() string {
-	if st, err := os.Stat("/sys/firmware/efi"); err == nil && st.IsDir() {
-		return "UEFI"
+// BuildProduceSpec costruisce il CommandSpec `eggs produce ...` corrispondente ai parametri selezionati.
+func (m Model) BuildProduceSpec(dryRun bool) CommandSpec {
+	args := []string{"produce"}
+
+	if prefix := strings.TrimSpace(m.prefixInput.Value()); prefix != "" {
+		args = append(args, "--prefix", prefix)
 	}
-	return "BIOS Legacy"
+
+	algo := produceCompressions[m.compIdx].Algo
+	args = append(args, "--compression", algo)
+
+	if modeFlag := produceModes[m.modeIdx].Flag; modeFlag != "" {
+		args = append(args, modeFlag)
+	}
+
+	if m.anonymous {
+		args = append(args, "--anonymous")
+	}
+
+	if dryRun {
+		args = append(args, "--dry-run")
+	} else {
+		args = append(args, "-y")
+	}
+
+	title := "Produzione ISO Live (eggs produce)"
+	if dryRun {
+		title = "Preflight Produzione ISO (eggs produce --dry-run)"
+	}
+
+	return CommandSpec{
+		Title:     title,
+		Binary:    "eggs",
+		Args:      args,
+		NeedsRoot: !dryRun,
+	}
 }
 
-func detectLocalLiveMount() bool {
-	for _, marker := range []string{"/run/live/medium", "/lib/live/mount/medium", "/cdrom", "/run/archiso/bootmnt", "/run/miso/bootmnt"} {
-		if st, err := os.Stat(marker); err == nil && st.IsDir() {
-			return true
+func (m Model) currentPreviewSpec() CommandSpec {
+	return m.BuildProduceSpec(m.actionIdx == actionDryRun)
+}
+
+func (m *Model) syncFocus() tea.Cmd {
+	if m.runner.stage == runnerRunning || m.focus != fieldPrefix {
+		m.prefixInput.Blur()
+		return nil
+	}
+	return m.prefixInput.Focus()
+}
+
+func (m Model) isTextFocused() bool {
+	return m.runner.stage != runnerRunning && m.focus == fieldPrefix
+}
+
+func (m *Model) moveFocus(delta int) tea.Cmd {
+	m.focus = wrapIdx(m.focus+delta, fieldCount)
+	return m.syncFocus()
+}
+
+func (m *Model) reloadExternalState() {
+	m.sys = ProbeSystemStatus(m.opts.EggsBin)
+	m.cfg = ProbeEggsConfig(m.sys)
+	m.prefixInput.Placeholder = resolveAutoPrefixPlaceholder(m.sys, m.cfg)
+	m.anonymous = m.cfg.Anonymous
+	for i, c := range produceCompressions {
+		if c.Algo == m.cfg.CompressionAlgo {
+			m.compIdx = i
+			break
 		}
 	}
-	return false
 }
 
 func (m Model) Init() tea.Cmd {
@@ -447,7 +460,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.termWidth = msg.Width
 		m.termHeight = msg.Height
-		m.runner.syncViewportSize(m.innerWidth()-2, m.logViewportHeight())
+		m.runner.syncViewportSize(m.innerWidth(), m.logViewportHeight())
 		return m, nil
 
 	case spinner.TickMsg:
@@ -467,25 +480,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				Text:     fmt.Sprintf("Autenticazione sudo annullata o fallita: %v", msg.err),
 				IsStderr: true,
 			})
-			return m, nil
+			return m, m.syncFocus()
 		}
 		return m, m.startStreamingProcess(msg.cmd)
-
-	case interactiveExecDoneMsg:
-		m.runner.stage = runnerFinished
-		m.runner.duration = msg.duration
-		m.runner.exitCode = extractExitCode(msg.err)
-		m.runner.runErr = msg.err
-		if msg.err == nil {
-			m.runner.appendLog(LogEntry{Text: "==> Sessione interattiva completata con successo (exit 0)."})
-			m.applyPostRunHook(msg.cmd.Spec.OnSuccess)
-		} else {
-			m.runner.appendLog(LogEntry{
-				Text:     fmt.Sprintf("Sessione interattiva terminata con errore (exit %d): %v", m.runner.exitCode, msg.err),
-				IsStderr: true,
-			})
-		}
-		return m, nil
 
 	case runnerLogMsg:
 		m.runner.appendLog(msg.entry)
@@ -500,10 +497,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.runner.duration = msg.duration
 		m.runner.runErr = msg.err
 		m.runner.msgCh = nil
-		if msg.exitCode == 0 && msg.err == nil {
-			m.applyPostRunHook(m.runner.active.Spec.OnSuccess)
-		}
-		return m, nil
+		return m, m.syncFocus()
 
 	case tea.KeyMsg:
 		key := msg.String()
@@ -515,144 +509,114 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 
-		// Schermata di conferma esecuzione comando
-		if m.runner.stage == runnerConfirming {
-			return m.updateConfirmModal(msg)
-		}
-
-		// Mentre un comando è in streaming, la vista Output gestisce scroll e SIGINT (Ctrl+X)
-		if m.runner.stage == runnerRunning && m.activeView == ViewLogs {
-			if key == "tab" {
-				next := ViewID(wrapIdx(int(m.activeView)+1, int(viewCount)))
-				return m.switchView(next)
+		// Durante l'esecuzione del processo, i tasti scorrono il log live o inviano SIGINT (Ctrl+X)
+		if m.runner.stage == runnerRunning {
+			if key == "ctrl+x" {
+				m.runner.appendLog(LogEntry{Text: "==> Invio SIGINT al processo in esecuzione...", IsStderr: true})
+				m.runner.interruptProcess()
+				return m, nil
 			}
-			if key == "shift+tab" {
-				prev := ViewID(wrapIdx(int(m.activeView)-1, int(viewCount)))
-				return m.switchView(prev)
-			}
-			return m.updateLogsView(msg)
-		}
-
-		// Navigazione globale tra le schermate (coerente con Krill / eggs config)
-		switch key {
-		case "f1":
-			return m.switchView(ViewProduce)
-		case "f2":
-			return m.switchView(ViewInstall)
-		case "f3":
-			return m.switchView(ViewConfig)
-		case "f4", "ctrl+l":
-			return m.switchView(ViewLogs)
-		case "ctrl+r":
-			m.reloadAllExternalState()
-			m.bannerInfo = "Stato di sistema e configurazione eggs ricaricati."
+			m.runner.scrollByKey(key, true)
 			return m, nil
-		case "tab":
-			next := ViewID(wrapIdx(int(m.activeView)+1, int(viewCount)))
-			return m.switchView(next)
-		case "shift+tab":
-			prev := ViewID(wrapIdx(int(m.activeView)-1, int(viewCount)))
-			return m.switchView(prev)
+		}
+
+		// Scroll rapido del pannello output anche da form fermo (PgUp/PgDn/Ctrl+U/Ctrl+D)
+		if m.runner.scrollByKey(key, false) {
+			return m, nil
+		}
+
+		switch key {
 		case "esc":
-			if m.activeView == ViewLogs {
-				return m.updateLogsView(msg)
-			}
-			if m.runner.stage != runnerRunning {
+			m.quitting = true
+			return m, tea.Quit
+		case "ctrl+r":
+			m.reloadExternalState()
+			m.bannerErr = ""
+			m.bannerInfo = "Stato rilevato da eggs ricaricato."
+			return m, nil
+		case "up", "shift+tab":
+			m.bannerErr = ""
+			m.bannerInfo = ""
+			return m, m.moveFocus(-1)
+		case "down", "tab":
+			m.bannerErr = ""
+			m.bannerInfo = ""
+			return m, m.moveFocus(1)
+		}
+
+		if !m.isTextFocused() {
+			switch key {
+			case "q":
 				m.quitting = true
 				return m, tea.Quit
-			}
-			return m, nil
-		}
-
-		// Scorciatoie numeriche e 'q' attive quando nessun textinput sta ricevendo testo
-		if !m.isEditingTextInput() {
-			switch key {
-			case "1":
-				return m.switchView(ViewProduce)
-			case "2":
-				return m.switchView(ViewInstall)
-			case "3":
-				return m.switchView(ViewConfig)
-			case "4":
-				return m.switchView(ViewLogs)
-			case "q":
-				if m.runner.stage != runnerRunning {
-					m.quitting = true
-					return m, tea.Quit
-				}
-				return m, nil
+			case "k":
+				m.bannerErr = ""
+				m.bannerInfo = ""
+				return m, m.moveFocus(-1)
+			case "j":
+				m.bannerErr = ""
+				m.bannerInfo = ""
+				return m, m.moveFocus(1)
 			}
 		}
 
 		m.bannerErr = ""
 		m.bannerInfo = ""
 
-		switch m.activeView {
-		case ViewProduce:
-			return m.updateProduceView(msg)
-		case ViewInstall:
-			return m.updateInstallView(msg)
-		case ViewConfig:
-			return m.updateConfigView(msg)
-		case ViewLogs:
-			return m.updateLogsView(msg)
+		switch m.focus {
+		case fieldPrefix:
+			if key == "enter" {
+				return m, m.moveFocus(1)
+			}
+			var cmd tea.Cmd
+			m.prefixInput, cmd = m.prefixInput.Update(msg)
+			return m, cmd
+
+		case fieldCompression:
+			switch key {
+			case "left", "h":
+				m.compIdx = wrapIdx(m.compIdx-1, len(produceCompressions))
+			case "right", "l", " ":
+				m.compIdx = wrapIdx(m.compIdx+1, len(produceCompressions))
+			case "enter":
+				return m, m.moveFocus(1)
+			}
+			return m, nil
+
+		case fieldMode:
+			switch key {
+			case "left", "h":
+				m.modeIdx = wrapIdx(m.modeIdx-1, len(produceModes))
+			case "right", "l", " ":
+				m.modeIdx = wrapIdx(m.modeIdx+1, len(produceModes))
+			case "enter":
+				return m, m.moveFocus(1)
+			}
+			return m, nil
+
+		case fieldAnonymous:
+			switch key {
+			case " ", "left", "right", "h", "l":
+				m.anonymous = !m.anonymous
+			case "enter":
+				return m, m.moveFocus(1)
+			}
+			return m, nil
+
+		case fieldActions:
+			switch key {
+			case "left", "h":
+				m.actionIdx = wrapIdx(m.actionIdx-1, actionCount)
+			case "right", "l":
+				m.actionIdx = wrapIdx(m.actionIdx+1, actionCount)
+			case "enter", " ":
+				return m, m.launchCommand(m.currentPreviewSpec())
+			}
+			return m, nil
 		}
 	}
 
 	return m, nil
-}
-
-func (m Model) switchView(target ViewID) (tea.Model, tea.Cmd) {
-	m.activeView = target
-	m.bannerErr = ""
-	m.bannerInfo = ""
-	cmd := m.syncFocusForActiveView()
-	return m, cmd
-}
-
-func (m *Model) syncFocusForActiveView() tea.Cmd {
-	m.produce.blurAll()
-	m.config.blurAll()
-
-	switch m.activeView {
-	case ViewProduce:
-		return m.produce.syncFocus()
-	case ViewConfig:
-		return m.config.syncFocus()
-	}
-	return nil
-}
-
-func (m Model) isEditingTextInput() bool {
-	switch m.activeView {
-	case ViewProduce:
-		return m.produce.isTextFocused()
-	case ViewConfig:
-		return m.config.isTextFocused()
-	}
-	return false
-}
-
-func (m *Model) applyPostRunHook(h postRunHook) {
-	switch h {
-	case hookReloadConfig:
-		m.cfg = ProbeEggsConfig(m.sys)
-		m.config = newConfigViewState(m.sys, m.cfg)
-		m.produce.applyConfigDefaults(m.cfg)
-		m.install.anonymous = m.cfg.Anonymous
-	case hookReloadAll:
-		m.reloadAllExternalState()
-	}
-	m.syncFocusForActiveView()
-}
-
-func (m *Model) reloadAllExternalState() {
-	m.sys = ProbeSystemStatus(m.opts.EggsBin)
-	m.cfg = ProbeEggsConfig(m.sys)
-	m.config = newConfigViewState(m.sys, m.cfg)
-	m.produce.applyConfigDefaults(m.cfg)
-	m.install = newInstallViewState(m.sys, m.cfg)
-	m.syncFocusForActiveView()
 }
 
 // --- RENDERING LIPGLOSS (STILE CLASSICO KRILL CON CORNICE ARROTONDATA) ---
@@ -681,30 +645,19 @@ func (m Model) View() string {
 	ver := orFallback(m.opts.AppVersion, "devel")
 	title := wizTitleStyle.Render(fmt.Sprintf("PENGUINS-EGGS WIZARD (%s)", ver))
 
-	topBar := m.renderHeaderAndTabs()
+	header := m.renderHeader()
+	form := m.renderProduceForm()
+	output := m.renderOutputPanel()
 
-	var body string
-	if m.runner.stage == runnerConfirming {
-		body = m.renderConfirmScreen()
-	} else {
-		switch m.activeView {
-		case ViewProduce:
-			body = m.renderProduceView()
-		case ViewInstall:
-			body = m.renderInstallView()
-		case ViewConfig:
-			body = m.renderConfigView()
-		case ViewLogs:
-			body = m.renderLogsView()
-		}
-	}
-
-	inside := lipgloss.JoinVertical(lipgloss.Left, topBar, "", body)
+	sections := []string{header, form}
 	if m.bannerErr != "" {
-		inside = lipgloss.JoinVertical(lipgloss.Left, inside, "", wizRedText.Render("Error: "+m.bannerErr))
+		sections = append(sections, "  "+wizRedText.Render("Errore: "+m.bannerErr))
 	} else if m.bannerInfo != "" {
-		inside = lipgloss.JoinVertical(lipgloss.Left, inside, "", wizGreen.Render(m.bannerInfo))
+		sections = append(sections, "  "+wizGreen.Render(m.bannerInfo))
 	}
+	sections = append(sections, output)
+
+	inside := lipgloss.JoinVertical(lipgloss.Left, sections...)
 
 	border := lipgloss.RoundedBorder()
 	if isBasicTTY() {
@@ -719,10 +672,10 @@ func (m Model) View() string {
 	finalView := lipgloss.JoinVertical(lipgloss.Center, title, mainWindow)
 
 	footer := m.renderFooterBar()
-	return "\n" + finalView + "\n\n" + wizDim.Render(footer) + "\n"
+	return "\n" + finalView + "\n" + wizDim.Render(footer) + "\n"
 }
 
-func (m Model) renderHeaderAndTabs() string {
+func (m Model) renderHeader() string {
 	okIcon, failIcon := "✓", "✗"
 	ruleChar := "─"
 	if isBasicTTY() {
@@ -730,98 +683,55 @@ func (m Model) renderHeaderAndTabs() string {
 		ruleChar = "-"
 	}
 
-	var envLabel string
-	if m.sys.IsLive {
-		mode := strings.TrimSpace(m.sys.LiveMode)
-		if mode != "" {
-			envLabel = wizGreen.Bold(true).Render("LIVE (" + mode + ")")
-		} else {
-			envLabel = wizGreen.Bold(true).Render("LIVE")
-		}
-	} else {
-		envLabel = wizCyan.Render("Installed")
-	}
-
 	eggsInfo := wizGreen.Render("eggs:" + okIcon)
 	if !m.sys.EggsFound {
 		eggsInfo = wizRedText.Render("eggs:" + failIcon)
 	}
-	privInfo := wizCyan.Render("root")
-	if m.sys.EUID != 0 {
-		privInfo = wizDim.Render("priv:" + orFallback(m.sys.Elevator, "user"))
-	}
 
-	fwPart := ""
-	if m.sys.Firmware != "" {
-		fwPart = " · " + m.sys.Firmware
-	}
-	drvPart := ""
-	if m.sys.PkgManager != "" {
-		drvPart = " · " + m.sys.PkgManager
-		if m.sys.InitramfsDriver != "" {
-			drvPart += "/" + m.sys.InitramfsDriver
-		}
-	}
-
-	sysHeader := fmt.Sprintf("%s (%s)%s%s · %s · %s · %s",
-		wizCyan.Render(m.sys.Distro),
+	headerLine := fmt.Sprintf("%s · %s · %s · %s",
+		wizCyan.Bold(true).Render(m.sys.Distro),
+		wizCyan.Render(m.sys.EnvironmentLabel()),
 		wizCyan.Render(m.sys.Arch),
-		wizDim.Render(fwPart),
-		wizDim.Render(drvPart),
-		envLabel,
 		eggsInfo,
-		privInfo,
 	)
 
-	installLabel := "Install"
-	if m.sys.IsLive {
-		installLabel = "Install [LIVE]"
-	}
-	logsLabel := "Output"
-	if m.runner.stage == runnerRunning {
-		logsLabel = "Output *"
-	}
-
-	tabs := []struct {
-		id    ViewID
-		label string
-	}{
-		{ViewProduce, "Produce"},
-		{ViewInstall, installLabel},
-		{ViewConfig, "Config"},
-		{ViewLogs, logsLabel},
-	}
-
-	var rendered []string
-	for _, t := range tabs {
-		switch {
-		case m.activeView == t.id:
-			rendered = append(rendered, wizCyan.Bold(true).Render(t.label))
-		case t.id == ViewInstall && m.sys.IsLive:
-			rendered = append(rendered, wizGreen.Bold(true).Render(t.label))
-		case t.id == ViewLogs && m.runner.stage == runnerRunning:
-			rendered = append(rendered, wizOrangeWarn.Render(t.label))
-		default:
-			rendered = append(rendered, wizDim.Render(t.label))
-		}
-	}
-
-	tabsLine := strings.Join(rendered, "   ")
 	rule := wizDim.Render(strings.Repeat(ruleChar, m.innerWidth()))
-	return lipgloss.JoinVertical(lipgloss.Left, sysHeader, tabsLine, rule)
+	return lipgloss.JoinVertical(lipgloss.Left, headerLine, rule)
+}
+
+func (m Model) renderProduceForm() string {
+	const lw = 18
+	running := m.runner.stage == runnerRunning
+
+	var rows []string
+	if !m.sys.EggsFound {
+		rows = append(rows, "  "+wizOrangeWarn.Render("(*) Binario 'eggs' non trovato nel PATH: installa eggs per produrre la ISO."))
+	}
+
+	rows = append(rows,
+		inputRow(!running && m.focus == fieldPrefix, lw, "Prefisso ISO", m.prefixInput.View()),
+		selectorRow(!running && m.focus == fieldCompression, lw, "Compressione", produceCompressions[m.compIdx].Desc),
+		selectorRow(!running && m.focus == fieldMode, lw, "Modalità", produceModes[m.modeIdx].Desc),
+		checkboxRow(!running && m.focus == fieldAnonymous, lw, "Anonymous", m.anonymous, "opt-out telemetria (--anonymous)"),
+	)
+
+	preview := PreviewCommandLine(m.currentPreviewSpec(), m.sys)
+	rows = append(rows, renderCommandPreview(preview))
+
+	actions := []string{
+		"Produce ISO",
+		"Simula (--dry-run)",
+	}
+	rows = append(rows, "  "+renderActionRow(!running && m.focus == fieldActions, m.actionIdx, actions))
+
+	return lipgloss.JoinVertical(lipgloss.Left, rows...)
 }
 
 func (m Model) renderFooterBar() string {
-	switch {
-	case m.runner.stage == runnerConfirming:
-		return "←/→ select option | Enter: confirm | y: execute now | Esc/n: cancel | Ctrl+C: quit"
-	case m.activeView == ViewLogs && m.runner.stage == runnerRunning:
-		return "↑/↓/PgUp/PgDn: scroll output | Ctrl+X: interrupt process | Tab: switch screen | Ctrl+C: quit"
-	case m.activeView == ViewLogs:
-		return "↑/↓/PgUp/PgDn: scroll output | Enter/Esc: back | Tab: switch screen | q/Ctrl+C: quit"
-	default:
-		return "Tab: switch screen | ↑/↓: select field | ←/→/Space: change value | Enter: next/run | Ctrl+R: reload | Esc/q: quit"
+	if m.runner.stage == runnerRunning {
+		return "↑/↓/PgUp/PgDn: scorri output | Ctrl+X: interrompi processo | Ctrl+C: esci"
 	}
+	return "↑/↓/Tab: campo | ←/→/Space: modifica | Enter: avanti/avvia | PgUp/PgDn: log | Esc/q: esci"
 }
 
 // --- COMPONENTI TUI IN STILE KRILL ---
@@ -878,7 +788,7 @@ func renderActionRow(focused bool, selectedIdx int, actions []string) string {
 }
 
 func renderCommandPreview(cmdLine string) string {
-	return fmt.Sprintf("  %s %s", wizDim.Render("CLI:"), wizCyan.Render("$ "+cmdLine))
+	return fmt.Sprintf("  %s %s", wizDim.Render("CLI:"), wizCyan.Bold(true).Render("$ "+cmdLine))
 }
 
 func wrapIdx(idx, length int) int {
@@ -904,11 +814,4 @@ func orFallback(s, fallback string) string {
 		return fallback
 	}
 	return s
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }

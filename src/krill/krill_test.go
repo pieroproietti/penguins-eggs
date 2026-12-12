@@ -563,14 +563,14 @@ func TestGarudaDracutInCalamaresAndKrillFinalizer(t *testing.T) {
 	// DKMS orfana senza kernel, drop-in LUKS stantio dell'host e UUID stantii in /etc/default/grub.
 	target := t.TempDir()
 	files := map[string]string{
-		"etc/os-release":                                  "ID=garuda\nID_LIKE=arch\nPRETTY_NAME=\"Garuda Linux\"\n",
-		"usr/bin/pacman":                                  "#!/bin/sh\n",
-		"usr/bin/dracut":                                  "#!/bin/sh\n",
-		"usr/bin/dracut-rebuild":                          "#!/bin/sh\n",
-		"usr/bin/btrfs":                                   "#!/bin/sh\n",
-		"usr/bin/mkinitcpio":                              "#!/bin/sh\n",
-		"usr/lib/initcpio/hooks/archiso":                  "# archiso\n",
-		"usr/share/libalpm/hooks/90-dracut-install.hook":  "[Trigger]\n",
+		"etc/os-release":                 "ID=garuda\nID_LIKE=arch\nPRETTY_NAME=\"Garuda Linux\"\n",
+		"usr/bin/pacman":                 "#!/bin/sh\n",
+		"usr/bin/dracut":                 "#!/bin/sh\n",
+		"usr/bin/dracut-rebuild":         "#!/bin/sh\n",
+		"usr/bin/btrfs":                  "#!/bin/sh\n",
+		"usr/bin/mkinitcpio":             "#!/bin/sh\n",
+		"usr/lib/initcpio/hooks/archiso": "# archiso\n",
+		"usr/share/libalpm/hooks/90-dracut-install.hook":   "[Trigger]\n",
 		"usr/lib/dracut/modules.d/90btrfs/module-setup.sh": "#!/bin/sh\n",
 		"usr/lib/dracut/modules.d/90crypt/module-setup.sh": "#!/bin/sh\n",
 		// Directory orfana DKMS (nessun vmlinuz/pkgbase/modules.dep) -> deve essere ignorata
@@ -582,7 +582,7 @@ func TestGarudaDracutInCalamaresAndKrillFinalizer(t *testing.T) {
 		"usr/lib/modules/6.12.7-zen1-1-zen/pkgbase": "linux-zen\n",
 		"usr/lib/modules/6.12.7-zen1-1-zen/vmlinuz": "VMLINUZ-ZEN",
 		// Immagini initramfs stantie dell'host sorgente da rimuovere prima della rigenerazione
-		"boot/initramfs-oldhost.img":          "STALE",
+		"boot/initramfs-oldhost.img":            "STALE",
 		"boot/initramfs-linux-zen-fallback.img": "STALE-FALLBACK",
 		// SquashFS live montato da dracut dmsquash-live
 		"run/initramfs/live/LiveOS/squashfs.img": "FAKE-SQUASHFS",
@@ -825,5 +825,281 @@ func TestRuntimeLiveMediumDetectionInKrillAndCalamares(t *testing.T) {
 	gotArchSq, err := FindSquashfsPathAt(archRoot)
 	if err != nil || gotArchSq != archSq {
 		t.Fatalf("FindSquashfsPathAt(archRoot) = (%q, %v), atteso %q", gotArchSq, err, archSq)
+	}
+}
+
+func TestUbuntuDebianHybridPrefersUpdateInitramfsInFinalizerAndCalamares(t *testing.T) {
+	writeTree := func(t *testing.T, root string, files map[string]string) {
+		t.Helper()
+		for rel, body := range files {
+			full := filepath.Join(root, rel)
+			if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(body), 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// Simula Ubuntu 26.x con sia update-initramfs (initramfs-tools) sia dracut installati,
+	// anche nel caso in cui la sessione live avesse registrato initramfs=dracut o /run/initramfs/live.
+	target := t.TempDir()
+	kver := "6.14.0-15-generic"
+	writeTree(t, target, map[string]string{
+		"etc/os-release":                              "ID=ubuntu\nID_LIKE=debian\nPRETTY_NAME=\"Ubuntu 26.04\"\n",
+		"usr/bin/apt-get":                             "#!/bin/sh\n",
+		"usr/bin/dpkg":                                "#!/bin/sh\n",
+		"usr/sbin/update-initramfs":                   "#!/bin/sh\n",
+		"usr/sbin/mkinitramfs":                        "#!/bin/sh\n",
+		"usr/bin/dracut":                              "#!/bin/sh\n",
+		"usr/sbin/depmod":                             "#!/bin/sh\n",
+		"lib/modules/" + kver + "/modules.order":      "kernel/fs/ext4/ext4.ko\n",
+		"boot/vmlinuz-" + kver:                        "VMLINUZ",
+		"boot/initrd.img-" + kver:                     "OLD-INITRD",
+		"run/initramfs/live/live/filesystem.squashfs": "FAKE-SQUASHFS",
+		"run/initramfs/live/.disk/info":               "Ubuntu 26.04 live\n",
+		"etc/fstab":                                   "UUID=1111-2222 / ext4 defaults 0 1\n",
+	})
+	if err := WriteLiveMetadata(target, LiveMetadata{
+		Mode:            sys.ModeStandard,
+		LiveUser:        "live",
+		InitramfsDriver: "dracut",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Calamares non deve forzare --initramfs dracut quando update-initramfs è presente su Ubuntu/Debian
+	calCfg := filepath.Join(t.TempDir(), "calamares-ubuntu.d")
+	if err := SetupCalamaresConfig(CalamaresOptions{
+		ConfigDir:  calCfg,
+		EggsBinary: "/usr/bin/eggs",
+		AppVersion: "test-ubuntu",
+		RootDir:    target,
+	}); err != nil {
+		t.Fatalf("SetupCalamaresConfig(ubuntu hybrid): %v", err)
+	}
+	calFinRaw, err := os.ReadFile(filepath.Join(calCfg, "modules/shellprocess_eggs-finalizer.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(calFinRaw), "--initramfs dracut") {
+		t.Fatalf("Calamares su Ubuntu con update-initramfs non deve forzare --initramfs dracut:\n%s", string(calFinRaw))
+	}
+	calFstabRaw, err := os.ReadFile(filepath.Join(calCfg, "modules/fstab.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(calFstabRaw), "keyscript=/bin/cat") {
+		t.Fatalf("fstab.conf su Ubuntu con initramfs-tools deve mantenere keyscript=/bin/cat:\n%s", string(calFstabRaw))
+	}
+
+	// 2. DetectInstalledTarget (anche con explicitInitramfs="dracut") deve preferire initramfs-tools a dracut
+	prof, err := detectInstalledTarget(target, "/dev/vda2", "", "dracut")
+	if err != nil {
+		t.Fatalf("detectInstalledTarget(ubuntu hybrid): %v", err)
+	}
+	if prof.InitramfsDriverName == "dracut" {
+		t.Fatalf("detectInstalledTarget su Ubuntu con update-initramfs non deve scegliere dracut, ottenuto %q", prof.InitramfsDriverName)
+	}
+
+	// 3. regenerateTargetInitramfs deve eseguire depmod -a <kver> e poi update-initramfs (mai dracut)
+	origChrootExec := chrootExec
+	defer func() { chrootExec = origChrootExec }()
+
+	var calls []string
+	chrootExec = func(_ string, _ io.Writer, name string, args ...string) error {
+		if name == "dracut" {
+			t.Fatalf("ERRORE: dracut invocato su Ubuntu provvista di update-initramfs (%v)", args)
+		}
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		return nil
+	}
+
+	if err := regenerateTargetInitramfs(prof, io.Discard); err != nil {
+		t.Fatalf("regenerateTargetInitramfs(ubuntu hybrid): %v", err)
+	}
+	wantCalls := []string{
+		"depmod -a " + kver,
+		"update-initramfs -u -k all",
+	}
+	if strings.Join(calls, "\n") != strings.Join(wantCalls, "\n") {
+		t.Fatalf("chiamate chroot inattese:\ngot:  %v\nwant: %v", calls, wantCalls)
+	}
+
+	// Se /boot/initrd.img-<kver> non esiste ancora nel target, deve invocare update-initramfs -c -k <kver>
+	_ = os.Remove(filepath.Join(target, "boot/initrd.img-"+kver))
+	calls = nil
+	if err := regenerateTargetInitramfs(prof, io.Discard); err != nil {
+		t.Fatalf("regenerateTargetInitramfs(ubuntu hybrid create): %v", err)
+	}
+	wantCreateCalls := []string{
+		"depmod -a " + kver,
+		"update-initramfs -c -k " + kver,
+	}
+	if strings.Join(calls, "\n") != strings.Join(wantCreateCalls, "\n") {
+		t.Fatalf("chiamate chroot (create) inattese:\ngot:  %v\nwant: %v", calls, wantCreateCalls)
+	}
+}
+
+func TestDracutSafeOutputPathsForGrubAndBLS(t *testing.T) {
+	writeTree := func(t *testing.T, root string, files map[string]string) {
+		t.Helper()
+		for rel, body := range files {
+			full := filepath.Join(root, rel)
+			if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(body), 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	origChrootExec := chrootExec
+	defer func() { chrootExec = origChrootExec }()
+
+	// 1. Ubuntu/Debian priva di initramfs-tools (solo dracut) con boot GRUB e /boot/efi montato (senza BLS):
+	//    deve eseguire depmod -a <kver> e dracut -f --no-uefi --omit dmsquash-live /boot/initrd.img-<kver> <kver>.
+	ubuntuDracut := t.TempDir()
+	uKver := "6.14.0-15-generic"
+	writeTree(t, ubuntuDracut, map[string]string{
+		"etc/os-release":                        "ID=ubuntu\nID_LIKE=debian\n",
+		"etc/machine-id":                        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+		"usr/bin/apt-get":                       "#!/bin/sh\n",
+		"usr/bin/dracut":                        "#!/bin/sh\n",
+		"usr/sbin/depmod":                       "#!/bin/sh\n",
+		"lib/modules/" + uKver + "/modules.dep": "",
+		"boot/vmlinuz-" + uKver:                 "VMLINUZ",
+		"boot/efi/EFI/ubuntu/grub.cfg":          "search.fs_uuid 1111 root\n",
+	})
+	profUbuntuDracut, err := DetectInstalledTarget(ubuntuDracut, "/dev/vda2", "")
+	if err != nil {
+		t.Fatalf("DetectInstalledTarget(ubuntuDracut): %v", err)
+	}
+	if profUbuntuDracut.InitramfsDriverName != "dracut" {
+		t.Fatalf("Ubuntu senza initramfs-tools deve usare dracut, ottenuto %q", profUbuntuDracut.InitramfsDriverName)
+	}
+
+	var calls []string
+	chrootExec = func(_ string, _ io.Writer, name string, args ...string) error {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		return nil
+	}
+	if err := regenerateTargetInitramfs(profUbuntuDracut, io.Discard); err != nil {
+		t.Fatalf("regenerateTargetInitramfs(ubuntuDracut): %v", err)
+	}
+	wantUbuntuCalls := []string{
+		"depmod -a " + uKver,
+		"dracut -f --no-uefi --omit dmsquash-live /boot/initrd.img-" + uKver + " " + uKver,
+	}
+	if strings.Join(calls, "\n") != strings.Join(wantUbuntuCalls, "\n") {
+		t.Fatalf("chiamate dracut Ubuntu GRUB inattese:\ngot:  %v\nwant: %v", calls, wantUbuntuCalls)
+	}
+
+	// 2. Fedora (dnf + dracut + GRUB, anche con /boot/loader/entries ma SENZA /boot/efi/loader/entries):
+	//    deve generare /boot/initramfs-<kver>.img con --no-uefi, senza cercare /boot/efi/<machine-id>/<kver>.
+	fedoraRoot := t.TempDir()
+	fKver := "6.12.5-200.fc41.x86_64"
+	writeTree(t, fedoraRoot, map[string]string{
+		"etc/os-release":  "ID=fedora\n",
+		"etc/machine-id":  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n",
+		"usr/bin/dnf":     "#!/bin/sh\n",
+		"usr/bin/rpm":     "#!/bin/sh\n",
+		"usr/bin/dracut":  "#!/bin/sh\n",
+		"usr/sbin/depmod": "#!/bin/sh\n",
+		"usr/lib/modules/" + fKver + "/modules.order": "",
+		"boot/vmlinuz-" + fKver:                       "VMLINUZ",
+		"boot/loader/entries/old-host.conf":           "title Fedora\n",
+	})
+	profFedora, err := DetectInstalledTarget(fedoraRoot, "/dev/vda2", "")
+	if err != nil {
+		t.Fatalf("DetectInstalledTarget(fedoraRoot): %v", err)
+	}
+	calls = nil
+	if err := regenerateTargetInitramfs(profFedora, io.Discard); err != nil {
+		t.Fatalf("regenerateTargetInitramfs(fedoraRoot): %v", err)
+	}
+	wantFedoraCalls := []string{
+		"depmod -a " + fKver,
+		"dracut -f --no-uefi --omit dmsquash-live /boot/initramfs-" + fKver + ".img " + fKver,
+	}
+	if strings.Join(calls, "\n") != strings.Join(wantFedoraCalls, "\n") {
+		t.Fatalf("chiamate dracut Fedora GRUB inattese:\ngot:  %v\nwant: %v", calls, wantFedoraCalls)
+	}
+
+	// 3. openSUSE con naming /boot/initrd-<kver> preesistente in /boot -> deve rispettare il naming di /boot
+	suseRoot := t.TempDir()
+	sKver := "6.12.0-1-default"
+	writeTree(t, suseRoot, map[string]string{
+		"etc/os-release":  "ID=opensuse-tumbleweed\n",
+		"etc/machine-id":  "cccccccccccccccccccccccccccccccc\n",
+		"usr/bin/zypper":  "#!/bin/sh\n",
+		"usr/bin/rpm":     "#!/bin/sh\n",
+		"usr/bin/dracut":  "#!/bin/sh\n",
+		"usr/sbin/depmod": "#!/bin/sh\n",
+		"usr/lib/modules/" + sKver + "/modules.order": "",
+		"boot/vmlinuz-" + sKver:                       "VMLINUZ",
+		"boot/initrd-" + sKver:                        "OLD-SUSE-INITRD",
+	})
+	profSuse, err := DetectInstalledTarget(suseRoot, "/dev/vda2", "")
+	if err != nil {
+		t.Fatalf("DetectInstalledTarget(suseRoot): %v", err)
+	}
+	calls = nil
+	if err := regenerateTargetInitramfs(profSuse, io.Discard); err != nil {
+		t.Fatalf("regenerateTargetInitramfs(suseRoot): %v", err)
+	}
+	wantSuseCalls := []string{
+		"depmod -a " + sKver,
+		"dracut -f --no-uefi --omit dmsquash-live /boot/initrd-" + sKver + " " + sKver,
+	}
+	if strings.Join(calls, "\n") != strings.Join(wantSuseCalls, "\n") {
+		t.Fatalf("chiamate dracut openSUSE inattese:\ngot:  %v\nwant: %v", calls, wantSuseCalls)
+	}
+
+	// 4. Sistema dracut con layout BLS su ESP (/boot/efi/loader/entries):
+	//    deve creare preventivamente /boot/efi/<machine-id>/<kver> prima dell'esecuzione di dracut.
+	blsRoot := t.TempDir()
+	blsKver := "6.14.0-1-bls"
+	blsMid := "0123456789abcdef0123456789abcdef"
+	writeTree(t, blsRoot, map[string]string{
+		"etc/os-release":  "ID=fedora\n",
+		"etc/machine-id":  blsMid + "\n",
+		"usr/bin/dnf":     "#!/bin/sh\n",
+		"usr/bin/rpm":     "#!/bin/sh\n",
+		"usr/bin/dracut":  "#!/bin/sh\n",
+		"usr/sbin/depmod": "#!/bin/sh\n",
+		"usr/lib/modules/" + blsKver + "/modules.order": "",
+		"boot/efi/loader/loader.conf":                   "timeout 5\n",
+	})
+	if err := os.MkdirAll(filepath.Join(blsRoot, "boot/efi/loader/entries"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	profBLS, err := DetectInstalledTarget(blsRoot, "/dev/vda2", "")
+	if err != nil {
+		t.Fatalf("DetectInstalledTarget(blsRoot): %v", err)
+	}
+
+	expectedBLSDir := filepath.Join(blsRoot, "boot/efi", blsMid, blsKver)
+	calls = nil
+	chrootExec = func(_ string, _ io.Writer, name string, args ...string) error {
+		if name == "dracut" {
+			if st, statErr := os.Stat(expectedBLSDir); statErr != nil || !st.IsDir() {
+				t.Fatalf("la directory BLS %s doveva esistere PRIMA dell'invocazione di dracut: %v", expectedBLSDir, statErr)
+			}
+		}
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		return nil
+	}
+	if err := regenerateTargetInitramfs(profBLS, io.Discard); err != nil {
+		t.Fatalf("regenerateTargetInitramfs(blsRoot): %v", err)
+	}
+	wantBLSCalls := []string{
+		"depmod -a " + blsKver,
+		"dracut -f --omit dmsquash-live --kver " + blsKver,
+	}
+	if strings.Join(calls, "\n") != strings.Join(wantBLSCalls, "\n") {
+		t.Fatalf("chiamate dracut BLS inattese:\ngot:  %v\nwant: %v", calls, wantBLSCalls)
 	}
 }

@@ -25,15 +25,15 @@ func TestWizardZeroInternalEngineDependencies(t *testing.T) {
 	}
 }
 
-func TestEggsProbeAndAllScreensRenderWithoutChef(t *testing.T) {
+func TestSingleScreenHeaderAndConfigDefaults(t *testing.T) {
 	tmpBin := t.TempDir()
 	fakeEggs := writeFakeScript(t, tmpBin, "eggs", `#!/bin/sh
 case "$1 $2" in
   "detect --json")
-    printf '%s\n' '{"distro":"Debian GNU/Linux 13 (trixie)","arch":"amd64","pkg_manager":"apt","initramfs_driver":"live-boot","is_live":false,"auto_iso_prefix":"egg-of-debian-trixie-colibri-amd64"}'
+    printf '%s\n' '{"distro":"Debian GNU/Linux 13 (trixie)","arch":"amd64","has_display":true,"auto_iso_prefix":"egg-of-debian-trixie-colibri-amd64"}'
     ;;
   "config --json")
-    printf '%s\n' '{"work_dir":"/home/eggs","user":"live","password":"evolution","compression_algo":"zstd","compression_level":3,"installer":"krill","ram_mode":true,"anonymous":true}'
+    printf '%s\n' '{"compression_algo":"xz","anonymous":true}'
     ;;
 esac
 `)
@@ -47,33 +47,75 @@ esac
 	if !m.sys.EggsFound {
 		t.Fatal("eggs doveva essere rilevato")
 	}
-	if !m.produce.anonymous || !m.config.anonymous || !m.install.anonymous {
-		t.Fatal("il flag anonymous=true letto da eggs config --json doveva propagarsi a tutte le viste")
+	if m.sys.EnvironmentLabel() != "Desktop" {
+		t.Fatalf("atteso ambiente Desktop, got %q", m.sys.EnvironmentLabel())
+	}
+	if !m.anonymous || produceCompressions[m.compIdx].Algo != "xz" {
+		t.Fatalf("default da eggs config --json non applicati: compIdx=%d anonymous=%v", m.compIdx, m.anonymous)
 	}
 
-	// Tutte le viste essenziali (Produce, Install, Config, Output) devono renderizzarsi in stile Krill senza alcun riferimento a chef
-	for _, v := range []ViewID{ViewProduce, ViewInstall, ViewConfig, ViewLogs} {
-		next, _ := m.switchView(v)
-		m = next.(Model)
-		rendered := m.View()
-		if rendered == "" {
-			t.Fatalf("View() vuota per scheda %d", v)
-		}
-		if !strings.Contains(rendered, "PENGUINS-EGGS WIZARD") {
-			t.Fatalf("titolo stile Krill mancante nella scheda %d:\n%s", v, rendered)
-		}
-		if strings.Contains(strings.ToLower(rendered), "chef") {
-			t.Fatalf("la scheda %d contiene ancora un riferimento a chef:\n%s", v, rendered)
+	rendered := m.View()
+	for _, want := range []string{
+		"PENGUINS-EGGS WIZARD (v-test)",
+		"Debian GNU/Linux 13 (trixie)",
+		"Desktop",
+		"amd64",
+		"Prefisso ISO",
+		"Compressione",
+		"Modalità",
+		"Anonymous",
+		"eggs produce --compression xz --anonymous -y",
+		"Output live (stdout / stderr)",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("plancia principale priva di %q:\n%s", want, rendered)
 		}
 	}
 
-	// ResolveInvocation rifiuta esplicitamente binari diversi da 'eggs'
+	// Nessun riferimento a tab rimosse o chef
+	for _, forbidden := range []string{"Install [LIVE]", "chef"} {
+		if strings.Contains(rendered, forbidden) {
+			t.Fatalf("la vista contiene ancora %q:\n%s", forbidden, rendered)
+		}
+	}
+
 	if _, err := ResolveInvocation(CommandSpec{Binary: "chef", Args: []string{"list"}}, m.sys); err == nil {
 		t.Fatal("ResolveInvocation doveva rifiutare binari diversi da 'eggs'")
 	}
 }
 
-func TestKrillStyleBasicTTYAndKeyboardNavigation(t *testing.T) {
+func TestConfigShowFallbackAndCLIEnvironment(t *testing.T) {
+	tmpBin := t.TempDir()
+	fakeEggs := writeFakeScript(t, tmpBin, "eggs", `#!/bin/sh
+if [ "$1" = "detect" ] && [ "$2" = "--json" ]; then
+  printf '%s\n' '{"distro":"Arch Linux","arch":"arm64","has_display":false}'
+  exit 0
+fi
+if [ "$1" = "config" ] && [ "$2" = "--json" ]; then
+  exit 1
+fi
+if [ "$1" = "config" ] && [ "$2" = "--show" ]; then
+  cat <<'EOF'
+Compression: gzip (level 6)
+ISO Prefix: custom-arch
+Anonymous: true
+EOF
+  exit 0
+fi
+exit 0
+`)
+
+	m := NewModel(Options{AppVersion: "v-test", EggsBin: fakeEggs})
+	if m.sys.EnvironmentLabel() != "CLI" || m.sys.Arch != "arm64" {
+		t.Fatalf("header CLI/arm64 non rilevato: env=%s arch=%s", m.sys.EnvironmentLabel(), m.sys.Arch)
+	}
+	if produceCompressions[m.compIdx].Algo != "gzip" || m.prefixInput.Value() != "custom-arch" || !m.anonymous {
+		t.Fatalf("fallback eggs config --show non applicato: algo=%s prefix=%q anon=%v",
+			produceCompressions[m.compIdx].Algo, m.prefixInput.Value(), m.anonymous)
+	}
+}
+
+func TestKrillStyleBasicTTYAndFormNavigation(t *testing.T) {
 	t.Setenv("TERM", "linux")
 
 	sys := SystemStatus{
@@ -81,124 +123,48 @@ func TestKrillStyleBasicTTYAndKeyboardNavigation(t *testing.T) {
 		EggsFound: true,
 		Distro:    "Debian",
 		Arch:      "amd64",
-		Firmware:  "UEFI",
-		IsLive:    true,
-		LiveMode:  "standard",
 		EUID:      0,
 	}
-	cfg := EggsConfig{
-		WorkDir:         "/home/eggs",
-		CompressionAlgo: "zstd",
-		Installer:       "krill",
-	}
-
-	m := Model{
-		opts:       Options{AppVersion: "v-test"},
-		sys:        sys,
-		cfg:        cfg,
-		activeView: ViewProduce,
-		termWidth:  90,
-		termHeight: 26,
-		runner:     newRunnerState(),
-		produce:    newProduceViewState(sys, cfg),
-		install:    newInstallViewState(sys, cfg),
-		config:     newConfigViewState(sys, cfg),
-	}
-	m.syncFocusForActiveView()
+	m := newModelWithState(Options{AppVersion: "v-test"}, sys, EggsConfig{CompressionAlgo: "zstd"})
 
 	rendered := m.View()
-	// Con TERM=linux deve usare ASCIIBorder ('+'/'-') e selettori ASCII ('< ' / ' >') come src/krill/tui.go
-	if !strings.Contains(rendered, "+---") || !strings.Contains(rendered, "< zstd") {
+	if !strings.Contains(rendered, "+---") || !strings.Contains(rendered, "< zstd") || !strings.Contains(rendered, "< standard") {
 		t.Fatalf("fallback BasicTTY non coerente con src/krill/tui.go:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "Install [LIVE]") {
-		t.Fatalf("la scheda Install deve essere in evidenza quando l'ambiente è Live:\n%s", rendered)
-	}
 
-	// Tab passa da Produce -> Install -> Config -> Output -> Produce
-	expectedOrder := []ViewID{ViewInstall, ViewConfig, ViewLogs, ViewProduce}
-	for _, exp := range expectedOrder {
+	// Tab avanza tra i campi del form (senza cambiare vista)
+	for _, expField := range []int{fieldCompression, fieldMode, fieldAnonymous, fieldActions, fieldPrefix} {
 		next, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
 		m = next.(Model)
-		if m.activeView != exp {
-			t.Fatalf("Tab doveva passare a %v, got %v", exp, m.activeView)
+		if m.focus != expField {
+			t.Fatalf("Tab doveva spostare il focus al campo %d, got %d", expField, m.focus)
 		}
 	}
 
-	// Passa a ViewInstall (senza textinput attivo): 'q' esce pulitamente
-	next, _ := m.switchView(ViewInstall)
+	// Su un campo non testuale (es. fieldCompression), 'q' chiude wizard
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyDown})
 	m = next.(Model)
+	if m.isTextFocused() {
+		t.Fatal("fieldCompression non doveva avere focus testuale")
+	}
 	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
 	m = next.(Model)
 	if !m.quitting || cmd == nil {
-		t.Fatal("tasto 'q' fuori da textinput doveva chiudere wizard")
+		t.Fatal("tasto 'q' fuori dal textinput doveva chiudere wizard")
 	}
 
-	// Esc esce pulitamente anche quando un textinput ha il focus (es. in ViewProduce)
+	// Esc chiude wizard anche quando il textinput del prefisso ha il focus
 	m.quitting = false
-	next, _ = m.switchView(ViewProduce)
-	m = next.(Model)
-	if !m.isEditingTextInput() {
-		t.Fatal("il primo campo di ViewProduce doveva avere il focus testuale")
-	}
+	m.focus = fieldPrefix
+	m.syncFocus()
 	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m = next.(Model)
 	if !m.quitting || cmd == nil {
-		t.Fatal("tasto Esc doveva chiudere wizard anche con un campo textinput focalizzato")
+		t.Fatal("tasto Esc doveva chiudere wizard anche dal campo Prefisso ISO")
 	}
 }
 
-func TestLiveAutoSelectAndConfigFallback(t *testing.T) {
-	tmpBin := t.TempDir()
-	fakeEggs := writeFakeScript(t, tmpBin, "eggs", `#!/bin/sh
-if [ "$1" = "detect" ] && [ "$2" = "--json" ]; then
-  cat <<'EOF'
-{"distro":"Arch Linux","arch":"amd64","pkg_manager":"pacman","initramfs_driver":"archiso","is_live":true,"live_mode":"standard","live_squashfs":"/run/archiso/bootmnt/live/filesystem.squashfs","recommended_installer":"krill","has_calamares":false,"has_display":false,"firmware":"UEFI"}
-EOF
-  exit 0
-fi
-if [ "$1" = "config" ] && [ "$2" = "--show" ]; then
-  cat <<'EOF'
-WorkDir: /srv/eggs
-Live User: artisan
-Compression: xz (level 0)
-Installer: krill
-Anonymous: true
-EOF
-  exit 0
-fi
-if [ "$1" = "config" ] && [ "$2" = "--json" ]; then
-  exit 1
-fi
-exit 0
-`)
-
-	// Con AutoSelectLive=true in sessione Live apre direttamente ViewInstall
-	mLive := NewModel(Options{
-		AppVersion:     "v-test",
-		EggsBin:        fakeEggs,
-		AutoSelectLive: true,
-	})
-	if mLive.activeView != ViewInstall {
-		t.Fatalf("AutoSelectLive in ambiente Live doveva selezionare ViewInstall, got %v", mLive.activeView)
-	}
-	// Verifica fallback `eggs config --show` quando `--json` non è supportato
-	if mLive.cfg.WorkDir != "/srv/eggs" || mLive.cfg.CompressionAlgo != "xz" || !mLive.cfg.Anonymous {
-		t.Fatalf("fallback eggs config --show non applicato: %+v", mLive.cfg)
-	}
-
-	// Verifica vista Install in modalità Live: Krill richiede InteractiveTTY=true
-	instSpec := mLive.install.BuildInstallSpec(mLive.sys, "krill", false)
-	if !instSpec.InteractiveTTY || !instSpec.NeedsRoot {
-		t.Fatalf("sysinstall krill doveva richiedere InteractiveTTY e NeedsRoot: %+v", instSpec)
-	}
-	dryInstSpec := mLive.install.BuildInstallSpec(mLive.sys, "krill", true)
-	if dryInstSpec.InteractiveTTY || dryInstSpec.NeedsRoot {
-		t.Fatalf("sysinstall --dry-run NON doveva richiedere root né InteractiveTTY: %+v", dryInstSpec)
-	}
-}
-
-func TestProduceCloneCryptedExclusivityAndPrivilegeResolution(t *testing.T) {
+func TestProduceModesAndPrivilegeResolution(t *testing.T) {
 	sysUserSudo := SystemStatus{
 		EggsPath:  "/usr/bin/eggs",
 		EggsFound: true,
@@ -209,50 +175,42 @@ func TestProduceCloneCryptedExclusivityAndPrivilegeResolution(t *testing.T) {
 	sysRoot.EUID = 0
 	sysRoot.Elevator = ""
 
-	m := Model{
-		sys:     sysUserSudo,
-		produce: newProduceViewState(sysUserSudo, EggsConfig{WorkDir: "/home/eggs", CompressionAlgo: "zstd"}),
-		config:  newConfigViewState(sysUserSudo, EggsConfig{WorkDir: "/home/eggs", CompressionAlgo: "zstd", Anonymous: true}),
+	m := NewModel(Options{AppVersion: "v-test"})
+	m.sys = sysUserSudo
+	m.prefixInput.SetValue("mia-iso")
+	m.compIdx = 0 // zstd
+	m.anonymous = true
+
+	// 1. Modalità standard
+	m.modeIdx = 0
+	prevStd := PreviewCommandLine(m.BuildProduceSpec(false), sysUserSudo)
+	if prevStd != "sudo eggs produce --prefix mia-iso --compression zstd --anonymous -y" {
+		t.Fatalf("preview standard inattesa: %q", prevStd)
 	}
 
-	// Toggle --clone poi --crypted: devono essere mutuamente esclusivi
-	m.produce.focus = prodFieldClone
-	next, _ := m.updateProduceView(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	// 2. Modalità --clone (selettore con freccia destra)
+	m.focus = fieldMode
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRight})
 	m = next.(Model)
-	if !m.produce.clone || m.produce.crypted {
-		t.Fatalf("atteso clone=true crypted=false, got clone=%v crypted=%v", m.produce.clone, m.produce.crypted)
+	prevClone := PreviewCommandLine(m.BuildProduceSpec(false), sysUserSudo)
+	if prevClone != "sudo eggs produce --prefix mia-iso --compression zstd --clone --anonymous -y" {
+		t.Fatalf("preview --clone inattesa: %q", prevClone)
 	}
 
-	m.produce.focus = prodFieldCrypted
-	next, _ = m.updateProduceView(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	// 3. Modalità --crypted
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRight})
 	m = next.(Model)
-	if m.produce.clone || !m.produce.crypted {
-		t.Fatalf("atteso clone=false crypted=true, got clone=%v crypted=%v", m.produce.clone, m.produce.crypted)
-	}
-
-	// Passphrase LUKS2 custom: NON deve mai comparire nella CLI mostrata all'utente
-	m.produce.luksInput.SetValue("SuperSegreta123!")
-	m.produce.anonymous = true
-	spec := m.produce.BuildProduceSpec(false)
-	rcUser, err := ResolveInvocation(spec, sysUserSudo)
+	specCrypted := m.BuildProduceSpec(false)
+	rcUser, err := ResolveInvocation(specCrypted, sysUserSudo)
 	if err != nil {
 		t.Fatalf("ResolveInvocation(user+sudo) fallito: %v", err)
 	}
-	if !strings.HasPrefix(rcUser.DisplayLine, "sudo eggs produce ") {
-		t.Fatalf("DisplayLine doveva iniziare con 'sudo eggs produce': %q", rcUser.DisplayLine)
-	}
-	if !strings.Contains(rcUser.DisplayLine, "--crypted") || !strings.Contains(rcUser.DisplayLine, "--anonymous") {
-		t.Fatalf("DisplayLine priva di --crypted/--anonymous: %q", rcUser.DisplayLine)
-	}
-	if strings.Contains(rcUser.DisplayLine, "SuperSegreta123!") {
-		t.Fatalf("la passphrase LUKS non deve MAI essere esposta in DisplayLine: %q", rcUser.DisplayLine)
-	}
-	if !strings.Contains(spec.StdinData, "SuperSegreta123!") {
-		t.Fatal("StdinData doveva trasportare la passphrase LUKS al sottoprocesso")
+	if rcUser.DisplayLine != "sudo eggs produce --prefix mia-iso --compression zstd --crypted --anonymous -y" {
+		t.Fatalf("DisplayLine --crypted inattesa: %q", rcUser.DisplayLine)
 	}
 
 	// Come root diretto non deve anteporre sudo
-	rcRoot, err := ResolveInvocation(spec, sysRoot)
+	rcRoot, err := ResolveInvocation(specCrypted, sysRoot)
 	if err != nil {
 		t.Fatalf("ResolveInvocation(root) fallito: %v", err)
 	}
@@ -260,32 +218,32 @@ func TestProduceCloneCryptedExclusivityAndPrivilegeResolution(t *testing.T) {
 		t.Fatalf("da root non deve usare sudo: %q", rcRoot.DisplayLine)
 	}
 
-	// --dry-run da utente normale NON deve richiedere sudo
-	drySpec := m.produce.BuildProduceSpec(true)
-	rcDry, err := ResolveInvocation(drySpec, sysUserSudo)
+	// --dry-run non richiede sudo
+	rcDry, err := ResolveInvocation(m.BuildProduceSpec(true), sysUserSudo)
 	if err != nil {
 		t.Fatalf("ResolveInvocation(dry-run) fallito: %v", err)
 	}
-	if strings.HasPrefix(rcDry.DisplayLine, "sudo ") {
-		t.Fatalf("dry-run non deve richiedere sudo: %q", rcDry.DisplayLine)
-	}
-
-	// Verifica generazione comando `eggs config --set ...` con anonymous=true
-	cfgSpec := m.config.BuildConfigSaveSpec()
-	cfgPreview := PreviewCommandLine(cfgSpec, sysUserSudo)
-	if !strings.Contains(cfgPreview, "sudo eggs config") || !strings.Contains(cfgPreview, "anonymous=true") {
-		t.Fatalf("anteprima config save inattesa: %q", cfgPreview)
+	if strings.HasPrefix(rcDry.DisplayLine, "sudo ") || !strings.HasSuffix(rcDry.DisplayLine, "--dry-run") {
+		t.Fatalf("DisplayLine dry-run inattesa: %q", rcDry.DisplayLine)
 	}
 }
 
-func TestRunnerConfirmationViewportStreamingAndExitCode(t *testing.T) {
+func TestDirectLaunchLiveStreamingAndExitCode(t *testing.T) {
 	tmpBin := t.TempDir()
 	fakeEggs := writeFakeScript(t, tmpBin, "eggs", `#!/bin/sh
+if [ "$1" = "detect" ]; then
+  printf '%s\n' '{"distro":"Debian","arch":"amd64","has_display":false}'
+  exit 0
+fi
+if [ "$1" = "config" ]; then
+  printf '%s\n' '{"compression_algo":"zstd","anonymous":false}'
+  exit 0
+fi
 if [ "$1" = "fail-test" ]; then
   echo "errore simulato" >&2
   exit 42
 fi
-echo "==> Step 1 avvio"
+echo "==> Step 1 avvio produce"
 printf "progresso 10%%\rprogresso 100%%\n"
 echo "warning di test su stderr" >&2
 exit 0
@@ -296,22 +254,15 @@ exit 0
 		EggsBin:    fakeEggs,
 	})
 
-	// Richiedi esecuzione di un comando non-root (es. produce --dry-run)
-	spec := m.produce.BuildProduceSpec(true)
-	_ = m.requestCommand(spec)
-	if m.runner.stage != runnerConfirming {
-		t.Fatalf("stage atteso runnerConfirming, got %v", m.runner.stage)
-	}
-	confirmView := m.View()
-	if !strings.Contains(confirmView, "CONFERMA ESECUZIONE") || !strings.Contains(confirmView, "eggs produce") {
-		t.Fatalf("schermata conferma non mostra il comando CLI in chiaro:\n%s", confirmView)
-	}
+	// Seleziona l'azione Simula (--dry-run) e premi Enter: avvio diretto senza modale di conferma
+	m.focus = fieldActions
+	m.actionIdx = actionDryRun
+	m.syncFocus()
 
-	// Conferma con tasto 'y' -> avvia streaming nel viewport
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	m = next.(Model)
-	if cmd == nil {
-		t.Fatal("atteso tea.Cmd di avvio streaming")
+	if cmd == nil || m.runner.stage != runnerRunning {
+		t.Fatalf("atteso avvio diretto in stato runnerRunning, got stage=%v cmd=%v", m.runner.stage, cmd)
 	}
 
 	drainRunnerChannel(t, &m)
@@ -320,20 +271,26 @@ exit 0
 		t.Fatalf("esecuzione non completata con exit 0: stage=%v code=%d err=%v", m.runner.stage, m.runner.exitCode, m.runner.runErr)
 	}
 
-	vpOut := m.View()
-	if !strings.Contains(vpOut, "==> Step 1 avvio") || !strings.Contains(vpOut, "progresso 100%") || !strings.Contains(vpOut, "warning di test su stderr") {
-		t.Fatalf("viewport TUI non mostra l'output in streaming completo:\n%s", vpOut)
+	screen := m.View()
+	for _, want := range []string{
+		"Prefisso ISO",
+		"==> Step 1 avvio produce",
+		"progresso 100%",
+		"warning di test su stderr",
+		"Completato (exit 0",
+	} {
+		if !strings.Contains(screen, want) {
+			t.Fatalf("la schermata unificata non mostra %q:\n%s", want, screen)
+		}
 	}
 
 	// Verifica cattura exit code != 0
-	_ = m.requestCommand(CommandSpec{
+	_ = m.launchCommand(CommandSpec{
 		Title:     "Test Exit Code",
 		Binary:    "eggs",
 		Args:      []string{"fail-test"},
 		NeedsRoot: false,
 	})
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	m = next.(Model)
 	drainRunnerChannel(t, &m)
 	if m.runner.stage != runnerFinished || m.runner.exitCode != 42 {
 		t.Fatalf("atteso exitCode=42, got stage=%v code=%d", m.runner.stage, m.runner.exitCode)

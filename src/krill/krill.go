@@ -158,7 +158,7 @@ func RunInstall(plan *InstallPlan, onProgress func(ProgressEvent)) error {
 			}
 		}
 	}
-	if plan.LiveMeta.InitramfsDriver == "dracut" || detect.IsDracutSystem("/") {
+	if (plan.LiveMeta.InitramfsDriver == "dracut" || detect.IsDracutSystem("/")) && !detect.PrefersInitramfsTools("/") {
 		plan.InitramfsDriverName = "dracut"
 	}
 	if plan.DistroID == "" {

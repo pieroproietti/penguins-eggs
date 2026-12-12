@@ -157,7 +157,7 @@ func BuildUnattendedPlan(opts KrillOptions) (*InstallPlan, SystemDefaults, error
 		pkgMgrName = prof.PkgManager.Name()
 		initDrvName = prof.Initramfs.Name()
 	}
-	if meta.InitramfsDriver == "dracut" || detect.IsDracutSystem(rootDir) {
+	if (meta.InitramfsDriver == "dracut" || detect.IsDracutSystem(rootDir)) && !detect.PrefersInitramfsTools(rootDir) {
 		initDrvName = "dracut"
 	}
 
@@ -500,7 +500,7 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 		pkgMgrName = prof.PkgManager.Name()
 		initDrvName = prof.Initramfs.Name()
 	}
-	if meta.InitramfsDriver == "dracut" || detect.IsDracutSystem(rootDir) {
+	if (meta.InitramfsDriver == "dracut" || detect.IsDracutSystem(rootDir)) && !detect.PrefersInitramfsTools(rootDir) {
 		initDrvName = "dracut"
 	}
 

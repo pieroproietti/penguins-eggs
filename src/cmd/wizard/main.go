@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 
 	"penguins-eggs/src/wizard"
 )
@@ -29,30 +28,8 @@ func dispatch(args []string, out io.Writer, errOut io.Writer) int {
 		}
 	}
 
-	// Permette argomento posizionale opzionale per aprire direttamente una scheda (`wizard produce|install|config|output`)
-	var positionalView string
-	filtered := make([]string, 0, len(args))
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if !strings.HasPrefix(a, "-") && positionalView == "" {
-			if _, ok := parseViewName(a); ok {
-				positionalView = a
-				continue
-			}
-			fmt.Fprintf(errOut, "Argomento o vista sconosciuta: %q\n\n", a)
-			printUsage(errOut)
-			return 2
-		}
-		filtered = append(filtered, a)
-		if (a == "--view" || a == "-view" || a == "--eggs-bin" || a == "-eggs-bin") && i+1 < len(args) {
-			i++
-			filtered = append(filtered, args[i])
-		}
-	}
-
 	fs := flag.NewFlagSet("wizard", flag.ContinueOnError)
 	fs.SetOutput(errOut)
-	viewFlag := fs.String("view", "", "Initial TUI screen: produce, install, config, output")
 	eggsBin := fs.String("eggs-bin", "", "Explicit path to eggs binary (default: lookup in PATH)")
 	dryRun := fs.Bool("dry-run", false, "Probe eggs binary and system status without launching the interactive TUI")
 	showVer := fs.Bool("version", false, "Print version information and exit")
@@ -61,7 +38,7 @@ func dispatch(args []string, out io.Writer, errOut io.Writer) int {
 		printUsage(out)
 	}
 
-	if err := fs.Parse(filtered); err != nil {
+	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
 		}
@@ -73,27 +50,16 @@ func dispatch(args []string, out io.Writer, errOut io.Writer) int {
 		return 0
 	}
 
-	initialView := wizard.ViewProduce
-	chosenView := strings.TrimSpace(*viewFlag)
-	if chosenView == "" {
-		chosenView = positionalView
-	}
-	explicitView := chosenView != ""
-	if explicitView {
-		v, ok := parseViewName(chosenView)
-		if !ok {
-			fmt.Fprintf(errOut, "Vista non valida %q (valori supportati: produce, install, config, output)\n", chosenView)
-			return 2
-		}
-		initialView = v
+	if fs.NArg() > 0 {
+		fmt.Fprintf(errOut, "Argomento non supportato: %q\n\n", fs.Arg(0))
+		printUsage(errOut)
+		return 2
 	}
 
 	opts := wizard.Options{
-		AppVersion:     AppVersion,
-		EggsBin:        *eggsBin,
-		DryRun:         *dryRun,
-		InitialView:    initialView,
-		AutoSelectLive: !explicitView,
+		AppVersion: AppVersion,
+		EggsBin:    *eggsBin,
+		DryRun:     *dryRun,
 	}
 
 	if *dryRun {
@@ -109,39 +75,18 @@ func dispatch(args []string, out io.Writer, errOut io.Writer) int {
 	return 0
 }
 
-func parseViewName(raw string) (wizard.ViewID, bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "produce", "iso", "remaster":
-		return wizard.ViewProduce, true
-	case "install", "sysinstall", "krill":
-		return wizard.ViewInstall, true
-	case "config", "settings", "detect":
-		return wizard.ViewConfig, true
-	case "output", "logs", "log":
-		return wizard.ViewLogs, true
-	default:
-		return wizard.ViewProduce, false
-	}
-}
-
 func printVersion(out io.Writer) {
 	fmt.Fprintf(out, "penguins-wizard (wizard) %s\n", AppVersion)
 }
 
 func printUsage(out io.Writer) {
 	printVersion(out)
-	fmt.Fprintln(out, "Interactive Krill-style TUI frontend for penguins-eggs (pure Go, zero GUI/CGO dependencies).")
+	fmt.Fprintln(out, "Compact Krill-style TUI for 'eggs produce' (pure Go, zero GUI/CGO dependencies).")
 	fmt.Fprintln(out, "\nUsage:")
-	fmt.Fprintln(out, "  wizard [produce|install|config|output] [options]")
-	fmt.Fprintln(out, "\nScreens:")
-	fmt.Fprintln(out, "  produce     Configure and launch live ISO creation via 'eggs produce'")
-	fmt.Fprintln(out, "  install     Launch system disk installation in Live mode via 'eggs sysinstall'")
-	fmt.Fprintln(out, "  config      Edit /etc/penguins-eggs.d settings and run host diagnostics ('eggs detect')")
-	fmt.Fprintln(out, "  output      Inspect real-time command output and exit status")
+	fmt.Fprintln(out, "  wizard [options]")
 	fmt.Fprintln(out, "\nOptions:")
-	fmt.Fprintln(out, "  --view <name>      Open directly on produce, install, config, or output")
 	fmt.Fprintln(out, "  --eggs-bin <path>  Override path to 'eggs' executable (default: lookup in PATH)")
-	fmt.Fprintln(out, "  --dry-run          Probe 'eggs' binary and system status without requiring a TTY")
+	fmt.Fprintln(out, "  --dry-run          Probe 'eggs' binary, system info, and produce command without a TTY")
 	fmt.Fprintln(out, "  -v, --version      Print version number and exit")
 	fmt.Fprintln(out, "  -h, --help         Show this help message")
 }

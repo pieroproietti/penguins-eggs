@@ -16,13 +16,13 @@ func TestSimulatedProfiles(t *testing.T) {
 	archSub := sys.LinuxUnameArch(runtime.GOARCH)
 
 	cases := []struct {
-		distro         string
-		volID          string
-		wantPkg        string
-		wantInit       string
-		wantLiveDir    string
-		wantSquashFS   string
-		wantKernelSub  []string
+		distro        string
+		volID         string
+		wantPkg       string
+		wantInit      string
+		wantLiveDir   string
+		wantSquashFS  string
+		wantKernelSub []string
 	}{
 		{
 			distro:        "arch",
@@ -397,12 +397,12 @@ func TestDracutPriorityOnGarudaAndDracutArchWithCoexistingMkinitcpio(t *testing.
 	// 3. Arch standard basata su mkinitcpio con dracut solo come dipendenza collaterale -> archiso
 	stdArch := t.TempDir()
 	writeTree(t, stdArch, map[string]string{
-		"etc/os-release":                     "ID=arch\n",
-		"usr/bin/pacman":                     "#!/bin/sh\n",
-		"usr/bin/mkinitcpio":                 "#!/bin/sh\n",
-		"usr/bin/dracut":                     "#!/bin/sh\n",
-		"usr/lib/initcpio/hooks/archiso":     "# archiso hook\n",
-		"etc/mkinitcpio.conf":                "HOOKS=(base udev autodetect)\n",
+		"etc/os-release":                 "ID=arch\n",
+		"usr/bin/pacman":                 "#!/bin/sh\n",
+		"usr/bin/mkinitcpio":             "#!/bin/sh\n",
+		"usr/bin/dracut":                 "#!/bin/sh\n",
+		"usr/lib/initcpio/hooks/archiso": "# archiso hook\n",
+		"etc/mkinitcpio.conf":            "HOOKS=(base udev autodetect)\n",
 	})
 	if IsDracutSystem(stdArch) {
 		t.Fatal("IsDracutSystem(stdArch) atteso false quando mkinitcpio è il generatore primario")
@@ -451,5 +451,107 @@ func TestAlpineProfileAndDynamicKernelArgs(t *testing.T) {
 		if !strings.Contains(boot.KernelArgs, want) {
 			t.Errorf("KernelArgs Alpine privi di %q: %q", want, boot.KernelArgs)
 		}
+	}
+}
+
+func TestInitramfsToolsPriorityOverDracutOnDebianUbuntuDevuan(t *testing.T) {
+	writeTree := func(t *testing.T, root string, files map[string]string) {
+		t.Helper()
+		for rel, body := range files {
+			full := filepath.Join(root, rel)
+			if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(body), 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// 1. Ubuntu 26.x ibrida con update-initramfs + casper + dracut (e anche live.conf con initramfs=dracut):
+	//    deve preferire initramfs-tools (casper) e mai considerare il sistema come dracut primario.
+	ubuntuHybrid := t.TempDir()
+	writeTree(t, ubuntuHybrid, map[string]string{
+		"etc/os-release":                           "ID=ubuntu\nID_LIKE=debian\nVERSION_ID=\"26.04\"\n",
+		"usr/bin/apt-get":                          "#!/bin/sh\n",
+		"usr/sbin/update-initramfs":                "#!/bin/sh\n",
+		"usr/bin/dracut":                           "#!/bin/sh\n",
+		"usr/lib/dracut/modules.d/90dmsquash-live": "# dmsquash\n",
+		"usr/share/initramfs-tools/scripts/casper": "# casper\n",
+		"etc/penguins-eggs.d/live.conf":            "mode=standard\ninitramfs=dracut\n",
+	})
+	if !PrefersInitramfsTools(ubuntuHybrid) {
+		t.Fatal("PrefersInitramfsTools(ubuntuHybrid) atteso true")
+	}
+	if IsDracutSystem(ubuntuHybrid) {
+		t.Fatal("IsDracutSystem(ubuntuHybrid) atteso false quando update-initramfs è presente")
+	}
+	profUbuntu, err := DetectProfile(ubuntuHybrid, DefaultPackageManagers(), DefaultInitramfsDrivers())
+	if err != nil {
+		t.Fatalf("DetectProfile(ubuntuHybrid): %v", err)
+	}
+	if profUbuntu.PkgManager.Name() != "apt" || profUbuntu.Initramfs.Name() != "casper" {
+		t.Fatalf("Ubuntu ibrida con update-initramfs+dracut deve usare apt+casper, ottenuto %s+%s",
+			profUbuntu.PkgManager.Name(), profUbuntu.Initramfs.Name())
+	}
+
+	// 2. Ubuntu 26.x / Debian vergine con update-initramfs + dracut ma senza casper/live-boot ancora installati:
+	//    DracutDriver.Detect deve restituire false per non scavalcare initramfs-tools.
+	ubuntuVirginHybrid := t.TempDir()
+	writeTree(t, ubuntuVirginHybrid, map[string]string{
+		"etc/os-release":            "ID=ubuntu\nID_LIKE=debian\n",
+		"usr/bin/apt-get":           "#!/bin/sh\n",
+		"usr/sbin/update-initramfs": "#!/bin/sh\n",
+		"usr/bin/dracut":            "#!/bin/sh\n",
+	})
+	if (&DracutDriver{}).Detect(ubuntuVirginHybrid) {
+		t.Fatal("DracutDriver.Detect(ubuntuVirginHybrid) atteso false quando update-initramfs è presente")
+	}
+	if drv, err := DetectInitramfsDriver(ubuntuVirginHybrid, DefaultInitramfsDrivers()); err == nil {
+		t.Fatalf("DetectInitramfsDriver su Ubuntu vergine senza casper non deve scegliere %q", drv.Name())
+	}
+
+	// 3. Debian / Devuan con update-initramfs + live-boot + dracut -> live-boot
+	for _, distroID := range []string{"debian", "devuan"} {
+		debHybrid := t.TempDir()
+		writeTree(t, debHybrid, map[string]string{
+			"etc/os-release":                         "ID=" + distroID + "\nID_LIKE=debian\n",
+			"usr/bin/apt-get":                        "#!/bin/sh\n",
+			"usr/sbin/update-initramfs":              "#!/bin/sh\n",
+			"usr/bin/dracut":                         "#!/bin/sh\n",
+			"usr/share/initramfs-tools/scripts/live": "# live-boot\n",
+		})
+		if IsDracutSystem(debHybrid) {
+			t.Fatalf("IsDracutSystem(%s ibrida) atteso false", distroID)
+		}
+		profDeb, err := DetectProfile(debHybrid, DefaultPackageManagers(), DefaultInitramfsDrivers())
+		if err != nil {
+			t.Fatalf("DetectProfile(%s ibrida): %v", distroID, err)
+		}
+		if profDeb.Initramfs.Name() != "live-boot" {
+			t.Fatalf("%s ibrida con update-initramfs+dracut deve usare live-boot, ottenuto %s", distroID, profDeb.Initramfs.Name())
+		}
+	}
+
+	// 4. Ubuntu / Debian priva di update-initramfs (initramfs-tools assente, solo dracut) -> fallback su dracut
+	ubuntuPureDracut := t.TempDir()
+	writeTree(t, ubuntuPureDracut, map[string]string{
+		"etc/os-release":  "ID=ubuntu\nID_LIKE=debian\nVERSION_ID=\"26.04\"\n",
+		"usr/bin/apt-get": "#!/bin/sh\n",
+		"usr/bin/dracut":  "#!/bin/sh\n",
+	})
+	if PrefersInitramfsTools(ubuntuPureDracut) {
+		t.Fatal("PrefersInitramfsTools(ubuntuPureDracut) atteso false quando initramfs-tools non è installato")
+	}
+	if !IsDracutSystem(ubuntuPureDracut) {
+		t.Fatal("IsDracutSystem(ubuntuPureDracut) atteso true in assenza di initramfs-tools")
+	}
+	profPureDracut, err := DetectProfile(ubuntuPureDracut, DefaultPackageManagers(), DefaultInitramfsDrivers())
+	if err != nil {
+		t.Fatalf("DetectProfile(ubuntuPureDracut): %v", err)
+	}
+	if profPureDracut.PkgManager.Name() != "apt" || profPureDracut.Initramfs.Name() != "dracut" {
+		t.Fatalf("Ubuntu priva di initramfs-tools deve ripiegare su apt+dracut, ottenuto %s+%s",
+			profPureDracut.PkgManager.Name(), profPureDracut.Initramfs.Name())
 	}
 }

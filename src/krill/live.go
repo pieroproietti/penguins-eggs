@@ -126,10 +126,12 @@ func ReadLiveMetadata(rootDir string, squashPath string) LiveMetadata {
 		Mode:     sys.ModeStandard,
 		LiveUser: detectFallbackLiveUser(rootDir),
 	}
-	if detect.IsDracutSystem(rootDir) {
-		meta.InitramfsDriver = "dracut"
-	} else if medium := DetectLiveMediumAt(rootDir); strings.HasSuffix(filepath.ToSlash(medium), "/run/initramfs/live") {
-		meta.InitramfsDriver = "dracut"
+	if !detect.PrefersInitramfsTools(rootDir) {
+		if detect.IsDracutSystem(rootDir) {
+			meta.InitramfsDriver = "dracut"
+		} else if medium := DetectLiveMediumAt(rootDir); strings.HasSuffix(filepath.ToSlash(medium), "/run/initramfs/live") {
+			meta.InitramfsDriver = "dracut"
+		}
 	}
 	return meta
 }

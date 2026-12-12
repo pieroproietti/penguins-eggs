@@ -18,24 +18,12 @@ import (
 
 const maxRunnerLogLines = 4000
 
-type postRunHook int
-
-const (
-	hookNone postRunHook = iota
-	hookReloadConfig
-	hookReloadAll
-)
-
-// CommandSpec descrive un comando `eggs` da confermare ed eseguire via os/exec.
+// CommandSpec descrive un comando `eggs` da eseguire via os/exec.
 type CommandSpec struct {
-	Title          string
-	Binary         string // "eggs" (default)
-	Args           []string
-	NeedsRoot      bool
-	InteractiveTTY bool // true per TUI figlie full-screen (es. `eggs sysinstall krill`)
-	StdinData      string
-	RedactedNote   string
-	OnSuccess      postRunHook
+	Title     string
+	Binary    string // "eggs" (default)
+	Args      []string
+	NeedsRoot bool
 }
 
 // ResolvedCommand rappresenta l'invocazione effettiva pronta per os/exec (incluso eventuale sudo/pkexec).
@@ -51,7 +39,6 @@ type runnerStage int
 
 const (
 	runnerIdle runnerStage = iota
-	runnerConfirming
 	runnerRunning
 	runnerFinished
 )
@@ -75,12 +62,6 @@ type runnerExitMsg struct {
 type sudoPreAuthDoneMsg struct {
 	cmd ResolvedCommand
 	err error
-}
-
-type interactiveExecDoneMsg struct {
-	cmd      ResolvedCommand
-	duration time.Duration
-	err      error
 }
 
 type processHandle struct {
@@ -109,13 +90,9 @@ func (h *processHandle) interrupt() {
 	}
 }
 
-// RunnerState gestisce conferma, streaming stdout/stderr in tempo reale nel viewport Bubble Tea ed exit code.
+// RunnerState gestisce l'esecuzione diretta e lo streaming stdout/stderr in tempo reale nel viewport.
 type RunnerState struct {
-	stage         runnerStage
-	pending       ResolvedCommand
-	confirmChoice int // 0 = Esegui, 1 = Annulla
-	returnView    ViewID
-
+	stage      runnerStage
 	active     ResolvedCommand
 	startedAt  time.Time
 	duration   time.Duration
@@ -140,14 +117,14 @@ func newRunnerState() RunnerState {
 	}
 	sp.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("205"))
 
-	vp := viewport.New(72, 10)
+	vp := viewport.New(72, 7)
 	st := RunnerState{
 		stage:      runnerIdle,
 		autoFollow: true,
 		spinner:    sp,
 		viewport:   vp,
 		vpWidth:    72,
-		vpHeight:   10,
+		vpHeight:   7,
 		proc:       &processHandle{},
 	}
 	st.refreshViewportContent()
@@ -158,8 +135,8 @@ func (r *RunnerState) syncViewportSize(width, height int) {
 	if width < 40 {
 		width = 40
 	}
-	if height < 6 {
-		height = 6
+	if height < 5 {
+		height = 5
 	}
 	if r.vpWidth == width && r.vpHeight == height {
 		return
@@ -177,7 +154,7 @@ func (r *RunnerState) refreshViewportContent() {
 		w = 72
 	}
 	if len(r.logs) == 0 {
-		r.viewport.SetContent(wizDim.Render("Nessun output registrato. Avvia un comando da Produce, Install o Config."))
+		r.viewport.SetContent(wizDim.Render("Pronto. Premi Invio su [ Produce ISO ] per avviare la creazione della live ISO."))
 		return
 	}
 
@@ -187,8 +164,6 @@ func (r *RunnerState) refreshViewportContent() {
 		switch {
 		case strings.HasPrefix(txt, "$ "):
 			rendered = append(rendered, wizCyan.Bold(true).Render(txt))
-		case strings.HasPrefix(txt, "# "):
-			rendered = append(rendered, wizDim.Render(txt))
 		case entry.IsStderr:
 			rendered = append(rendered, wizOrangeWarn.Render(txt))
 		case strings.HasPrefix(txt, "==>"):
@@ -266,8 +241,7 @@ func ResolveInvocation(spec CommandSpec, sys SystemStatus) (ResolvedCommand, err
 	}
 }
 
-// PreviewCommandLine genera l'anteprima in chiaro del comando CLI `eggs` (con eventuale sudo/pkexec)
-// anche quando il binario non è ancora stato eseguito.
+// PreviewCommandLine genera l'anteprima in chiaro del comando CLI `eggs` (con eventuale sudo/pkexec).
 func PreviewCommandLine(spec CommandSpec, sys SystemStatus) string {
 	bin := strings.TrimSpace(spec.Binary)
 	if bin == "" {
@@ -312,61 +286,37 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func (m *Model) requestCommand(spec CommandSpec) tea.Cmd {
+func (m *Model) launchCommand(spec CommandSpec) tea.Cmd {
 	resolved, err := ResolveInvocation(spec, m.sys)
 	if err != nil {
 		m.bannerErr = err.Error()
 		return nil
 	}
 	m.bannerErr = ""
-	m.bannerInfo = ""
-	m.runner.returnView = m.activeView
-	m.runner.pending = resolved
-	m.runner.confirmChoice = 0
-	m.runner.stage = runnerConfirming
-	return nil
-}
+	m.prefixInput.Blur()
 
-func (m *Model) launchConfirmedCommand(rc ResolvedCommand) tea.Cmd {
-	m.activeView = ViewLogs
-	m.runner.active = rc
+	m.runner.active = resolved
 	m.runner.startedAt = time.Now()
 	m.runner.duration = 0
 	m.runner.exitCode = 0
 	m.runner.runErr = nil
 	m.runner.logs = []LogEntry{
-		{Text: fmt.Sprintf("$ %s", rc.DisplayLine)},
-	}
-	if rc.Spec.RedactedNote != "" {
-		m.runner.logs = append(m.runner.logs, LogEntry{Text: "# " + rc.Spec.RedactedNote})
+		{Text: fmt.Sprintf("$ %s", resolved.DisplayLine)},
 	}
 	m.runner.autoFollow = true
 	m.runner.stage = runnerRunning
-	m.runner.syncViewportSize(m.innerWidth()-2, m.logViewportHeight())
+	m.runner.syncViewportSize(m.innerWidth(), m.logViewportHeight())
 	m.runner.refreshViewportContent()
 
-	// 1. Handoff diretto del terminale per TUI interattive full-screen (es. Krill TUI)
-	if rc.Spec.InteractiveTTY {
-		start := time.Now()
-		c := exec.Command(rc.ExecPath, rc.ExecArgs...)
-		return tea.ExecProcess(c, func(err error) tea.Msg {
-			return interactiveExecDoneMsg{
-				cmd:      rc,
-				duration: time.Since(start),
-				err:      err,
-			}
-		})
-	}
-
-	// 2. Se serve `sudo` e il ticket non è in cache, autentica in modo pulito sul TTY prima dello streaming
-	if rc.ElevatedVia == "sudo" && sudoNeedsPasswordPrompt(rc.ExecPath) {
-		authCmd := exec.Command(rc.ExecPath, "-v")
+	// Se serve `sudo` e il ticket non è in cache, autentica sul TTY prima di avviare lo streaming.
+	if resolved.ElevatedVia == "sudo" && sudoNeedsPasswordPrompt(resolved.ExecPath) {
+		authCmd := exec.Command(resolved.ExecPath, "-v")
 		return tea.ExecProcess(authCmd, func(err error) tea.Msg {
-			return sudoPreAuthDoneMsg{cmd: rc, err: err}
+			return sudoPreAuthDoneMsg{cmd: resolved, err: err}
 		})
 	}
 
-	return m.startStreamingProcess(rc)
+	return m.startStreamingProcess(resolved)
 }
 
 func sudoNeedsPasswordPrompt(sudoPath string) bool {
@@ -387,9 +337,6 @@ func (m *Model) startStreamingProcess(rc ResolvedCommand) tea.Cmd {
 		defer close(ch)
 		start := time.Now()
 		cmd := exec.Command(rc.ExecPath, rc.ExecArgs...)
-		if rc.Spec.StdinData != "" {
-			cmd.Stdin = strings.NewReader(rc.Spec.StdinData)
-		}
 
 		stdoutPipe, err := cmd.StdoutPipe()
 		if err != nil {
@@ -532,125 +479,58 @@ func (r *RunnerState) appendLog(entry LogEntry) {
 	r.refreshViewportContent()
 }
 
-func (m Model) updateConfirmModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
-	case "left", "right", "up", "down", "tab", "shift+tab", "h", "l":
-		m.runner.confirmChoice = 1 - m.runner.confirmChoice
-		return m, nil
-	case "y", "Y", "s", "S":
-		rc := m.runner.pending
-		return m, m.launchConfirmedCommand(rc)
-	case "n", "N", "esc", "q":
-		m.runner.stage = runnerIdle
-		return m, nil
-	case "enter":
-		if m.runner.confirmChoice == 0 {
-			rc := m.runner.pending
-			return m, m.launchConfirmedCommand(rc)
-		}
-		m.runner.stage = runnerIdle
-		return m, nil
-	}
-	return m, nil
-}
-
-func (m Model) updateLogsView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
-	case "up", "k":
-		m.runner.viewport.LineUp(1)
-		m.runner.autoFollow = m.runner.viewport.AtBottom()
-	case "down", "j":
-		m.runner.viewport.LineDown(1)
-		m.runner.autoFollow = m.runner.viewport.AtBottom()
+func (r *RunnerState) scrollByKey(key string, allowLineKeys bool) bool {
+	switch key {
 	case "pgup", "ctrl+u":
-		m.runner.viewport.HalfViewUp()
-		m.runner.autoFollow = m.runner.viewport.AtBottom()
+		r.viewport.HalfViewUp()
+		r.autoFollow = r.viewport.AtBottom()
+		return true
 	case "pgdown", "ctrl+d":
-		m.runner.viewport.HalfViewDown()
-		m.runner.autoFollow = m.runner.viewport.AtBottom()
+		r.viewport.HalfViewDown()
+		r.autoFollow = r.viewport.AtBottom()
+		return true
+	case "up", "k":
+		if allowLineKeys {
+			r.viewport.LineUp(1)
+			r.autoFollow = r.viewport.AtBottom()
+			return true
+		}
+	case "down", "j":
+		if allowLineKeys {
+			r.viewport.LineDown(1)
+			r.autoFollow = r.viewport.AtBottom()
+			return true
+		}
 	case "home", "g":
-		m.runner.viewport.GotoTop()
-		m.runner.autoFollow = m.runner.viewport.AtBottom()
+		if allowLineKeys {
+			r.viewport.GotoTop()
+			r.autoFollow = r.viewport.AtBottom()
+			return true
+		}
 	case "end", "G":
-		m.runner.viewport.GotoBottom()
-		m.runner.autoFollow = true
-	case "ctrl+x":
-		if m.runner.stage == runnerRunning {
-			m.runner.appendLog(LogEntry{Text: "==> Invio SIGINT al processo in esecuzione...", IsStderr: true})
-			m.runner.interruptProcess()
-		}
-	case "esc", "enter":
-		if m.runner.stage != runnerRunning {
-			if m.runner.returnView != ViewLogs && m.runner.active.DisplayLine != "" {
-				target := m.runner.returnView
-				m.runner.returnView = ViewLogs
-				return m.switchView(target)
-			}
-			if msg.String() == "esc" {
-				m.quitting = true
-				return m, tea.Quit
-			}
-		}
-	case "q":
-		if m.runner.stage != runnerRunning {
-			m.quitting = true
-			return m, tea.Quit
+		if allowLineKeys {
+			r.viewport.GotoBottom()
+			r.autoFollow = true
+			return true
 		}
 	}
-	return m, nil
+	return false
 }
 
 func (m Model) logViewportHeight() int {
-	h := m.termHeight - 14
-	if h < 8 {
-		h = 8
+	h := m.termHeight - 19
+	if h < 5 {
+		h = 5
 	}
 	return h
 }
 
-func (m Model) renderConfirmScreen() string {
-	rc := m.runner.pending
-	arrow := arrowMarker()
-
-	var rows []string
-	rows = append(rows, wizCyan.Bold(true).Render("CONFERMA ESECUZIONE COMANDO EGGS"))
-	rows = append(rows, "")
-	rows = append(rows, fmt.Sprintf("  %-14s: %s", "Operazione", wizGreen.Render(rc.Spec.Title)))
-	rows = append(rows, fmt.Sprintf("  %-14s: %s", "Comando CLI", wizCyan.Bold(true).Render("$ "+rc.DisplayLine)))
-
-	if rc.Spec.RedactedNote != "" {
-		rows = append(rows, fmt.Sprintf("  %-14s: %s", "Sicurezza", wizDim.Render(rc.Spec.RedactedNote)))
-	}
-	if rc.ElevatedVia != "" {
-		rows = append(rows, "", "  "+wizOrangeWarn.Render(fmt.Sprintf("(*) Privilegi di root richiesti: esecuzione tramite '%s'.", rc.ElevatedVia)))
-	} else if !rc.Spec.NeedsRoot {
-		rows = append(rows, "", "  "+wizGreen.Render("(*) Nessun privilegio di root richiesto per questa operazione."))
-	}
-	if rc.Spec.InteractiveTTY {
-		rows = append(rows, "  "+wizDim.Render("Il controllo del terminale verrà ceduto alla TUI figlia e ripristinato al termine."))
-	}
-
-	var runOpt, cancelOpt string
-	if m.runner.confirmChoice == 0 {
-		runOpt = wizCyan.Bold(true).Render(arrow + "[ Sì, esegui comando ]")
-		cancelOpt = wizDim.Render("  [ No, annulla e torna indietro ]")
-	} else {
-		runOpt = wizDim.Render("  [ Sì, esegui comando ]")
-		cancelOpt = wizCyan.Bold(true).Render(arrow + "[ No, annulla e torna indietro ]")
-	}
-
-	rows = append(rows, "", fmt.Sprintf("  %s    %s", runOpt, cancelOpt))
-	return lipgloss.JoinVertical(lipgloss.Left, rows...)
-}
-
-func (m Model) renderLogsView() string {
+func (m Model) renderOutputPanel() string {
 	innerW := m.innerWidth()
 	ruleChar := "─"
-	if isBasicTTY() {
-		ruleChar = "-"
-	}
 	okIcon, failIcon := "✓", "✗"
 	if isBasicTTY() {
+		ruleChar = "-"
 		okIcon, failIcon = "*", "X"
 	}
 
@@ -658,45 +538,33 @@ func (m Model) renderLogsView() string {
 	switch m.runner.stage {
 	case runnerRunning:
 		elapsed := time.Since(m.runner.startedAt).Round(100 * time.Millisecond)
-		statusLine = fmt.Sprintf("Stato: %s %s",
+		statusLine = fmt.Sprintf("%s %s",
 			wizCyan.Render(fmt.Sprintf("In esecuzione (%s)", elapsed)),
 			m.runner.spinner.View(),
 		)
 	case runnerFinished:
 		dur := m.runner.duration.Round(10 * time.Millisecond)
 		if m.runner.exitCode == 0 && m.runner.runErr == nil {
-			statusLine = fmt.Sprintf("Stato: %s %s",
-				wizGreen.Bold(true).Render(fmt.Sprintf("Completato con successo (exit 0 · %s)", dur)),
+			statusLine = fmt.Sprintf("%s %s",
+				wizGreen.Bold(true).Render(fmt.Sprintf("Completato (exit 0 · %s)", dur)),
 				wizGreen.Bold(true).Render(okIcon),
 			)
 		} else {
-			statusLine = fmt.Sprintf("Stato: %s %s",
-				wizRedBanner.Render(fmt.Sprintf(" Terminato con errore (exit %d · %s) ", m.runner.exitCode, dur)),
+			statusLine = fmt.Sprintf("%s %s",
+				wizRedBanner.Render(fmt.Sprintf(" Errore (exit %d · %s) ", m.runner.exitCode, dur)),
 				wizRedText.Render(failIcon),
 			)
 		}
 	default:
-		statusLine = "Stato: " + wizDim.Render("In attesa (nessun comando eseguito in questa sessione)")
+		statusLine = wizDim.Render("In attesa")
 	}
 
-	title := "Output esecuzione eggs (stdout / stderr)"
-	if m.runner.active.Spec.Title != "" {
-		title = m.runner.active.Spec.Title
+	header := fmt.Sprintf("%s — %s", wizCyan.Bold(true).Render("Output live (stdout / stderr)"), statusLine)
+	if len(m.runner.logs) > 0 {
+		pct := int(m.runner.viewport.ScrollPercent() * 100)
+		header += wizDim.Render(fmt.Sprintf(" · %d righe (%d%%)", len(m.runner.logs), pct))
 	}
 
-	var rows []string
-	rows = append(rows, fmt.Sprintf("%s — %s", wizCyan.Bold(true).Render(title), statusLine))
-	if m.runner.active.DisplayLine != "" {
-		rows = append(rows, fmt.Sprintf("CLI:   %s", wizCyan.Render("$ "+m.runner.active.DisplayLine)))
-	}
-	rows = append(rows, wizDim.Render(strings.Repeat(ruleChar, innerW)))
-	rows = append(rows, m.runner.viewport.View())
-	rows = append(rows, wizDim.Render(strings.Repeat(ruleChar, innerW)))
-
-	pct := int(m.runner.viewport.ScrollPercent() * 100)
-	meta := wizDim.Render(fmt.Sprintf("Righe: %d · Scroll: %d%% · Auto-follow: %v",
-		len(m.runner.logs), pct, m.runner.autoFollow))
-	rows = append(rows, meta)
-
-	return lipgloss.JoinVertical(lipgloss.Left, rows...)
+	rule := wizDim.Render(strings.Repeat(ruleChar, innerW))
+	return lipgloss.JoinVertical(lipgloss.Left, rule, header, m.runner.viewport.View())
 }
