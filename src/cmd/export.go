@@ -57,14 +57,14 @@ func runExport(args []string) int {
 
 	case "pkg":
 		fs := flag.NewFlagSet("export pkg", flag.ContinueOnError)
-		all := fs.Bool("all", false, "Export eggs-setup packages for all available architectures (eggs-setup-*)")
+		all := fs.Bool("all", false, "Export latest eggs-setup packages for all available architectures (eggs-setup-<ver>-<arch>)")
 		allShort := fs.Bool("a", false, "Alias for --all")
 		clean := fs.Bool("clean", false, "Clean old eggs-setup packages and binaries on remote server before exporting")
 		host := fs.String("host", defaultExportHost, "Remote SSH user@host")
 		dest := fs.String("dest", defaultExportPkgDest, "Remote destination directory")
-		binFlag := fs.String("bin", "", "Path to the eggs-setup installer package or directory containing it (default: ./eggs-setup, or ./dist with --all)")
+		binFlag := fs.String("bin", "", "Path to the eggs-setup installer package or directory containing it (default: latest in ./dist)")
 		fs.Usage = func() {
-			fmt.Println("Usage:\n  eggs export pkg [--all] [--clean] [--host root@192.168.1.2] [--dest /eggs/] [--bin ./eggs-setup]")
+			fmt.Println("Usage:\n  eggs export pkg [--all] [--clean] [--host root@192.168.1.2] [--dest /eggs/] [--bin ./dist]")
 			fs.PrintDefaults()
 		}
 		if err := fs.Parse(rest); err != nil {
@@ -252,8 +252,216 @@ type pkgBinaryTarget struct {
 	LocalPath string
 }
 
+type setupPkgCandidate struct {
+	target  pkgBinaryTarget
+	version string
+	arch    string
+	modTime time.Time
+}
+
+func isKnownSetupArch(arch string) bool {
+	switch arch {
+	case "amd64", "arm64", "riscv64", "386", "arm", "ppc64le", "s390x", "loong64", "mips64le":
+		return true
+	default:
+		return false
+	}
+}
+
+// parseSetupPackageName riconosce sia i pacchetti versionati "eggs-setup-<version>-<arch>"
+// (es. "eggs-setup-26.12.12-amd64") sia il formato legacy "eggs-setup-<arch>",
+// scartando file ausiliari come ".sha256", ".sig" o backup "~".
+func parseSetupPackageName(base string) (version, arch string, ok bool) {
+	prefix := exportPkgDefaultName + "-"
+	if !strings.HasPrefix(base, prefix) || strings.HasSuffix(base, "~") {
+		return "", "", false
+	}
+	rest := strings.TrimPrefix(base, prefix)
+	if rest == "" {
+		return "", "", false
+	}
+	if isKnownSetupArch(rest) {
+		return "", rest, true
+	}
+	lastDash := strings.LastIndexByte(rest, '-')
+	if lastDash <= 0 {
+		return "", "", false
+	}
+	ver := rest[:lastDash]
+	archCand := rest[lastDash+1:]
+	if ver == "" || !isKnownSetupArch(archCand) {
+		return "", "", false
+	}
+	return ver, archCand, true
+}
+
+func compareNaturalVersion(a, b string) int {
+	if a == b {
+		return 0
+	}
+	if a == "" {
+		return -1
+	}
+	if b == "" {
+		return 1
+	}
+	ia, ib := 0, 0
+	for ia < len(a) && ib < len(b) {
+		da := a[ia] >= '0' && a[ia] <= '9'
+		db := b[ib] >= '0' && b[ib] <= '9'
+		if da && db {
+			sa, sb := ia, ib
+			for ia < len(a) && a[ia] >= '0' && a[ia] <= '9' {
+				ia++
+			}
+			for ib < len(b) && b[ib] >= '0' && b[ib] <= '9' {
+				ib++
+			}
+			na := strings.TrimLeft(a[sa:ia], "0")
+			nb := strings.TrimLeft(b[sb:ib], "0")
+			if len(na) != len(nb) {
+				if len(na) < len(nb) {
+					return -1
+				}
+				return 1
+			}
+			if na != nb {
+				if na < nb {
+					return -1
+				}
+				return 1
+			}
+			continue
+		}
+		if a[ia] != b[ib] {
+			if a[ia] < b[ib] {
+				return -1
+			}
+			return 1
+		}
+		ia++
+		ib++
+	}
+	if ia < len(a) {
+		return 1
+	}
+	if ib < len(b) {
+		return -1
+	}
+	return 0
+}
+
+func isNewerSetupCandidate(cand, cur setupPkgCandidate) bool {
+	if cmp := compareNaturalVersion(cand.version, cur.version); cmp != 0 {
+		return cmp > 0
+	}
+	if !cand.modTime.Equal(cur.modTime) {
+		return cand.modTime.After(cur.modTime)
+	}
+	return cand.target.Name > cur.target.Name
+}
+
+func scanArchSetupCandidatesInDir(dir string) map[string]setupPkgCandidate {
+	pattern := filepath.Join(dir, exportPkgDefaultName+"-*")
+	matches, err := filepath.Glob(pattern)
+	if err != nil || len(matches) == 0 {
+		return nil
+	}
+	bestByArch := make(map[string]setupPkgCandidate)
+	for _, m := range matches {
+		base := filepath.Base(m)
+		ver, arch, ok := parseSetupPackageName(base)
+		if !ok {
+			continue
+		}
+		st, sErr := os.Stat(m)
+		if sErr != nil || st.IsDir() {
+			continue
+		}
+		localPath := m
+		if abs, aErr := filepath.Abs(m); aErr == nil {
+			localPath = abs
+		}
+		cand := setupPkgCandidate{
+			target: pkgBinaryTarget{
+				Name:      base,
+				LocalPath: localPath,
+			},
+			version: ver,
+			arch:    arch,
+			modTime: st.ModTime(),
+		}
+		if prev, exists := bestByArch[arch]; !exists || isNewerSetupCandidate(cand, prev) {
+			bestByArch[arch] = cand
+		}
+	}
+	return bestByArch
+}
+
+func findArchSetupPackagesInDir(dir string) []pkgBinaryTarget {
+	bestByArch := scanArchSetupCandidatesInDir(dir)
+	if len(bestByArch) == 0 {
+		return nil
+	}
+	archs := make([]string, 0, len(bestByArch))
+	for arch := range bestByArch {
+		archs = append(archs, arch)
+	}
+	sort.Strings(archs)
+	targets := make([]pkgBinaryTarget, 0, len(archs))
+	for _, arch := range archs {
+		targets = append(targets, bestByArch[arch].target)
+	}
+	return targets
+}
+
+func collectPkgSearchDirs() []string {
+	rawDirs := []string{"dist", "."}
+	if self, err := os.Executable(); err == nil {
+		if resolved, rErr := filepath.EvalSymlinks(self); rErr == nil {
+			self = resolved
+		}
+		selfDir := filepath.Dir(self)
+		rawDirs = append(rawDirs,
+			filepath.Join(selfDir, "dist"),
+			selfDir,
+			filepath.Dir(selfDir),
+		)
+	}
+	seen := make(map[string]bool, len(rawDirs))
+	var dirs []string
+	for _, d := range rawDirs {
+		absDir := d
+		if abs, err := filepath.Abs(d); err == nil {
+			absDir = abs
+		}
+		if seen[absDir] {
+			continue
+		}
+		seen[absDir] = true
+		dirs = append(dirs, d)
+	}
+	return dirs
+}
+
+func resolveSetupPackageFromDir(dir string) (pkgBinaryTarget, bool) {
+	if bestByArch := scanArchSetupCandidatesInDir(dir); len(bestByArch) > 0 {
+		if cand, ok := bestByArch[runtime.GOARCH]; ok {
+			return cand.target, true
+		}
+	}
+	plain := filepath.Join(dir, exportPkgDefaultName)
+	if st, err := os.Stat(plain); err == nil && !st.IsDir() {
+		if abs, aErr := filepath.Abs(plain); aErr == nil {
+			plain = abs
+		}
+		return pkgBinaryTarget{Name: exportPkgDefaultName, LocalPath: plain}, true
+	}
+	return pkgBinaryTarget{}, false
+}
+
 func resolveSetupPackage(binOverride string) (pkgBinaryTarget, error) {
-	archSetupName := exportPkgDefaultName + "-" + runtime.GOARCH
+	archPattern := exportPkgDefaultName + "-<ver>-" + runtime.GOARCH
 	trimmed := strings.TrimSpace(binOverride)
 
 	if trimmed != "" {
@@ -272,41 +480,36 @@ func resolveSetupPackage(binOverride string) (pkgBinaryTarget, error) {
 			}, nil
 		}
 
-		for _, candName := range []string{exportPkgDefaultName, archSetupName} {
-			cand := filepath.Join(trimmed, candName)
-			if cst, cErr := os.Stat(cand); cErr == nil && !cst.IsDir() {
-				if abs, aErr := filepath.Abs(cand); aErr == nil {
-					cand = abs
+		if target, ok := resolveSetupPackageFromDir(trimmed); ok {
+			return target, nil
+		}
+		return pkgBinaryTarget{}, fmt.Errorf("pacchetto %q (o %q) non trovato nella directory %s (compilalo con 'make release' o 'make setup')", archPattern, exportPkgDefaultName, trimmed)
+	}
+
+	searchDirs := collectPkgSearchDirs()
+	var bestHost setupPkgCandidate
+	foundHost := false
+	for _, dir := range searchDirs {
+		if bestByArch := scanArchSetupCandidatesInDir(dir); len(bestByArch) > 0 {
+			if cand, ok := bestByArch[runtime.GOARCH]; ok {
+				if !foundHost || isNewerSetupCandidate(cand, bestHost) {
+					bestHost = cand
+					foundHost = true
 				}
-				return pkgBinaryTarget{Name: exportPkgDefaultName, LocalPath: cand}, nil
 			}
 		}
-		return pkgBinaryTarget{}, fmt.Errorf("pacchetto %q (o %q) non trovato nella directory %s (compilalo con 'make setup')", exportPkgDefaultName, archSetupName, trimmed)
+	}
+	if foundHost {
+		return bestHost.target, nil
 	}
 
-	candidates := []string{
-		exportPkgDefaultName,
-		archSetupName,
-		filepath.Join("dist", exportPkgDefaultName),
-		filepath.Join("dist", archSetupName),
-	}
-	if self, err := os.Executable(); err == nil {
-		if resolved, rErr := filepath.EvalSymlinks(self); rErr == nil {
-			self = resolved
-		}
-		selfDir := filepath.Dir(self)
-		candidates = append(candidates,
-			filepath.Join(selfDir, exportPkgDefaultName),
-			filepath.Join(selfDir, archSetupName),
-		)
-	}
-
-	for _, cand := range candidates {
-		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
-			if abs, aErr := filepath.Abs(cand); aErr == nil {
-				cand = abs
+	for _, dir := range searchDirs {
+		plain := filepath.Join(dir, exportPkgDefaultName)
+		if st, err := os.Stat(plain); err == nil && !st.IsDir() {
+			if abs, aErr := filepath.Abs(plain); aErr == nil {
+				plain = abs
 			}
-			return pkgBinaryTarget{Name: exportPkgDefaultName, LocalPath: cand}, nil
+			return pkgBinaryTarget{Name: exportPkgDefaultName, LocalPath: plain}, nil
 		}
 	}
 
@@ -314,37 +517,7 @@ func resolveSetupPackage(binOverride string) (pkgBinaryTarget, error) {
 		return pkgBinaryTarget{Name: exportPkgDefaultName, LocalPath: found}, nil
 	}
 
-	return pkgBinaryTarget{}, fmt.Errorf("pacchetto %q non trovato (compilalo con 'make setup' o passa --bin <percorso>)", exportPkgDefaultName)
-}
-
-func findArchSetupPackagesInDir(dir string) []pkgBinaryTarget {
-	pattern := filepath.Join(dir, exportPkgDefaultName+"-*")
-	matches, err := filepath.Glob(pattern)
-	if err != nil || len(matches) == 0 {
-		return nil
-	}
-	sort.Strings(matches)
-	var targets []pkgBinaryTarget
-	for _, m := range matches {
-		base := filepath.Base(m)
-		arch := strings.TrimPrefix(base, exportPkgDefaultName+"-")
-		if arch == "" || strings.ContainsAny(arch, ".~") {
-			continue
-		}
-		st, sErr := os.Stat(m)
-		if sErr != nil || st.IsDir() {
-			continue
-		}
-		localPath := m
-		if abs, aErr := filepath.Abs(m); aErr == nil {
-			localPath = abs
-		}
-		targets = append(targets, pkgBinaryTarget{
-			Name:      base,
-			LocalPath: localPath,
-		})
-	}
-	return targets
+	return pkgBinaryTarget{}, fmt.Errorf("pacchetto %q non trovato (compilalo con 'make release' o 'make setup', oppure passa --bin <percorso>)", archPattern)
 }
 
 func resolveAllSetupPackages(binOverride string) ([]pkgBinaryTarget, error) {
@@ -359,40 +532,18 @@ func resolveAllSetupPackages(binOverride string) ([]pkgBinaryTarget, error) {
 		}
 		targets := findArchSetupPackagesInDir(trimmed)
 		if len(targets) == 0 {
-			return nil, fmt.Errorf("nessun pacchetto %q trovato nella directory %s (compila tutte le architetture con 'make release')", exportPkgDefaultName+"-*", trimmed)
+			return nil, fmt.Errorf("nessun pacchetto %q trovato nella directory %s (compila tutte le architetture con 'make release')", exportPkgDefaultName+"-<ver>-<arch>", trimmed)
 		}
 		return targets, nil
 	}
 
-	candidateDirs := []string{"dist", "."}
-	if self, err := os.Executable(); err == nil {
-		if resolved, rErr := filepath.EvalSymlinks(self); rErr == nil {
-			self = resolved
-		}
-		selfDir := filepath.Dir(self)
-		candidateDirs = append(candidateDirs,
-			filepath.Join(selfDir, "dist"),
-			selfDir,
-			filepath.Dir(selfDir),
-		)
-	}
-
-	seen := make(map[string]bool, len(candidateDirs))
-	for _, dir := range candidateDirs {
-		absDir := dir
-		if abs, err := filepath.Abs(dir); err == nil {
-			absDir = abs
-		}
-		if seen[absDir] {
-			continue
-		}
-		seen[absDir] = true
+	for _, dir := range collectPkgSearchDirs() {
 		if targets := findArchSetupPackagesInDir(dir); len(targets) > 0 {
 			return targets, nil
 		}
 	}
 
-	return nil, fmt.Errorf("nessun pacchetto %q trovato (compila tutte le architetture con 'make release' o passa --bin <directory>)", exportPkgDefaultName+"-*")
+	return nil, fmt.Errorf("nessun pacchetto %q trovato (compila tutte le architetture con 'make release' o passa --bin <directory>)", exportPkgDefaultName+"-<ver>-<arch>")
 }
 
 func normalizeRemotePkgDir(remoteDir string) string {

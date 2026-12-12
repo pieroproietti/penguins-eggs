@@ -205,22 +205,28 @@ func TestResolveAndExportSetupPackage(t *testing.T) {
 		t.Fatalf("targetFromDir = %+v, atteso Name=eggs-setup LocalPath=%q", targetFromDir, setupPath)
 	}
 
-	// 2. Risoluzione da directory contenente solo eggs-setup-<GOARCH> (es. dist/)
+	// 2. Risoluzione da directory contenente pacchetti versionati (es. dist/):
+	// seleziona l'ultima versione disponibile per runtime.GOARCH preservando il nome file versionato.
 	distDir := t.TempDir()
-	archFile := filepath.Join(distDir, "eggs-setup-"+runtime.GOARCH)
-	if err := os.WriteFile(archFile, []byte("#!/bin/sh\necho arch-setup\n"), 0755); err != nil {
-		t.Fatal(err)
+	legacyArchFile := filepath.Join(distDir, "eggs-setup-"+runtime.GOARCH)
+	oldVerArchFile := filepath.Join(distDir, "eggs-setup-26.12.12-0945-"+runtime.GOARCH)
+	newVerArchFile := filepath.Join(distDir, "eggs-setup-26.12.12-1040-"+runtime.GOARCH)
+	for _, p := range []string{legacyArchFile, oldVerArchFile, newVerArchFile} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\necho arch-setup\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	targetFromDist, err := resolveSetupPackage(distDir)
 	if err != nil {
 		t.Fatalf("resolveSetupPackage(distDir) fallita: %v", err)
 	}
-	if targetFromDist.Name != "eggs-setup" || targetFromDist.LocalPath != archFile {
-		t.Fatalf("targetFromDist = %+v, atteso Name=eggs-setup LocalPath=%q", targetFromDist, archFile)
+	wantHostName := "eggs-setup-26.12.12-1040-" + runtime.GOARCH
+	if targetFromDist.Name != wantHostName || targetFromDist.LocalPath != newVerArchFile {
+		t.Fatalf("targetFromDist = %+v, atteso Name=%s LocalPath=%q", targetFromDist, wantHostName, newVerArchFile)
 	}
 
-	// 3. Risoluzione da file esplicito (--bin <file>) preserva il basename (es. eggs-setup-arm64)
-	armFile := filepath.Join(distDir, "eggs-setup-arm64")
+	// 3. Risoluzione da file esplicito (--bin <file>) preserva il basename (es. eggs-setup-26.12.12-1040-arm64)
+	armFile := filepath.Join(distDir, "eggs-setup-26.12.12-1040-arm64")
 	if err := os.WriteFile(armFile, []byte("arm64-pkg"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -228,8 +234,8 @@ func TestResolveAndExportSetupPackage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveSetupPackage(file) fallita: %v", err)
 	}
-	if targetFromFile.Name != "eggs-setup-arm64" || targetFromFile.LocalPath != armFile {
-		t.Fatalf("targetFromFile = %+v, atteso Name=eggs-setup-arm64 LocalPath=%q", targetFromFile, armFile)
+	if targetFromFile.Name != "eggs-setup-26.12.12-1040-arm64" || targetFromFile.LocalPath != armFile {
+		t.Fatalf("targetFromFile = %+v, atteso Name=eggs-setup-26.12.12-1040-arm64 LocalPath=%q", targetFromFile, armFile)
 	}
 
 	// 4. Directory priva di eggs-setup o file inesistente -> errore esplicito
@@ -296,14 +302,19 @@ func TestResolveAndExportSetupPackage(t *testing.T) {
 		}
 	}
 
-	// 7. Risoluzione ed export multi-architettura (eggs export pkg --all)
+	// 7. Risoluzione ed export multi-architettura versionato (eggs export pkg --all)
 	allDir := t.TempDir()
 	for _, name := range []string{
-		"eggs-setup-amd64",
-		"eggs-setup-arm64",
-		"eggs-setup-riscv64",
-		"eggs-setup",              // non deve duplicare il binario senza suffisso arch
-		"eggs-setup-amd64.sha256", // i file ausiliari con estensione devono essere ignorati
+		"eggs-setup-amd64",                           // legacy non versionato (sostituito dalla versione più recente)
+		"eggs-setup-26.12.11-1040-amd64",             // giorno precedente
+		"eggs-setup-26.12.12-0930-amd64",             // build precedente stesso giorno
+		"eggs-setup-26.12.12-1040-amd64",             // ultima versione amd64
+		"eggs-setup-26.12.11-1040-arm64",             // versione precedente arm64
+		"eggs-setup-26.12.12-1040-arm64",             // ultima versione arm64
+		"eggs-setup-26.12.12-1040-riscv64",           // ultima versione riscv64
+		"eggs-setup",                                 // non deve duplicare il binario senza suffisso arch
+		"eggs-setup-26.12.12-1040-amd64.sha256",      // i file ausiliari con estensione devono essere ignorati
+		"eggs-setup-26.12.12-1040-amd64~",            // backup da ignorare
 	} {
 		if err := os.WriteFile(filepath.Join(allDir, name), []byte("pkg-"+name), 0755); err != nil {
 			t.Fatal(err)
@@ -314,7 +325,11 @@ func TestResolveAndExportSetupPackage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveAllSetupPackages(allDir) fallita: %v", err)
 	}
-	wantNames := []string{"eggs-setup-amd64", "eggs-setup-arm64", "eggs-setup-riscv64"}
+	wantNames := []string{
+		"eggs-setup-26.12.12-1040-amd64",
+		"eggs-setup-26.12.12-1040-arm64",
+		"eggs-setup-26.12.12-1040-riscv64",
+	}
 	if len(allTargets) != len(wantNames) {
 		t.Fatalf("len(allTargets) = %d (%+v), attesi %d (%v)", len(allTargets), allTargets, len(wantNames), wantNames)
 	}
@@ -347,10 +362,10 @@ func TestResolveAndExportSetupPackage(t *testing.T) {
 	}
 	allCalls := string(rawAllLog)
 	for _, expected := range []string{
-		"root@192.168.1.2:/eggs/eggs-setup-amd64",
-		"root@192.168.1.2:/eggs/eggs-setup-arm64",
-		"root@192.168.1.2:/eggs/eggs-setup-riscv64",
-		"chmod 0755 /eggs/eggs-setup-amd64 /eggs/eggs-setup-arm64 /eggs/eggs-setup-riscv64",
+		"root@192.168.1.2:/eggs/eggs-setup-26.12.12-1040-amd64",
+		"root@192.168.1.2:/eggs/eggs-setup-26.12.12-1040-arm64",
+		"root@192.168.1.2:/eggs/eggs-setup-26.12.12-1040-riscv64",
+		"chmod 0755 /eggs/eggs-setup-26.12.12-1040-amd64 /eggs/eggs-setup-26.12.12-1040-arm64 /eggs/eggs-setup-26.12.12-1040-riscv64",
 	} {
 		if !containsSubstring(allCalls, expected) {
 			t.Errorf("log chiamate ssh/scp (--all) non contiene %q:\n%s", expected, allCalls)

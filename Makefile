@@ -1,4 +1,4 @@
-BUILD_TIME  := $(shell date +%Y-%m-%d_%H%M)
+BUILD_TIME  := $(shell date +%y.%m.%d-%H%M)
 VERSION     ?= $(BUILD_TIME)
 ARCHS       := amd64 arm64 riscv64
 HOST_ARCH   := $(shell go env GOARCH)
@@ -34,13 +34,13 @@ setup:
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(TARGET_ARCH) go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(PAYLOAD_DIR)/eggs ./src/cmd; \
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(TARGET_ARCH) go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(PAYLOAD_DIR)/chef ./src/cmd/chef; \
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(TARGET_ARCH) go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(PAYLOAD_DIR)/wizard ./src/cmd/wizard; \
-	echo "==> Embedding payload into eggs-setup-$(TARGET_ARCH)..."; \
-	CGO_ENABLED=0 GOOS=linux GOARCH=$(TARGET_ARCH) go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o eggs-setup-$(TARGET_ARCH) ./src/cmd/eggs-setup; \
+	echo "==> Embedding payload into eggs-setup-$(VERSION)-$(TARGET_ARCH)..."; \
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(TARGET_ARCH) go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o eggs-setup-$(VERSION)-$(TARGET_ARCH) ./src/cmd/eggs-setup; \
 	if [ "$(TARGET_ARCH)" = "$(HOST_ARCH)" ]; then \
-		cp -f eggs-setup-$(TARGET_ARCH) eggs-setup; \
-		echo "==> Built static installer: ./eggs-setup (and ./eggs-setup-$(TARGET_ARCH))"; \
+		cp -f eggs-setup-$(VERSION)-$(TARGET_ARCH) eggs-setup; \
+		echo "==> Built static installer: ./eggs-setup-$(VERSION)-$(TARGET_ARCH) (and ./eggs-setup)"; \
 	else \
-		echo "==> Built static installer: ./eggs-setup-$(TARGET_ARCH)"; \
+		echo "==> Built static installer: ./eggs-setup-$(VERSION)-$(TARGET_ARCH)"; \
 	fi
 
 build-all: $(LINUX_TARGETS)
@@ -59,15 +59,16 @@ $(LINUX_TARGETS): linux-%:
 release: $(LINUX_TARGETS)
 	@set -e; \
 	trap 'rm -f $(PAYLOAD_DIR)/eggs $(PAYLOAD_DIR)/chef $(PAYLOAD_DIR)/wizard' EXIT; \
+	rm -f $(DIST_DIR)/eggs-setup-*; \
 	for arch in $(ARCHS); do \
-		echo "==> Packaging self-contained installer $(DIST_DIR)/eggs-setup-$$arch (linux/$$arch)..."; \
+		echo "==> Packaging self-contained installer $(DIST_DIR)/eggs-setup-$(VERSION)-$$arch (linux/$$arch)..."; \
 		cp -f $(DIST_DIR)/linux-$$arch/eggs $(PAYLOAD_DIR)/eggs; \
 		cp -f $(DIST_DIR)/linux-$$arch/chef $(PAYLOAD_DIR)/chef; \
 		cp -f $(DIST_DIR)/linux-$$arch/wizard $(PAYLOAD_DIR)/wizard; \
-		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/eggs-setup-$$arch ./src/cmd/eggs-setup; \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/eggs-setup-$(VERSION)-$$arch ./src/cmd/eggs-setup; \
 		rm -f $(PAYLOAD_DIR)/eggs $(PAYLOAD_DIR)/chef $(PAYLOAD_DIR)/wizard; \
 	done; \
-	echo "==> Release installers ready in $(DIST_DIR)/eggs-setup-{amd64,arm64,riscv64}"
+	echo "==> Release installers ready in $(DIST_DIR)/eggs-setup-$(VERSION)-{amd64,arm64,riscv64}"
 
 test:
 	CGO_ENABLED=0 go test ./...
