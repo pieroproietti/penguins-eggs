@@ -1,4 +1,5 @@
-VERSION     ?= $(shell git describe --tags --always 2>/dev/null || echo "devel")
+BUILD_TIME  := $(shell date +%Y-%m-%d_%H%M)
+VERSION     ?= $(BUILD_TIME)
 ARCHS       := amd64 arm64 riscv64
 HOST_ARCH   := $(shell go env GOARCH)
 TARGET_ARCH ?= $(HOST_ARCH)
