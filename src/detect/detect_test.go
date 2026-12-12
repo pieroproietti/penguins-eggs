@@ -555,3 +555,60 @@ func TestInitramfsToolsPriorityOverDracutOnDebianUbuntuDevuan(t *testing.T) {
 			profPureDracut.PkgManager.Name(), profPureDracut.Initramfs.Name())
 	}
 }
+
+func TestOpenKylinBuildEnforcesBusyboxAndMostModulesDropin(t *testing.T) {
+	rootDir := t.TempDir()
+	outInitrd := filepath.Join(t.TempDir(), "isodir", "live", "initrd.img")
+
+	mkinitramfsBin := filepath.Join(rootDir, "usr/sbin/mkinitramfs")
+	if err := os.MkdirAll(filepath.Dir(mkinitramfsBin), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mkinitramfsBin, []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	origExec := execInitramfsCmd
+	defer func() { execInitramfsCmd = origExec }()
+
+	var capturedDropin, capturedModules string
+	execInitramfsCmd = func(rDir string, name string, args ...string) error {
+		if name != "mkinitramfs" {
+			t.Fatalf("binario inatteso %q, atteso mkinitramfs", name)
+		}
+		rawDropin, err := os.ReadFile(filepath.Join(rDir, "etc/initramfs-tools/conf.d/zz-eggs-live"))
+		if err != nil {
+			t.Fatalf("drop-in zz-eggs-live mancante durante mkinitramfs: %v", err)
+		}
+		capturedDropin = string(rawDropin)
+
+		rawMods, err := os.ReadFile(filepath.Join(rDir, "etc/initramfs-tools/modules"))
+		if err != nil {
+			t.Fatalf("etc/initramfs-tools/modules mancante: %v", err)
+		}
+		capturedModules = string(rawMods)
+
+		return os.WriteFile(filepath.Join(rDir, "boot/eggs-initrd.img"), []byte("FAKE-KYLIN-INITRD"), 0644)
+	}
+
+	drv := &OpenKylinDriver{}
+	if err := drv.Build(rootDir, "6.6.0-kylin", outInitrd); err != nil {
+		t.Fatalf("OpenKylinDriver.Build fallita: %v", err)
+	}
+
+	for _, want := range []string{"MODULES=most", "BUSYBOX=y", "RESUME=none"} {
+		if !strings.Contains(capturedDropin, want) {
+			t.Errorf("zz-eggs-live privo di %q:\n%s", want, capturedDropin)
+		}
+	}
+	for _, mod := range []string{"virtio_blk", "virtio_scsi", "sr_mod", "cdrom", "loop", "squashfs", "isofs", "overlay"} {
+		if !strings.Contains(capturedModules, mod) {
+			t.Errorf("initramfs-tools/modules privo di %q:\n%s", mod, capturedModules)
+		}
+	}
+
+	// Il drop-in temporaneo zz-eggs-live deve essere rimosso dopo la build
+	if _, err := os.Stat(filepath.Join(rootDir, "etc/initramfs-tools/conf.d/zz-eggs-live")); !os.IsNotExist(err) {
+		t.Errorf("zz-eggs-live non rimosso da liveroot dopo Build")
+	}
+}

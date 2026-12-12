@@ -24,9 +24,11 @@ func (k *OpenKylinDriver) Detect(rootDir string) bool {
 }
 
 func (k *OpenKylinDriver) Build(rootDir string, kernelVersion string, outputPath string) error {
-	if err := prepareInitramfsToolsConfig(rootDir); err != nil {
+	cleanup, err := prepareInitramfsToolsConfig(rootDir)
+	if err != nil {
 		return fmt.Errorf("preparazione initramfs-tools (openKylin): %w", err)
 	}
+	defer cleanup()
 	if err := os.MkdirAll(filepath.Dir(outputPath), 0755); err != nil {
 		return err
 	}

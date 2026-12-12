@@ -26,9 +26,11 @@ func (l *LiveBootDriver) Detect(rootDir string) bool {
 }
 
 func (l *LiveBootDriver) Build(rootDir string, kernelVersion string, outputPath string) error {
-	if err := prepareInitramfsToolsConfig(rootDir); err != nil {
+	cleanup, err := prepareInitramfsToolsConfig(rootDir)
+	if err != nil {
 		return fmt.Errorf("preparazione initramfs-tools: %w", err)
 	}
+	defer cleanup()
 
 	if err := os.MkdirAll(filepath.Dir(outputPath), 0755); err != nil {
 		return err
@@ -78,20 +80,33 @@ func buildViaMkinitramfs(rootDir, kernelVersion, relTmp, hostTmp, outputPath, dr
 	return sys.CopyFileStreaming(hostTmp, outputPath)
 }
 
-// prepareInitramfsToolsConfig assicura i moduli essenziali per boot da ISO/VM
+// prepareInitramfsToolsConfig assicura i moduli essenziali per boot da ISO/VM,
+// forza MODULES=most + BUSYBOX=y tramite un drop-in temporaneo (così mkinitramfs non
+// eredita MODULES=dep dell'host né ripiega silenziosamente su klibc-utils senza grep/tail)
 // e disabilita il resume da swap dell'host (che bloccherebbe il boot per 90s).
-func prepareInitramfsToolsConfig(rootDir string) error {
+func prepareInitramfsToolsConfig(rootDir string) (func(), error) {
 	initDir := filepath.Join(rootDir, "etc", "initramfs-tools")
-	if err := os.MkdirAll(filepath.Join(initDir, "conf.d"), 0755); err != nil {
-		return err
+	confD := filepath.Join(initDir, "conf.d")
+	if err := os.MkdirAll(confD, 0755); err != nil {
+		return nil, err
 	}
 
 	// Disabilita attesa UUID swap host
-	if err := os.WriteFile(filepath.Join(initDir, "conf.d", "resume"), []byte("RESUME=none\n"), 0644); err != nil {
-		return err
+	if err := os.WriteFile(filepath.Join(confD, "resume"), []byte("RESUME=none\n"), 0644); err != nil {
+		return nil, err
 	}
 
-	// Assicura moduli storage virtuale e filesystem live
+	// Drop-in temporaneo rimosso a fine build dell'initrd live (non inquina lo SquashFS)
+	liveDropin := filepath.Join(confD, "zz-eggs-live")
+	liveConf := "# Temporary penguins-eggs live initramfs overrides\nMODULES=most\nBUSYBOX=y\nRESUME=none\n"
+	if err := os.WriteFile(liveDropin, []byte(liveConf), 0644); err != nil {
+		return nil, err
+	}
+	cleanup := func() {
+		_ = os.Remove(liveDropin)
+	}
+
+	// Assicura moduli storage virtuale, lettori ottici/loop e filesystem live
 	modulesPath := filepath.Join(initDir, "modules")
 	existing, _ := os.ReadFile(modulesPath)
 	lines := strings.Split(string(existing), "\n")
@@ -103,7 +118,7 @@ func prepareInitramfsToolsConfig(rootDir string) error {
 		}
 	}
 
-	required := []string{"virtio_pci", "virtio_blk", "virtio_scsi", "isofs", "overlay"}
+	required := []string{"virtio_pci", "virtio_blk", "virtio_scsi", "sr_mod", "cdrom", "loop", "squashfs", "isofs", "overlay"}
 	var toAppend []string
 	for _, mod := range required {
 		if !present[mod] {
@@ -113,14 +128,17 @@ func prepareInitramfsToolsConfig(rootDir string) error {
 	if len(toAppend) > 0 {
 		f, err := os.OpenFile(modulesPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 		if err != nil {
-			return err
+			cleanup()
+			return nil, err
 		}
 		defer f.Close()
 		if len(existing) > 0 && existing[len(existing)-1] != '\n' {
 			_, _ = f.WriteString("\n")
 		}
-		_, err = f.WriteString(strings.Join(toAppend, "\n") + "\n")
-		return err
+		if _, err := f.WriteString(strings.Join(toAppend, "\n") + "\n"); err != nil {
+			cleanup()
+			return nil, err
+		}
 	}
-	return nil
+	return cleanup, nil
 }

@@ -231,6 +231,9 @@ func missingInitramfsPackages(rootDir, pkgMgrName string) []string {
 		}
 		// Su openKylin Detect scatta via /etc/os-release: OpenKylinDriver usa boot=live (/live),
 		// quindi servono esplicitamente live-boot + live-boot-initramfs-tools (non basta casper) e busybox-initramfs.
+		// Attenzione: su openKylin/Ubuntu busybox-static fornisce /bin/busybox e "Provides: busybox"
+		// ma NON include l'hook per initramfs-tools (senza busybox-initramfs mkinitramfs ripiega su klibc-utils
+		// privo di tail/grep/sed/tr, facendo fallire live-boot con "Unable to find a medium containing a live file system").
 		if initDrv.Name() == "openkylin" {
 			var kylinMissing []string
 			if !hasLiveBootScript(rootDir) {
@@ -240,6 +243,9 @@ func missingInitramfsPackages(rootDir, pkgMgrName string) []string {
 				kylinMissing = append(kylinMissing, "busybox-initramfs")
 			}
 			return kylinMissing
+		}
+		if initDrv.Name() == "live-boot" && hasToken("ubuntu") && !hasInitramfsBusybox(rootDir) {
+			return []string{"busybox-initramfs"}
 		}
 		return nil
 	}
@@ -397,17 +403,26 @@ func hasLiveBootScript(rootDir string) bool {
 	return false
 }
 
+// hasInitramfsBusybox verifica che busybox sia effettivamente agganciato a initramfs-tools
+// (binario dedicato in lib/initramfs-tools o hook/conf-hook zz-busybox*).
+// NON deve mai accettare il solo /bin/busybox o /usr/bin/busybox di sistema: su openKylin e Ubuntu
+// il pacchetto preinstallato busybox-static fornisce /bin/busybox (e soddisfa "Provides: busybox"
+// per live-boot-initramfs-tools) ma è privo degli hook initramfs-tools, lasciando l'initrd con il
+// solo klibc-utils (senza tail, grep, sed, tr, awk) che impedisce a live-boot di trovare la ISO.
 func hasInitramfsBusybox(rootDir string) bool {
 	for _, rel := range []string{
 		"usr/lib/initramfs-tools/bin/busybox",
+		"lib/initramfs-tools/bin/busybox",
 		"usr/share/initramfs-tools/hooks/zz-busybox",
-		"usr/share/initramfs-tools/hooks/busybox",
+		"usr/share/initramfs-tools/hooks/zz-busybox-initramfs",
+		"usr/share/initramfs-tools/conf-hooks.d/busybox",
+		"usr/share/initramfs-tools/conf-hooks.d/busybox-initramfs",
 	} {
 		if fileExistsIn(filepath.Join(rootDir, rel)) {
 			return true
 		}
 	}
-	return hasSystemBinary(rootDir, "busybox")
+	return false
 }
 
 func hasSystemBinary(rootDir, name string) bool {
