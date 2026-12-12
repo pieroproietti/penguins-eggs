@@ -1,3 +1,3 @@
 #!/usr/bin/env bash
-make setup
+make release
 ./eggs-setup
