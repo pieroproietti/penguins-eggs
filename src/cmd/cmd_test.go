@@ -44,8 +44,14 @@ func TestDispatchSubcommands(t *testing.T) {
 	if strings.Contains(helpBuf.String(), "prerequisites") {
 		t.Fatalf("printUsage() non deve mostrare il comando nascosto 'prerequisites':\n%s", helpBuf.String())
 	}
+	if strings.Contains(helpBuf.String(), "completion") {
+		t.Fatalf("printUsage() non deve mostrare il comando nascosto 'completion':\n%s", helpBuf.String())
+	}
+	if strings.Contains(helpBuf.String(), "detect") {
+		t.Fatalf("printUsage() non deve mostrare il comando nascosto 'detect':\n%s", helpBuf.String())
+	}
 	for _, sub := range []string{
-		"adapt", "completion", "config", "destroy", "detect", "export", "kill",
+		"adapt", "completion", "config", "destroy", "detect", "export",
 		"mcp", "prerequisites", "produce", "sysinstall",
 		"tools", "cleanup",
 	} {
@@ -78,6 +84,9 @@ func TestDispatchSubcommands(t *testing.T) {
 	}
 	if code := dispatch([]string{"wizard"}); code != 2 {
 		t.Fatalf("dispatch(wizard) doveva essere rimosso (exit 2), got %d", code)
+	}
+	if code := dispatch([]string{"kill"}); code != 2 {
+		t.Fatalf("dispatch(kill) doveva essere rimosso (exit 2), got %d", code)
 	}
 	if code := dispatch([]string{"produce", "--wizard"}); code != 2 {
 		t.Fatalf("dispatch(produce --wizard) doveva essere rimosso (exit 2), got %d", code)

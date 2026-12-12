@@ -39,10 +39,7 @@ func dispatch(args []string) int {
 		return runConfig(rest)
 
 	case "destroy":
-		return runDestroy("destroy", rest)
-
-	case "kill":
-		return runDestroy("kill", rest)
+		return runDestroy(rest)
 
 	case "detect", "status":
 		return runDetect(rest)
@@ -149,12 +146,9 @@ func printUsage() {
 	fmt.Println("  eggs [command] [options]")
 	fmt.Println("\nAvailable Commands:")
 	fmt.Println("  adapt          Adapt the video resolution to the Virtual Machine window")
-	fmt.Println("  completion     Generate or install shell completion scripts (bash, zsh, fish)")
 	fmt.Println("  config         View and edit penguins-eggs configuration")
 	fmt.Println("  destroy        Free the nest and unmount filesystems")
-	fmt.Println("  detect         Inspect distro drivers, boot parameters, live status, network and storage")
 	fmt.Println("  export         Export artifacts (iso, pkg, log) to a remote Proxmox storage")
-	fmt.Println("  kill           Alias for destroy, (penguins-eggs compatibility)")
 	fmt.Println("  mcp            Model Context Protocol (MCP) server management for AI agents")
 	fmt.Println("  produce        Start a system remastering (ISO production)")
 	fmt.Println("  sysinstall     Launch the system installer (GUI or TUI)")

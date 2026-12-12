@@ -10,11 +10,11 @@ import (
 	"penguins-eggs/src/ovary"
 )
 
-func runDestroy(cmdName string, args []string) int {
-	fs := flag.NewFlagSet(cmdName, flag.ContinueOnError)
+func runDestroy(args []string) int {
+	fs := flag.NewFlagSet("destroy", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Println("Usage:")
-		fmt.Printf("  sudo eggs %s [--work-dir /home/eggs] [workDir]\n", cmdName)
+		fmt.Println("  sudo eggs destroy [--work-dir /home/eggs] [workDir]")
 		fmt.Println("\nFree the nest and safely unmount filesystems via Eternit.")
 		fmt.Println("\nOptions:")
 		fs.PrintDefaults()
@@ -45,7 +45,7 @@ func runDestroy(cmdName string, args []string) int {
 	}
 
 	if err := ovary.Destroy(targetWork, cfg.TargetDir, os.Stdout); err != nil {
-		fmt.Fprintf(os.Stderr, "Errore %s: %v\n", cmdName, err)
+		fmt.Fprintf(os.Stderr, "Errore destroy: %v\n", err)
 		return 1
 	}
 	return 0

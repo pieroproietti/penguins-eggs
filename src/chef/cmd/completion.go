@@ -22,8 +22,9 @@ func completionCmd() *cobra.Command {
 	var rootDir string
 
 	cmd := &cobra.Command{
-		Use:   "completion [bash|zsh|fish|powershell]",
-		Short: "Generate or install shell autocompletion scripts for chef",
+		Use:    "completion [bash|zsh|fish|powershell]",
+		Hidden: true,
+		Short:  "Generate or install shell autocompletion scripts for chef",
 		Long: `Generate shell autocompletion scripts for chef (bash, zsh, fish, powershell),
 or install them system-wide under /usr/share/ using --install.`,
 		Example: `  # Enable immediately in the current Bash session:

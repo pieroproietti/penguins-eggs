@@ -103,9 +103,9 @@ func TestBashCompletionScriptExecution(t *testing.T) {
 		return string(out)
 	}
 
-	// 1. Top-level commands (produce senza remaster, wizard né prerequisites nascosto)
+	// 1. Top-level commands (produce senza remaster, wizard né comandi nascosti prerequisites/completion/detect)
 	topOut := runComplete("eggs", "")
-	for _, must := range []string{"adapt", "completion", "config", "destroy", "detect", "export", "mcp", "produce", "sysinstall", "tools"} {
+	for _, must := range []string{"adapt", "config", "destroy", "export", "mcp", "produce", "sysinstall", "tools"} {
 		if !strings.Contains(topOut, must) {
 			t.Errorf("top-level completion manca di %q, got:\n%s", must, topOut)
 		}
@@ -113,11 +113,22 @@ func TestBashCompletionScriptExecution(t *testing.T) {
 	if strings.Contains(topOut, "prerequisites") {
 		t.Errorf("top-level completion non deve contenere il comando nascosto 'prerequisites', got:\n%s", topOut)
 	}
+	if strings.Contains(topOut, "completion") {
+		t.Errorf("top-level completion non deve contenere il comando nascosto 'completion', got:\n%s", topOut)
+	}
+	if strings.Contains(topOut, "detect") {
+		t.Errorf("top-level completion non deve contenere il comando nascosto 'detect', got:\n%s", topOut)
+	}
 	if strings.Contains(topOut, "remaster") {
 		t.Errorf("top-level completion non deve più contenere 'remaster', got:\n%s", topOut)
 	}
 	if strings.Contains(topOut, "wizard") {
 		t.Errorf("top-level completion non deve più contenere 'wizard', got:\n%s", topOut)
+	}
+	for _, line := range strings.Split(topOut, "\n") {
+		if strings.TrimSpace(line) == "kill" {
+			t.Errorf("top-level completion non deve più contenere 'kill', got:\n%s", topOut)
+		}
 	}
 	for _, script := range []struct {
 		name string
@@ -128,6 +139,15 @@ func TestBashCompletionScriptExecution(t *testing.T) {
 	} {
 		if strings.Contains(script.body, `"prerequisites"`) || strings.Contains(script.body, `'prerequisites:`) {
 			t.Errorf("completion %s non deve esporre il comando nascosto 'prerequisites'", script.name)
+		}
+		if strings.Contains(script.body, `-a "completion"`) || strings.Contains(script.body, `'completion:`) {
+			t.Errorf("completion %s non deve esporre il comando nascosto 'completion'", script.name)
+		}
+		if strings.Contains(script.body, `-a "detect"`) || strings.Contains(script.body, `'detect:`) {
+			t.Errorf("completion %s non deve esporre il comando nascosto 'detect'", script.name)
+		}
+		if strings.Contains(script.body, `-a "kill"`) || strings.Contains(script.body, `'kill:`) {
+			t.Errorf("completion %s non deve più esporre l'alias rimosso 'kill'", script.name)
 		}
 	}
 

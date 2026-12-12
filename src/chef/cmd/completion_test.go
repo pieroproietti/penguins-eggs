@@ -100,7 +100,26 @@ func TestChefCompletionGenerateAndInstall(t *testing.T) {
 }
 
 func TestChefDynamicCompletions(t *testing.T) {
-	t.Run("top-level-commands-exclude-removed-tools", func(t *testing.T) {
+	t.Run("help-hides-completion-command", func(t *testing.T) {
+		var out bytes.Buffer
+		rootCmd.SetOut(&out)
+		rootCmd.SetErr(&out)
+		rootCmd.SetArgs([]string{"help"})
+		t.Cleanup(func() {
+			rootCmd.SetOut(nil)
+			rootCmd.SetErr(nil)
+			rootCmd.SetArgs(nil)
+		})
+
+		if err := rootCmd.Execute(); err != nil {
+			t.Fatalf("help failed: %v", err)
+		}
+		if strings.Contains(out.String(), "completion") {
+			t.Fatalf("did not expect hidden 'completion' command in chef help, got:\n%s", out.String())
+		}
+	})
+
+	t.Run("top-level-commands-exclude-removed-tools-and-hidden-completion", func(t *testing.T) {
 		var out bytes.Buffer
 		rootCmd.SetOut(&out)
 		rootCmd.SetErr(&out)
@@ -115,10 +134,13 @@ func TestChefDynamicCompletions(t *testing.T) {
 			t.Fatalf("__complete failed: %v", err)
 		}
 		got := out.String()
-		for _, want := range []string{"completion\t", "cook\t", "export\t", "version\t"} {
+		for _, want := range []string{"cook\t", "export\t", "version\t"} {
 			if !strings.Contains(got, want) {
 				t.Fatalf("expected top-level completion to contain %q, got:\n%s", want, got)
 			}
+		}
+		if strings.Contains(got, "completion\t") {
+			t.Fatalf("did not expect hidden 'completion' command in completion, got:\n%s", got)
 		}
 		if strings.Contains(got, "tools\t") {
 			t.Fatalf("did not expect removed 'tools' command in completion, got:\n%s", got)

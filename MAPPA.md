@@ -14,7 +14,7 @@ src/
 │   ├── produce.go        # Produzione ISO live (--clone, --crypted) e prerequisiti
 │   ├── sysinstall.go     # Installazione su disco (Calamares GUI o Krill TUI/unattended)
 │   ├── luks_prompt.go    # Prompt interattivo profilo e passphrase LUKS2 (BELL)
-│   ├── destroy.go        # Smontaggio Eternit e pulizia del nido (destroy / kill)
+│   ├── destroy.go        # Smontaggio Eternit e pulizia del nido (destroy)
 │   ├── config.go         # Visualizzazione e modifica configurazione (/etc/penguins-eggs.d)
 │   ├── export.go         # Esportazione ISO, binari e log verso storage remoti (es. Proxmox)
 │   ├── tools.go          # Sottocomandi di manutenzione (clean, repo, skel, grub40)

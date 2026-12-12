@@ -58,7 +58,7 @@ _eggs_completions() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-    local top_cmds="adapt cleanup completion config destroy detect export help kill krill mcp produce status sysinstall tools version"
+    local top_cmds="adapt cleanup config destroy export help krill mcp produce sysinstall tools version"
 
     # Individua comando principale (cmd) ed eventuale sottocomando (subcmd)
     cmd=""
@@ -174,7 +174,7 @@ _eggs_completions() {
             return 0
             ;;
 
-        destroy|kill)
+        destroy)
             if [[ "${cur}" == -* ]]; then
                 COMPREPLY=( $(compgen -W "--work-dir --path --help -h" -- "${cur}") )
             else
@@ -292,13 +292,10 @@ _eggs() {
     commands=(
         'adapt:Adapt the video resolution to the Virtual Machine window'
         'cleanup:Safely unmount active mounts under workDir via Eternit'
-        'completion:Generate or install shell completion scripts (bash, zsh, fish)'
         'config:View and edit penguins-eggs configuration'
         'destroy:Free the nest and unmount filesystems'
-        'detect:Detect distro drivers, boot parameters, network and storage'
         'export:Export artifacts (iso, pkg, log) to a remote Proxmox storage'
         'help:Help about any command'
-        'kill:Alias for destroy (penguins-eggs compatibility)'
         'krill:Launch the Krill TUI system installer'
         'mcp:Model Context Protocol (MCP) server management for AI agents'
         'produce:Start a system remastering (ISO production)'
@@ -324,7 +321,7 @@ _eggs() {
         config)
             _arguments '--show[Print current configuration]' '--json[Print current configuration as JSON]' '*--set[Set key=value]:pair:' '--help[Show help]'
             ;;
-        cleanup|destroy|kill)
+        cleanup|destroy)
             _arguments '--work-dir[Working directory]:dir:_files -/' '--path[Alias for --work-dir]:dir:_files -/' '*:dir:_files -/'
             ;;
         detect|status)
@@ -410,13 +407,10 @@ complete -c eggs -f
 # Top-level commands
 complete -c eggs -n "__fish_use_subcommand" -a "adapt" -d "Adapt VM display resolution"
 complete -c eggs -n "__fish_use_subcommand" -a "cleanup" -d "Safely unmount active mounts under workDir"
-complete -c eggs -n "__fish_use_subcommand" -a "completion" -d "Generate or install shell completions"
 complete -c eggs -n "__fish_use_subcommand" -a "config" -d "View and edit configuration"
 complete -c eggs -n "__fish_use_subcommand" -a "destroy" -d "Free the nest and unmount filesystems"
-complete -c eggs -n "__fish_use_subcommand" -a "detect" -d "System and live diagnostics"
 complete -c eggs -n "__fish_use_subcommand" -a "export" -d "Export artifacts to Proxmox"
 complete -c eggs -n "__fish_use_subcommand" -a "help" -d "Show help for any command"
-complete -c eggs -n "__fish_use_subcommand" -a "kill" -d "Alias for destroy"
 complete -c eggs -n "__fish_use_subcommand" -a "krill" -d "Launch Krill TUI installer"
 complete -c eggs -n "__fish_use_subcommand" -a "mcp" -d "MCP server management"
 complete -c eggs -n "__fish_use_subcommand" -a "produce" -d "Start a system remastering"
