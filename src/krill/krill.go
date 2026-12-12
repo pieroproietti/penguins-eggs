@@ -910,10 +910,13 @@ func stepLocale(c *engineCtx) error {
 
 	if c.plan.Region != "" && c.plan.Zone != "" {
 		tz := c.plan.Region + "/" + c.plan.Zone
-		if pathExists(c.tpath("usr/share/zoneinfo", c.plan.Region, c.plan.Zone)) {
-			_ = os.Remove(c.tpath("etc/localtime"))
-			_ = os.Symlink("/usr/share/zoneinfo/"+tz, c.tpath("etc/localtime"))
-			_ = os.WriteFile(c.tpath("etc/timezone"), []byte(tz+"\n"), 0644)
+		for _, base := range []string{"usr/share/zoneinfo", "etc/zoneinfo"} {
+			if pathExists(c.tpath(base, c.plan.Region, c.plan.Zone)) {
+				_ = os.Remove(c.tpath("etc/localtime"))
+				_ = os.Symlink("/"+base+"/"+tz, c.tpath("etc/localtime"))
+				_ = os.WriteFile(c.tpath("etc/timezone"), []byte(tz+"\n"), 0644)
+				break
+			}
 		}
 	}
 	return nil
@@ -939,13 +942,10 @@ func stepKeyboard(c *engineCtx) error {
 	}
 	_ = os.WriteFile(c.tpath("etc/vconsole.conf"), []byte("KEYMAP="+layout+"\n"), 0644)
 
-	// Alpine Linux / OpenRC: configura la keymap di console tramite setup-keymap se presente
-	if hasTargetBin(c.plan.TargetRoot, "setup-keymap") {
-		kmVariant := variant
-		if kmVariant == "" {
-			kmVariant = layout
-		}
-		_ = c.chroot("setup-keymap", layout, kmVariant)
+	// Alpine Linux / OpenRC: configura direttamente /etc/keymap/*.bmap.gz e /etc/conf.d/loadkmap
+	// in Go puro (evitando setup-keymap che invoca apk in rete e va in loop infinito su stdin EOF).
+	if isAlpineKeymapTarget(c.plan.TargetRoot) {
+		configureAlpineKeymap(c.plan.TargetRoot, layout, variant)
 	}
 
 	if pathExists(c.tpath("etc/X11")) {
@@ -959,6 +959,126 @@ func stepKeyboard(c *engineCtx) error {
 		_ = os.WriteFile(filepath.Join(xDir, "00-keyboard.conf"), []byte(xConf), 0644)
 	}
 	return nil
+}
+
+func isAlpineKeymapTarget(targetRoot string) bool {
+	return pathExists(filepath.Join(targetRoot, "etc/conf.d/loadkmap")) ||
+		pathExists(filepath.Join(targetRoot, "etc/init.d/loadkmap")) ||
+		pathExists(filepath.Join(targetRoot, "usr/share/bkeymaps")) ||
+		hasTargetBin(targetRoot, "setup-keymap")
+}
+
+func configureAlpineKeymap(targetRoot, layout, variant string) {
+	layout = strings.TrimSpace(layout)
+	variant = strings.TrimSpace(variant)
+	if layout == "" {
+		return
+	}
+
+	var candidates []string
+	addCand := func(base string) {
+		if base == "" {
+			return
+		}
+		candidates = append(candidates, base+".bmap.gz", base+".bmap")
+	}
+	if variant != "" && variant != layout {
+		if strings.HasPrefix(variant, layout+"-") {
+			addCand(variant)
+		} else {
+			addCand(layout + "-" + variant)
+			addCand(variant)
+		}
+	}
+	addCand(layout)
+
+	var selectedName string
+	bmapLayoutDir := filepath.Join(targetRoot, "usr/share/bkeymaps", layout)
+	for _, cand := range candidates {
+		src := filepath.Join(bmapLayoutDir, cand)
+		if st, err := os.Stat(src); err == nil && !st.IsDir() {
+			destDir := filepath.Join(targetRoot, "etc/keymap")
+			if mkErr := os.MkdirAll(destDir, 0755); mkErr == nil {
+				dest := filepath.Join(destDir, cand)
+				if cpErr := sys.CopyFileStreaming(src, dest); cpErr == nil {
+					selectedName = cand
+					break
+				}
+			}
+		}
+	}
+
+	if selectedName == "" {
+		if entries, err := os.ReadDir(bmapLayoutDir); err == nil {
+			for _, e := range entries {
+				name := e.Name()
+				if !e.IsDir() && (strings.HasSuffix(name, ".bmap.gz") || strings.HasSuffix(name, ".bmap")) {
+					destDir := filepath.Join(targetRoot, "etc/keymap")
+					if mkErr := os.MkdirAll(destDir, 0755); mkErr == nil {
+						if cpErr := sys.CopyFileStreaming(filepath.Join(bmapLayoutDir, name), filepath.Join(destDir, name)); cpErr == nil {
+							selectedName = name
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Fallback offline se kbd-bkeymaps non era presente nella ISO ma la mappa è già in /etc/keymap
+	if selectedName == "" {
+		etcKeymapDir := filepath.Join(targetRoot, "etc/keymap")
+		for _, cand := range candidates {
+			if st, err := os.Stat(filepath.Join(etcKeymapDir, cand)); err == nil && !st.IsDir() {
+				selectedName = cand
+				break
+			}
+		}
+	}
+
+	if selectedName == "" {
+		return
+	}
+
+	confDir := filepath.Join(targetRoot, "etc/conf.d")
+	if err := os.MkdirAll(confDir, 0755); err != nil {
+		return
+	}
+	confPath := filepath.Join(confDir, "loadkmap")
+	keymapSetting := "KEYMAP=/etc/keymap/" + selectedName
+
+	if raw, err := os.ReadFile(confPath); err == nil {
+		lines := strings.Split(string(raw), "\n")
+		replaced := false
+		for i, ln := range lines {
+			t := strings.TrimSpace(ln)
+			if strings.HasPrefix(t, "KEYMAP=") {
+				lines[i] = keymapSetting
+				replaced = true
+			}
+		}
+		if !replaced {
+			if len(lines) > 0 && lines[len(lines)-1] == "" {
+				lines[len(lines)-1] = keymapSetting
+				lines = append(lines, "")
+			} else {
+				lines = append(lines, keymapSetting, "")
+			}
+		}
+		_ = os.WriteFile(confPath, []byte(strings.Join(lines, "\n")), 0644)
+	} else {
+		_ = os.WriteFile(confPath, []byte(keymapSetting+"\n"), 0644)
+	}
+
+	if pathExists(filepath.Join(targetRoot, "etc/init.d/loadkmap")) {
+		bootRunlevel := filepath.Join(targetRoot, "etc/runlevels/boot")
+		if err := os.MkdirAll(bootRunlevel, 0755); err == nil {
+			linkPath := filepath.Join(bootRunlevel, "loadkmap")
+			if _, lErr := os.Lstat(linkPath); lErr != nil {
+				_ = os.Symlink("/etc/init.d/loadkmap", linkPath)
+			}
+		}
+	}
 }
 
 func stepNetwork(c *engineCtx) error {

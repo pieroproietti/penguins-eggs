@@ -448,11 +448,14 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 	meta := ReadLiveMetadata(rootDir, squashPath)
 	defaults := DetectSystemDefaults(meta.LiveUser)
 
-	disks, allParts, _ := DetectStorage()
+	disks, allParts, storageErr := DetectStorage()
 	rootParts := CandidateRootPartitions(allParts)
 	efiParts := CandidateEFIPartitions(allParts)
 
 	if len(disks) == 0 && len(rootParts) == 0 {
+		if storageErr != nil {
+			return krillModel{}, fmt.Errorf("nessun disco o partizione disponibile per l'installazione (%v)", storageErr)
+		}
 		return krillModel{}, fmt.Errorf("nessun disco o partizione disponibile per l'installazione")
 	}
 

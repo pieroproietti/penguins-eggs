@@ -68,7 +68,7 @@ func CheckPrerequisites(rootDir string, goarch string) (*PrerequisitesPlan, erro
 		}
 	}
 
-	if !hasSystemBinary(rootDir, "mkfs.vfat") && !hasSystemBinary(rootDir, "mkfs.fat") {
+	if !hasNonBusyboxBinary(rootDir, "mkfs.vfat") && !hasNonBusyboxBinary(rootDir, "mkfs.fat") {
 		addPkg("dosfstools")
 	}
 
@@ -93,19 +93,19 @@ func CheckPrerequisites(rootDir string, goarch string) (*PrerequisitesPlan, erro
 	// utenti e moduli GRUB per la successiva installazione su disco (krill) non fanno parte
 	// di busybox base: ne verifichiamo la presenza effettiva su disco.
 	if pkgMgr.Name() == "apk" {
-		if !hasSystemBinary(rootDir, "lsblk") {
+		if !hasNonBusyboxBinary(rootDir, "lsblk") {
 			addPkg("lsblk")
 		}
-		if !hasSystemBinary(rootDir, "sfdisk") {
+		if !hasNonBusyboxBinary(rootDir, "sfdisk") {
 			addPkg("sfdisk")
 		}
-		if !hasSystemBinary(rootDir, "wipefs") {
+		if !hasNonBusyboxBinary(rootDir, "wipefs") {
 			addPkg("wipefs")
 		}
 		if !hasNonBusyboxBinary(rootDir, "blkid") {
 			addPkg("blkid")
 		}
-		if !hasSystemBinary(rootDir, "mkfs.ext4") {
+		if !hasNonBusyboxBinary(rootDir, "mkfs.ext4") {
 			addPkg("e2fsprogs")
 		}
 		if !hasSystemBinary(rootDir, "useradd") {
@@ -116,6 +116,9 @@ func CheckPrerequisites(rootDir string, goarch string) (*PrerequisitesPlan, erro
 		}
 		if !hasSystemBinary(rootDir, "efibootmgr") {
 			addPkg("efibootmgr")
+		}
+		if !dirExists(filepath.Join(rootDir, "usr/share/bkeymaps")) {
+			addPkg("kbd-bkeymaps")
 		}
 		if (goarch == "amd64" || goarch == "386") && !dirExists(filepath.Join(rootDir, "usr/lib/grub/i386-pc")) {
 			addPkg("grub-bios")
@@ -467,8 +470,9 @@ func hasSystemBinary(rootDir, name string) bool {
 	return false
 }
 
-// hasNonBusyboxBinary verifica che il comando esista come binario autonomo (es. pacchetto apk "blkid"
-// con supporto a "-s UUID -o value") e non sia soltanto un applet symlinkato a /bin/busybox.
+// hasNonBusyboxBinary verifica che il comando esista come binario autonomo (es. pacchetti apk
+// "lsblk", "blkid", "dosfstools" con supporto completo a -J / -s / FAT12-16) e non sia soltanto
+// un applet minimale symlinkato a /bin/busybox.
 func hasNonBusyboxBinary(rootDir, name string) bool {
 	for _, dir := range []string{"usr/local/sbin", "usr/local/bin", "usr/sbin", "usr/bin", "sbin", "bin"} {
 		cand := filepath.Join(rootDir, dir, name)
@@ -478,10 +482,16 @@ func hasNonBusyboxBinary(rootDir, name string) bool {
 		}
 		if st.Mode()&os.ModeSymlink != 0 {
 			target, lErr := os.Readlink(cand)
-			if lErr != nil || strings.Contains(filepath.Base(target), "busybox") {
+			if lErr != nil || strings.Contains(strings.ToLower(filepath.Base(target)), "busybox") {
 				continue
 			}
-			if !fileExistsIn(cand) {
+			resolved := target
+			if filepath.IsAbs(target) {
+				resolved = filepath.Join(rootDir, strings.TrimPrefix(target, "/"))
+			} else {
+				resolved = filepath.Join(filepath.Dir(cand), target)
+			}
+			if !fileExistsIn(resolved) {
 				continue
 			}
 		}

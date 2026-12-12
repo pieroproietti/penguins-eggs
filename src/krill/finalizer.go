@@ -347,7 +347,147 @@ func CleanLiveArtifacts(targetRoot string, out io.Writer) error {
 		}
 	}
 
+	// Garantisce che il gruppo amministratore del target (es. %wheel su Alpine/Arch dove il pacchetto
+	// sudo lascia la regola commentata di default) resti abilitato dopo la rimozione di 99-live.
+	ensureTargetAdminPrivileges(targetRoot)
+
 	return nil
+}
+
+func ensureTargetAdminPrivileges(targetRoot string) {
+	groupPath := filepath.Join(targetRoot, "etc/group")
+	rawGroup, err := os.ReadFile(groupPath)
+	if err != nil {
+		return
+	}
+
+	var hasSudoGrp, sudoHasNonRoot, hasWheelGrp, wheelHasNonRoot bool
+	for _, ln := range strings.Split(string(rawGroup), "\n") {
+		fields := strings.Split(strings.TrimSpace(ln), ":")
+		if len(fields) < 4 {
+			continue
+		}
+		nonRoot := false
+		for _, m := range strings.Split(fields[3], ",") {
+			m = strings.TrimSpace(m)
+			if m != "" && m != "root" {
+				nonRoot = true
+				break
+			}
+		}
+		switch fields[0] {
+		case "sudo":
+			hasSudoGrp = true
+			sudoHasNonRoot = nonRoot
+		case "wheel":
+			hasWheelGrp = true
+			wheelHasNonRoot = nonRoot
+		}
+	}
+
+	adminGroup := ""
+	switch {
+	case hasSudoGrp && (!hasWheelGrp || sudoHasNonRoot || !wheelHasNonRoot):
+		adminGroup = "sudo"
+	case hasWheelGrp:
+		adminGroup = "wheel"
+	default:
+		return
+	}
+
+	hasSudo := hasTargetBin(targetRoot, "sudo") || pathExists(filepath.Join(targetRoot, "etc/sudoers"))
+	if hasSudo && !hasActiveSudoersGroupRule(targetRoot, adminGroup) {
+		sudoersDir := filepath.Join(targetRoot, "etc/sudoers.d")
+		if mkErr := os.MkdirAll(sudoersDir, 0755); mkErr == nil {
+			rule := fmt.Sprintf("%%%s ALL=(ALL:ALL) ALL\n", adminGroup)
+			_ = os.WriteFile(filepath.Join(sudoersDir, "10-installer"), []byte(rule), 0440)
+		}
+	}
+
+	if adminGroup == "wheel" {
+		hasDoas := hasTargetBin(targetRoot, "doas") ||
+			pathExists(filepath.Join(targetRoot, "etc/doas.conf")) ||
+			pathExists(filepath.Join(targetRoot, "etc/doas.d"))
+		if hasDoas && !hasActiveDoasWheelRule(targetRoot) {
+			doasDir := filepath.Join(targetRoot, "etc/doas.d")
+			if mkErr := os.MkdirAll(doasDir, 0755); mkErr == nil {
+				_ = os.WriteFile(filepath.Join(doasDir, "wheel.conf"), []byte("permit persist :wheel\n"), 0600)
+			}
+		}
+	}
+}
+
+func hasActiveSudoersGroupRule(targetRoot, groupName string) bool {
+	prefixSpace := "%" + groupName + " "
+	prefixTab := "%" + groupName + "\t"
+	checkFile := func(p string) bool {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return false
+		}
+		for _, ln := range strings.Split(string(raw), "\n") {
+			t := strings.TrimSpace(ln)
+			if t == "" || strings.HasPrefix(t, "#") {
+				continue
+			}
+			if strings.HasPrefix(t, prefixSpace) || strings.HasPrefix(t, prefixTab) {
+				return true
+			}
+		}
+		return false
+	}
+
+	if checkFile(filepath.Join(targetRoot, "etc/sudoers")) {
+		return true
+	}
+	entries, err := os.ReadDir(filepath.Join(targetRoot, "etc/sudoers.d"))
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".") || e.Name() == "README" {
+			continue
+		}
+		if checkFile(filepath.Join(targetRoot, "etc/sudoers.d", e.Name())) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasActiveDoasWheelRule(targetRoot string) bool {
+	checkFile := func(p string) bool {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return false
+		}
+		for _, ln := range strings.Split(string(raw), "\n") {
+			t := strings.TrimSpace(ln)
+			if t == "" || strings.HasPrefix(t, "#") {
+				continue
+			}
+			if strings.HasPrefix(t, "permit ") && strings.Contains(t, ":wheel") {
+				return true
+			}
+		}
+		return false
+	}
+
+	if checkFile(filepath.Join(targetRoot, "etc/doas.conf")) {
+		return true
+	}
+	entries, err := os.ReadDir(filepath.Join(targetRoot, "etc/doas.d"))
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".conf") {
+			if checkFile(filepath.Join(targetRoot, "etc/doas.d", e.Name())) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func stripInittabAutologin(content string) string {
@@ -900,7 +1040,7 @@ func ensureMkinitcpioBtrfsHook(confPath string) {
 func regenerateAlpineMkinitfs(prof *TargetProfile, modKvers []string, out io.Writer) error {
 	root := prof.TargetRoot
 	mkinitfsConf := filepath.Join(root, "etc/mkinitfs/mkinitfs.conf")
-	ensureAlpineMkinitfsConfig(mkinitfsConf, prof.RootFsType)
+	ensureAlpineMkinitfsConfig(root, mkinitfsConf, prof.RootFsType)
 
 	if prof.RootFsType == "btrfs" && hasTargetBin(root, "rc-update") {
 		if pathExists(filepath.Join(root, "etc/init.d/btrfs-scan")) {
@@ -961,17 +1101,23 @@ func alpineInitramfsTargetsForKernel(targetRoot, kver string) []string {
 	return targets
 }
 
-// ensureAlpineMkinitfsConfig rimuove eventuali residui oalive da /etc/mkinitfs/mkinitfs.conf
+// ensureAlpineMkinitfsConfig rimuove eventuali residui oalive da /etc/mkinitfs/mkinitfs.conf,
+// assicura i controller storage standard presenti in features.d (virtio, scsi, ata, nvme, usb)
 // e aggiunge dinamicamente la feature del filesystem root (es. btrfs, xfs, f2fs) se necessaria.
-func ensureAlpineMkinitfsConfig(confPath, rootFsType string) {
+func ensureAlpineMkinitfsConfig(targetRoot, confPath, rootFsType string) {
 	raw, err := os.ReadFile(confPath)
 	if err != nil {
 		return
 	}
-	needFeat := ""
+	var wantFeats []string
+	for _, ctrl := range []string{"ata", "scsi", "virtio", "nvme", "usb"} {
+		if targetHasMkinitfsFeature(targetRoot, ctrl) {
+			wantFeats = append(wantFeats, ctrl)
+		}
+	}
 	switch strings.ToLower(strings.TrimSpace(rootFsType)) {
 	case "btrfs", "xfs", "f2fs", "ext4":
-		needFeat = strings.ToLower(strings.TrimSpace(rootFsType))
+		wantFeats = append(wantFeats, strings.ToLower(strings.TrimSpace(rootFsType)))
 	}
 
 	lines := strings.Split(string(raw), "\n")
@@ -988,20 +1134,23 @@ func ensureAlpineMkinitfsConfig(confPath, rootFsType string) {
 		valTrim := strings.Trim(strings.TrimSpace(val), `"'`)
 		fields := strings.Fields(valTrim)
 		var kept []string
-		hasNeed := false
+		seen := make(map[string]bool)
 		for _, f := range fields {
 			if f == "oalive" {
 				changed = true
 				continue
 			}
-			if f == needFeat {
-				hasNeed = true
+			if !seen[f] {
+				seen[f] = true
+				kept = append(kept, f)
 			}
-			kept = append(kept, f)
 		}
-		if needFeat != "" && !hasNeed {
-			kept = append(kept, needFeat)
-			changed = true
+		for _, wf := range wantFeats {
+			if wf != "" && !seen[wf] {
+				seen[wf] = true
+				kept = append(kept, wf)
+				changed = true
+			}
 		}
 		if changed {
 			lines[i] = fmt.Sprintf("features=%q", strings.Join(kept, " "))
@@ -1010,6 +1159,20 @@ func ensureAlpineMkinitfsConfig(confPath, rootFsType string) {
 	if changed {
 		_ = os.WriteFile(confPath, []byte(strings.Join(lines, "\n")), 0644)
 	}
+}
+
+func targetHasMkinitfsFeature(targetRoot, feat string) bool {
+	if targetRoot == "" {
+		return false
+	}
+	for _, base := range []string{"etc/mkinitfs/features.d", "usr/share/mkinitfs/features.d"} {
+		for _, ext := range []string{".modules", ".files"} {
+			if pathExists(filepath.Join(targetRoot, base, feat+ext)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func installTargetBootloader(prof *TargetProfile, out io.Writer) error {

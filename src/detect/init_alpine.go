@@ -11,9 +11,16 @@ import (
 
 const alpineOASidecarSnippet = `    echo ">>> [OA-SIDECAR] Avvio paracadute live penguins-eggs per Alpine... <<<" > /dev/console
 
-    for _mod in isofs squashfs loop overlay cdrom sr_mod sd_mod usb_storage uas virtio_blk virtio_scsi nvme; do
+    for _modalias in $(find /sys/devices -name modalias 2>/dev/null); do
+        cat "$_modalias" 2>/dev/null
+    done | sort -u | xargs -n 64 modprobe -a 2>/dev/null || true
+
+    for _mod in virtio_pci virtio_mmio virtio_blk virtio_scsi ahci libahci ata_piix ata_generic \
+        sd_mod sr_mod cdrom nvme mmc_block xhci_pci ehci_pci ohci_pci uhci_hcd usb_storage uas \
+        isofs squashfs loop overlay; do
         modprobe "$_mod" 2>/dev/null || true
     done
+    mdev -s 2>/dev/null || true
 
     CMDLINE=$(cat /proc/cmdline)
     LABEL=""
@@ -96,7 +103,7 @@ kernel/lib/libcrc32c*
 
 var alpineCandidateFeatures = []string{
 	"ata", "base", "ide", "scsi", "cdrom", "usb", "virtio", "nvme", "mmc",
-	"ext4", "btrfs", "squashfs", "keymap",
+	"ext4", "btrfs", "xfs", "squashfs", "keymap",
 }
 
 type AlpineDriver struct{}

@@ -7,6 +7,8 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -140,19 +142,32 @@ type lsblkDevice struct {
 	Children    []lsblkDevice   `json:"children"`
 }
 
-// DetectStorage interroga lsblk in JSON e restituisce i dischi fisici installabili
-// (escludendo loop, zram, cdrom, dischi < 1 GB e dischi con il supporto live montato)
+// DetectStorage interroga lsblk in JSON (con fallback nativo Go su /sys/block + /proc/mounts
+// quando lsblk manca o è l'applet minimale BusyBox privo di -J/-o) e restituisce i dischi fisici
+// installabili (escludendo loop, zram, cdrom, dischi < 1 GB e dischi con il supporto live montato)
 // insieme all'inventario completo delle partizioni.
 func DetectStorage() ([]DiskInfo, []PartitionInfo, error) {
-	lsblkBin, err := lookupSystemBin("lsblk")
-	if err != nil {
-		return nil, nil, fmt.Errorf("lsblk non disponibile: %w", err)
+	var lsblkErr error
+	if lsblkBin, err := lookupSystemBin("lsblk"); err == nil {
+		out, runErr := exec.Command(lsblkBin, "-J", "-b", "-o", "PATH,NAME,MODEL,SIZE,TYPE,FSTYPE,LABEL,PARTLABEL,PARTTYPE,MOUNTPOINTS,RO").Output()
+		if runErr == nil {
+			disks, parts, parseErr := ParseLsblkStorage(out)
+			if parseErr == nil {
+				return disks, parts, nil
+			}
+			lsblkErr = parseErr
+		} else {
+			lsblkErr = fmt.Errorf("esecuzione lsblk fallita: %w", runErr)
+		}
+	} else {
+		lsblkErr = fmt.Errorf("lsblk non disponibile: %w", err)
 	}
-	out, err := exec.Command(lsblkBin, "-J", "-b", "-o", "PATH,NAME,MODEL,SIZE,TYPE,FSTYPE,LABEL,PARTLABEL,PARTTYPE,MOUNTPOINTS,RO").Output()
-	if err != nil {
-		return nil, nil, fmt.Errorf("esecuzione lsblk fallita: %w", err)
+
+	disks, parts, sysErr := DetectStorageFromSysfs("/sys/block", "/proc/mounts")
+	if sysErr == nil {
+		return disks, parts, nil
 	}
-	return ParseLsblkStorage(out)
+	return nil, nil, fmt.Errorf("%v; fallback sysfs: %w", lsblkErr, sysErr)
 }
 
 // ParseLsblkStorage analizza l'output JSON di lsblk (esposto anche per i test unitari).
@@ -161,11 +176,15 @@ func ParseLsblkStorage(rawJSON []byte) ([]DiskInfo, []PartitionInfo, error) {
 	if err := json.Unmarshal(rawJSON, &tree); err != nil {
 		return nil, nil, fmt.Errorf("parsing JSON lsblk: %w", err)
 	}
+	disks, parts := buildStorageFromDevices(tree.BlockDevices)
+	return disks, parts, nil
+}
 
+func buildStorageFromDevices(devices []lsblkDevice) ([]DiskInfo, []PartitionInfo) {
 	var disks []DiskInfo
 	var parts []PartitionInfo
 
-	for _, dev := range tree.BlockDevices {
+	for _, dev := range devices {
 		if dev.Type != "disk" {
 			continue
 		}
@@ -203,7 +222,219 @@ func ParseLsblkStorage(rawJSON []byte) ([]DiskInfo, []PartitionInfo, error) {
 		parts = append(parts, collectChildPartitions(dev.Children, diskPath, dev.ReadOnly, deviceTreeHasLiveMount(dev))...)
 	}
 
+	return disks, parts
+}
+
+// DetectStorageFromSysfs scansiona in Go puro /sys/block e /proc/mounts (arricchendo le partizioni
+// con blkid se disponibile sul sistema reale), garantendo il funzionamento di Krill anche su Alpine /
+// BusyBox quando lsblk di util-linux non è installato.
+func DetectStorageFromSysfs(sysBlockDir, procMountsPath string) ([]DiskInfo, []PartitionInfo, error) {
+	entries, err := os.ReadDir(sysBlockDir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("lettura %s: %w", sysBlockDir, err)
+	}
+
+	mountsByDev, fsByDev := readProcMountsMap(procMountsPath)
+	useRealBlkid := filepath.Clean(sysBlockDir) == "/sys/block"
+
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	sort.Strings(names)
+
+	var devices []lsblkDevice
+	for _, name := range names {
+		if isIgnoredDiskName(name) || strings.HasPrefix(name, "dm-") || strings.HasPrefix(name, "md") {
+			continue
+		}
+		diskSysDir := filepath.Join(sysBlockDir, name)
+		st, stErr := os.Stat(diskSysDir)
+		if stErr != nil || !st.IsDir() {
+			continue
+		}
+		// Esclude volumi virtuali device-mapper / mdraid eventualmente rinominati
+		if pathExists(filepath.Join(diskSysDir, "dm")) || pathExists(filepath.Join(diskSysDir, "md")) {
+			continue
+		}
+
+		sizeBytes := readSysfsBlockBytes(filepath.Join(diskSysDir, "size"))
+		if sizeBytes <= 0 {
+			continue
+		}
+		ro := readSysfsBool(filepath.Join(diskSysDir, "ro"))
+		diskPath := "/dev/" + name
+
+		var modelPtr *string
+		if m := strings.TrimSpace(readSysfsFirstLine(filepath.Join(diskSysDir, "device", "model"))); m != "" {
+			modelPtr = &m
+		}
+
+		dev := lsblkDevice{
+			Path:        diskPath,
+			Name:        name,
+			Model:       modelPtr,
+			Size:        json.RawMessage(strconv.FormatInt(sizeBytes, 10)),
+			Type:        "disk",
+			ReadOnly:    ro,
+			MountPoints: mountsByDev[diskPath],
+		}
+
+		subEntries, _ := os.ReadDir(diskSysDir)
+		var partNames []string
+		for _, sub := range subEntries {
+			subName := sub.Name()
+			if !strings.HasPrefix(subName, name) {
+				continue
+			}
+			partSysDir := filepath.Join(diskSysDir, subName)
+			if pathExists(filepath.Join(partSysDir, "partition")) {
+				partNames = append(partNames, subName)
+			}
+		}
+		sort.Strings(partNames)
+
+		for _, pName := range partNames {
+			partSysDir := filepath.Join(diskSysDir, pName)
+			pBytes := readSysfsBlockBytes(filepath.Join(partSysDir, "size"))
+			if pBytes <= 0 {
+				continue
+			}
+			pRO := ro || readSysfsBool(filepath.Join(partSysDir, "ro"))
+			pPath := "/dev/" + pName
+
+			fsType := fsByDev[pPath]
+			var label, partLabel, partType string
+			if useRealBlkid && pathExists(pPath) {
+				bFs, bLabel, bPartLabel, bPartType := probeSysfsBlkid(pPath)
+				if bFs != "" {
+					fsType = bFs
+				}
+				label = bLabel
+				partLabel = bPartLabel
+				partType = bPartType
+			}
+
+			child := lsblkDevice{
+				Path:        pPath,
+				Name:        pName,
+				Size:        json.RawMessage(strconv.FormatInt(pBytes, 10)),
+				Type:        "part",
+				ReadOnly:    pRO,
+				MountPoints: mountsByDev[pPath],
+			}
+			if fsType != "" {
+				v := fsType
+				child.FsType = &v
+			}
+			if label != "" {
+				v := label
+				child.Label = &v
+			}
+			if partLabel != "" {
+				v := partLabel
+				child.PartLabel = &v
+			}
+			if partType != "" {
+				v := partType
+				child.PartType = &v
+			}
+			dev.Children = append(dev.Children, child)
+		}
+
+		devices = append(devices, dev)
+	}
+
+	disks, parts := buildStorageFromDevices(devices)
 	return disks, parts, nil
+}
+
+func readSysfsFirstLine(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	s := string(raw)
+	if idx := strings.IndexByte(s, '\n'); idx >= 0 {
+		s = s[:idx]
+	}
+	return strings.TrimSpace(s)
+}
+
+func readSysfsBlockBytes(sizeFile string) int64 {
+	s := readSysfsFirstLine(sizeFile)
+	if s == "" {
+		return 0
+	}
+	sectors, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || sectors <= 0 {
+		return 0
+	}
+	return sectors * 512
+}
+
+func readSysfsBool(path string) bool {
+	return readSysfsFirstLine(path) == "1"
+}
+
+func readProcMountsMap(procMountsPath string) (map[string][]string, map[string]string) {
+	mounts := make(map[string][]string)
+	fstypes := make(map[string]string)
+	if procMountsPath == "" {
+		return mounts, fstypes
+	}
+	raw, err := os.ReadFile(procMountsPath)
+	if err != nil {
+		return mounts, fstypes
+	}
+	unescapeMount := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+	for _, ln := range strings.Split(string(raw), "\n") {
+		fields := strings.Fields(ln)
+		if len(fields) < 3 || !strings.HasPrefix(fields[0], "/dev/") {
+			continue
+		}
+		dev := fields[0]
+		if resolved, rErr := filepath.EvalSymlinks(dev); rErr == nil && strings.HasPrefix(resolved, "/dev/") {
+			dev = resolved
+		}
+		mp := unescapeMount.Replace(fields[1])
+		mounts[dev] = append(mounts[dev], mp)
+		if fstypes[dev] == "" && fields[2] != "auto" {
+			fstypes[dev] = fields[2]
+		}
+	}
+	return mounts, fstypes
+}
+
+func probeSysfsBlkid(devPath string) (fsType, label, partLabel, partType string) {
+	blkidBin, err := lookupSystemBin("blkid")
+	if err != nil {
+		return "", "", "", ""
+	}
+	if out, runErr := exec.Command(blkidBin, "-o", "export", devPath).Output(); runErr == nil {
+		for _, ln := range strings.Split(string(out), "\n") {
+			k, v, ok := strings.Cut(strings.TrimSpace(ln), "=")
+			if !ok {
+				continue
+			}
+			switch k {
+			case "TYPE":
+				fsType = v
+			case "LABEL":
+				label = v
+			case "PARTLABEL":
+				partLabel = v
+			case "PART_ENTRY_TYPE":
+				partType = v
+			}
+		}
+		return fsType, label, partLabel, partType
+	}
+	if out, runErr := exec.Command(blkidBin, devPath).Output(); runErr == nil {
+		s := string(out)
+		return parseBusyboxBlkidTag(s, "TYPE"), parseBusyboxBlkidTag(s, "LABEL"), "", ""
+	}
+	return "", "", "", ""
 }
 
 func isIgnoredDiskName(name string) bool {
@@ -495,6 +726,13 @@ func DetectSystemDefaults(liveUser string) SystemDefaults {
 				}
 			}
 		}
+	} else if raw, err := os.ReadFile("/etc/conf.d/loadkmap"); err == nil {
+		if layout, variant := parseAlpineLoadkmapConfig(string(raw)); layout != "" {
+			d.KbdLayout = layout
+			if variant != "" {
+				d.KbdVariant = variant
+			}
+		}
 	}
 
 	// 6. Gruppi utente e gruppo amministratore (sudo vs wheel)
@@ -652,4 +890,33 @@ func firstNonEmpty(list []string) string {
 		}
 	}
 	return ""
+}
+
+func parseAlpineLoadkmapConfig(content string) (layout, variant string) {
+	for _, ln := range strings.Split(content, "\n") {
+		t := strings.TrimSpace(ln)
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(t, "=")
+		if !ok || strings.TrimSpace(k) != "KEYMAP" {
+			continue
+		}
+		v = strings.Trim(strings.TrimSpace(v), `"'`)
+		if v == "" {
+			continue
+		}
+		base := filepath.Base(v)
+		base = strings.TrimSuffix(base, ".gz")
+		base = strings.TrimSuffix(base, ".bmap")
+		base = strings.TrimSuffix(base, ".map")
+		if base == "" {
+			continue
+		}
+		if dash := strings.IndexByte(base, '-'); dash > 0 {
+			return base[:dash], base[dash+1:]
+		}
+		return base, ""
+	}
+	return "", ""
 }

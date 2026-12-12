@@ -691,7 +691,7 @@ func TestAlpineDriverBuildOASidecarAndCleanup(t *testing.T) {
 		t.Fatalf("argomenti mkinitfs = %q, atteso %q", strings.Join(capturedArgs, " "), wantArgs)
 	}
 
-	for _, want := range []string{"[OA-SIDECAR]", "alpinelivelabel=*", "/sysroot/lib/live/mount", "switch_root -c /dev/console /sysroot /sbin/init"} {
+	for _, want := range []string{"[OA-SIDECAR]", "virtio_pci", "modalias", "alpinelivelabel=*", "/sysroot/lib/live/mount", "switch_root -c /dev/console /sysroot /sbin/init"} {
 		if !strings.Contains(capturedInit, want) {
 			t.Errorf("custom init OA-SIDECAR privo di %q:\n%s", want, capturedInit)
 		}

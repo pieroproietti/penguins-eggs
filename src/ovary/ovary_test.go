@@ -192,7 +192,7 @@ func TestCheckPrerequisitesVirginDistros(t *testing.T) {
 				"squashfs-tools", "xorriso", "dosfstools", "mtools",
 				"mkinitfs", "grub", "grub-efi", "efibootmgr",
 				"syslinux", "grub-bios",
-				"lsblk", "sfdisk", "wipefs", "blkid", "e2fsprogs", "shadow", "sudo",
+				"lsblk", "sfdisk", "wipefs", "blkid", "e2fsprogs", "shadow", "sudo", "kbd-bkeymaps",
 			},
 		},
 	}
@@ -736,5 +736,56 @@ func TestConfigureStandardLiveUserAlpineBusyboxAutologin(t *testing.T) {
 	doasRaw, err := os.ReadFile(filepath.Join(root, "etc/doas.d/99-live.conf"))
 	if err != nil || !strings.Contains(string(doasRaw), "permit nopass live") {
 		t.Errorf("etc/doas.d/99-live.conf mancante o incompleto: %q (%v)", string(doasRaw), err)
+	}
+}
+
+func TestCheckPrerequisitesAlpineRejectsBusyboxApplets(t *testing.T) {
+	root := t.TempDir()
+	writeFakeFiles(t, root, map[string]string{
+		"etc/os-release":                    "ID=alpine\nVERSION_ID=3.21.0\n",
+		"sbin/apk":                          "#!/bin/sh\n",
+		"bin/busybox":                       "#!/bin/sh\n",
+		"usr/bin/mksquashfs":                "#!/bin/sh\n",
+		"usr/bin/xorriso":                   "#!/bin/sh\n",
+		"usr/bin/mmd":                       "#!/bin/sh\n",
+		"usr/bin/mcopy":                     "#!/bin/sh\n",
+		"sbin/mkinitfs":                     "#!/bin/sh\n",
+		"usr/share/mkinitfs/initramfs-init": "#!/bin/sh\n",
+		"usr/sbin/grub-install":             "#!/bin/sh\n",
+		"usr/sbin/grub-mkconfig":            "#!/bin/sh\n",
+		"usr/lib/grub/x86_64-efi/modinfo.sh": "#!/bin/sh\n",
+		"usr/lib/grub/i386-pc/boot.img":     "BOOT",
+		"usr/share/syslinux/isolinux.bin":   "ISOLINUX",
+		"usr/share/syslinux/isohdpfx.bin":   "MBR",
+		"usr/sbin/useradd":                  "#!/bin/sh\n",
+		"usr/bin/sudo":                      "#!/bin/sh\n",
+		"usr/sbin/efibootmgr":               "#!/bin/sh\n",
+	})
+	// Simula applet BusyBox symlinkati (privi di -J / -s / FAT12)
+	for _, linkRel := range []string{"bin/lsblk", "sbin/blkid", "sbin/mkfs.vfat", "sbin/wipefs"} {
+		full := filepath.Join(root, linkRel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("/bin/busybox", full); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	plan, err := CheckPrerequisites(root, "amd64")
+	if err != nil {
+		t.Fatalf("CheckPrerequisites(alpine busybox symlinks): %v", err)
+	}
+	for _, want := range []string{"lsblk", "blkid", "dosfstools", "wipefs"} {
+		found := false
+		for _, got := range plan.MissingPackages {
+			if got == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("pacchetto %q doveva risultare mancante in presenza del solo symlink BusyBox; ottenuti: %v", want, plan.MissingPackages)
+		}
 	}
 }

@@ -1575,3 +1575,160 @@ func TestFinalizeAlpineMkinitfsGrubAndBtrfs(t *testing.T) {
 		t.Errorf("parseBusyboxBlkidTag UUID = %q, atteso deadbeef-1234", gotUUID)
 	}
 }
+
+func TestDetectStorageFromSysfsAndAlpineWheelSudoers(t *testing.T) {
+	writeTree := func(t *testing.T, root string, files map[string]string) {
+		t.Helper()
+		for rel, content := range files {
+			full := filepath.Join(root, rel)
+			if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// 1. Verifica fallback Go puro su /sys/block (scenari BusyBox Alpine senza util-linux lsblk -J)
+	sysRoot := t.TempDir()
+	sysBlock := filepath.Join(sysRoot, "sys/block")
+	procMounts := filepath.Join(sysRoot, "proc/mounts")
+	writeTree(t, sysRoot, map[string]string{
+		"sys/block/loop0/size":              "387072\n",
+		"sys/block/loop0/ro":                "1\n",
+		"sys/block/ram0/size":               "8192\n",
+		"sys/block/ram0/ro":                 "0\n",
+		"sys/block/sr0/size":                "501760\n",
+		"sys/block/sr0/ro":                  "1\n",
+		"sys/block/sda/size":                "33554432\n", // 16 GiB (512-byte sectors)
+		"sys/block/sda/ro":                  "0\n",
+		"sys/block/sda/device/model":        "QEMU HARDDISK   \n",
+		"sys/block/sda/sda1/partition":      "1\n",
+		"sys/block/sda/sda1/size":           "1048576\n", // 512 MiB
+		"sys/block/sda/sda1/ro":             "0\n",
+		"sys/block/sda/sda2/partition":      "2\n",
+		"sys/block/sda/sda2/size":           "32501760\n", // ~15.5 GiB
+		"sys/block/sda/sda2/ro":             "0\n",
+		"sys/block/sdb/size":                "16777216\n", // 8 GiB live USB
+		"sys/block/sdb/ro":                  "0\n",
+		"sys/block/sdb/sdb1/partition":      "1\n",
+		"sys/block/sdb/sdb1/size":           "16775168\n",
+		"sys/block/sdb/sdb1/ro":             "0\n",
+		"proc/mounts": "/dev/sr0 /lib/live/mount/medium iso9660 ro 0 0\n" +
+			"/dev/sdb1 /run/live/medium vfat ro 0 0\n" +
+			"/dev/loop0 /lib/live/mount/rootfs/filesystem.squashfs squashfs ro 0 0\n",
+	})
+
+	disks, parts, err := DetectStorageFromSysfs(sysBlock, procMounts)
+	if err != nil {
+		t.Fatalf("DetectStorageFromSysfs: %v", err)
+	}
+	if len(disks) != 1 || disks[0].Path != "/dev/sda" || disks[0].Model != "QEMU HARDDISK" {
+		t.Fatalf("atteso solo /dev/sda (QEMU HARDDISK) tra i dischi installabili via sysfs, ottenuti: %+v", disks)
+	}
+	roots := CandidateRootPartitions(parts)
+	if len(roots) != 1 || roots[0].Path != "/dev/sda2" {
+		t.Fatalf("attesa /dev/sda2 come partizione root candidata via sysfs, ottenute: %+v", roots)
+	}
+
+	// 2. Verifica che CleanLiveArtifacts su Alpine abiliti %wheel in /etc/sudoers.d/10-installer
+	// e :wheel in /etc/doas.d/wheel.conf quando i file di pacchetto hanno %wheel commentato
+	alpTarget := t.TempDir()
+	writeTree(t, alpTarget, map[string]string{
+		"etc/group":              "root:x:0:root\nwheel:x:10:root,artisan\nartisan:x:1000:\n",
+		"etc/sudoers":            "root ALL=(ALL:ALL) ALL\n# %wheel ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n",
+		"etc/sudoers.d/wheel":    "# %wheel ALL=(ALL:ALL) ALL\n# %wheel ALL=(ALL:ALL) NOPASSWD: ALL\n",
+		"etc/sudoers.d/99-live":  "live ALL=(ALL) NOPASSWD:ALL\n%wheel ALL=(ALL) NOPASSWD:ALL\n",
+		"etc/doas.d/99-live.conf": "permit nopass live\npermit nopass :wheel\n",
+		"usr/bin/sudo":           "#!/bin/sh\n",
+		"usr/bin/doas":           "#!/bin/sh\n",
+	})
+	_ = os.Chmod(filepath.Join(alpTarget, "usr/bin/sudo"), 0755)
+	_ = os.Chmod(filepath.Join(alpTarget, "usr/bin/doas"), 0755)
+
+	if err := CleanLiveArtifacts(alpTarget, io.Discard); err != nil {
+		t.Fatalf("CleanLiveArtifacts(alpTarget): %v", err)
+	}
+
+	sudoDropin, err := os.ReadFile(filepath.Join(alpTarget, "etc/sudoers.d/10-installer"))
+	if err != nil || !strings.Contains(string(sudoDropin), "%wheel ALL=(ALL:ALL) ALL") {
+		t.Fatalf("etc/sudoers.d/10-installer mancante o privo di %%wheel: %q (%v)", string(sudoDropin), err)
+	}
+	doasDropin, err := os.ReadFile(filepath.Join(alpTarget, "etc/doas.d/wheel.conf"))
+	if err != nil || !strings.Contains(string(doasDropin), "permit persist :wheel") {
+		t.Fatalf("etc/doas.d/wheel.conf mancante o privo di :wheel: %q (%v)", string(doasDropin), err)
+	}
+}
+
+func TestStepKeyboardAlpineNeverInvokesSetupKeymap(t *testing.T) {
+	targetRoot := t.TempDir()
+
+	for rel, content := range map[string]string{
+		// Se setup-keymap venisse invocato (o peggio tentasse chroot), questo file non basta a fermarlo,
+		// ma non montando /proc e /dev c.chroot fallirebbe o tenterebbe mount privilegiati: verifichiamo
+		// che stepKeyboard completi istantaneamente in Go puro senza mai eseguire setup-keymap.
+		"usr/sbin/setup-keymap":                    "#!/bin/sh\nwhile true; do :; done\n",
+		"etc/init.d/loadkmap":                      "#!/sbin/openrc-run\n",
+		"etc/conf.d/loadkmap":                      "# Comment\nKEYMAP=/etc/keymap/us.bmap.gz\n",
+		"usr/share/bkeymaps/it/it.bmap.gz":         "BMAP_IT_STD",
+		"usr/share/bkeymaps/it/it-winkeys.bmap.gz": "BMAP_IT_WINKEYS",
+		"etc/zoneinfo/Europe/Rome":                 "TZif2_ROME",
+	} {
+		full := filepath.Join(targetRoot, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	logFile, err := os.Create(filepath.Join(t.TempDir(), "krill.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logFile.Close()
+
+	ctx := &engineCtx{
+		plan: &InstallPlan{
+			TargetRoot: targetRoot,
+			KbdModel:   "pc105",
+			KbdLayout:  "it",
+			KbdVariant: "winkeys",
+			Language:   "it_IT.UTF-8",
+			Region:     "Europe",
+			Zone:       "Rome",
+		},
+		log: logFile,
+	}
+
+	if err := stepLocale(ctx); err != nil {
+		t.Fatalf("stepLocale(alpine /etc/zoneinfo): %v", err)
+	}
+	if linkDest, lErr := os.Readlink(filepath.Join(targetRoot, "etc/localtime")); lErr != nil || linkDest != "/etc/zoneinfo/Europe/Rome" {
+		t.Fatalf("etc/localtime = %q (%v), atteso /etc/zoneinfo/Europe/Rome", linkDest, lErr)
+	}
+
+	if err := stepKeyboard(ctx); err != nil {
+		t.Fatalf("stepKeyboard(alpine): %v", err)
+	}
+
+	copiedBmap, err := os.ReadFile(filepath.Join(targetRoot, "etc/keymap/it-winkeys.bmap.gz"))
+	if err != nil || string(copiedBmap) != "BMAP_IT_WINKEYS" {
+		t.Fatalf("mappa /etc/keymap/it-winkeys.bmap.gz non copiata correttamente: %q (%v)", string(copiedBmap), err)
+	}
+
+	loadkmapConf, err := os.ReadFile(filepath.Join(targetRoot, "etc/conf.d/loadkmap"))
+	if err != nil || !strings.Contains(string(loadkmapConf), "KEYMAP=/etc/keymap/it-winkeys.bmap.gz") {
+		t.Fatalf("etc/conf.d/loadkmap non aggiornato: %q (%v)", string(loadkmapConf), err)
+	}
+
+	if bootLink, lErr := os.Readlink(filepath.Join(targetRoot, "etc/runlevels/boot/loadkmap")); lErr != nil || bootLink != "/etc/init.d/loadkmap" {
+		t.Fatalf("symlink /etc/runlevels/boot/loadkmap mancante o errato: %q (%v)", bootLink, lErr)
+	}
+
+	if l, v := parseAlpineLoadkmapConfig(string(loadkmapConf)); l != "it" || v != "winkeys" {
+		t.Fatalf("parseAlpineLoadkmapConfig = (%q, %q), atteso (it, winkeys)", l, v)
+	}
+}
