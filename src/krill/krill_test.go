@@ -1,13 +1,18 @@
 package krill
 
 import (
+	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
+	"penguins-eggs/src/census"
 	"penguins-eggs/src/sys"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -1334,5 +1339,118 @@ func TestKrillFastEnterAndFullFieldEditing(t *testing.T) {
 	if mNoPower.restartEnabled || mNoPower.restartChecked {
 		t.Fatalf("con NoPoweroff=true restartEnabled/restartChecked devono essere false, ottenuto %v/%v",
 			mNoPower.restartEnabled, mNoPower.restartChecked)
+	}
+}
+
+func TestSysinstallCensusNoDuplicateOrCancelledCalamaresDispatch(t *testing.T) {
+	tmp := t.TempDir()
+
+	// Isola configurazione e salvataggio locale census
+	t.Setenv("EGGS_CUSTOM_YAML_PATH", filepath.Join(tmp, "nonexistent-custom.yaml"))
+	t.Setenv("EGGS_ANONYMOUS", "")
+	t.Setenv("EGGS_CENSUS_PAYLOAD_PATH", filepath.Join(tmp, "local-census.json"))
+	t.Setenv("ROOT", "")
+	t.Setenv("TARGET_ROOT", "")
+
+	var (
+		mu       sync.Mutex
+		received []census.Payload
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var p census.Payload
+		if err := json.Unmarshal(body, &p); err == nil {
+			mu.Lock()
+			received = append(received, p)
+			mu.Unlock()
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	origEndpoint := census.Endpoint
+	census.Endpoint = srv.URL
+	defer func() { census.Endpoint = origEndpoint }()
+
+	squash := filepath.Join(tmp, "filesystem.squashfs")
+	if err := os.WriteFile(squash, []byte("sqsh"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Calamares avviato e chiuso/annullato dall'utente (exit 0 senza eseguire --finalize):
+	// NON deve inviare alcun evento sysinstall spurio col machine-id della live.
+	binDir := filepath.Join(tmp, "bin")
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	fakeCalamares := filepath.Join(binDir, "calamares")
+	if err := os.WriteFile(fakeCalamares, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	err := RunCalamares(CalamaresOptions{
+		ConfigDir:  filepath.Join(tmp, "calamares-cfg"),
+		LogPath:    filepath.Join(tmp, "calamares.log"),
+		SquashPath: squash,
+		EggsBinary: "/usr/bin/eggs",
+		AppVersion: "26.12.12-1613",
+		RootDir:    tmp,
+	})
+	if err != nil {
+		t.Fatalf("RunCalamares: %v", err)
+	}
+
+	mu.Lock()
+	countAfterCancel := len(received)
+	mu.Unlock()
+	if countAfterCancel != 0 {
+		t.Fatalf("RunCalamares chiusa senza --finalize non deve inviare census, ricevuti %d eventi", countAfterCancel)
+	}
+
+	// 2. DispatchSysinstallCensus senza targetRoot valida ("") non deve mai ripiegare sul machine-id live
+	DispatchSysinstallCensus("", squash, "26.12.12-1613", false)
+	mu.Lock()
+	countEmptyRoot := len(received)
+	mu.Unlock()
+	if countEmptyRoot != 0 {
+		t.Fatalf("DispatchSysinstallCensus(\"\") senza target montato non deve inviare census, ricevuti %d eventi", countEmptyRoot)
+	}
+
+	// 3. DispatchSysinstallCensus su target installato invia esattamente 1 evento col machine-id del target,
+	// ed è idempotente se invocato due volte sullo stesso target.
+	targetRoot := filepath.Join(tmp, "installed-target")
+	if err := os.MkdirAll(filepath.Join(targetRoot, "etc", "penguins-eggs.d"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	targetMID := "abcdef0123456789abcdef0123456789"
+	parentUUID := "29d947b7-2653-57a1-a476-5ac1f0520033"
+	if err := os.WriteFile(filepath.Join(targetRoot, "etc", "machine-id"), []byte(targetMID+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(targetRoot, "etc", "os-release"), []byte("ID=debian\nVERSION_ID=\"13\"\nVERSION_CODENAME=trixie\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(targetRoot, "etc", "penguins-eggs.d", "parent-id"), []byte(parentUUID+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	DispatchSysinstallCensus(targetRoot, squash, "26.12.12-1613", false)
+	DispatchSysinstallCensus(targetRoot, squash, "26.12.12-1613", false)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(received) != 1 {
+		t.Fatalf("atteso esattamente 1 evento sysinstall, ricevuti %d: %+v", len(received), received)
+	}
+	wantUUID := census.DeriveUUIDFromMachineID(targetMID)
+	if received[0].UUID != wantUUID {
+		t.Fatalf("UUID evento = %q, atteso UUID derivato dal target %q", received[0].UUID, wantUUID)
+	}
+	if received[0].ParentID != parentUUID {
+		t.Fatalf("ParentID = %q, atteso %q", received[0].ParentID, parentUUID)
+	}
+	if received[0].Action != "sysinstall" {
+		t.Fatalf("Action = %q, atteso sysinstall", received[0].Action)
 	}
 }

@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"penguins-eggs/src/census"
 	"penguins-eggs/src/detect"
 	"penguins-eggs/src/sys"
 )
@@ -129,8 +128,6 @@ func RunCalamares(opts CalamaresOptions) error {
 	}
 	defer logFile.Close()
 
-	_ = os.Remove(census.CalamaresCensusMarker)
-
 	fmt.Printf("==> Avvio installer grafico Calamares (log: %s)...\n", opts.LogPath)
 	cmd := exec.Command(calamaresBin, "-d", "-D", "8", "-c", opts.ConfigDir+"/")
 	env := append(os.Environ(), "EGGS_VERSION="+strings.TrimSpace(opts.AppVersion))
@@ -144,10 +141,6 @@ func RunCalamares(opts CalamaresOptions) error {
 
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("installazione Calamares interrotta: %w (dettagli in %s)", err, opts.LogPath)
-	}
-
-	if _, err := os.Stat(census.CalamaresCensusMarker); os.IsNotExist(err) {
-		DispatchSysinstallCensus("", opts.SquashPath, opts.AppVersion, opts.Anonymous)
 	}
 	return nil
 }

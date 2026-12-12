@@ -6,7 +6,6 @@ import (
 	"os"
 	"strings"
 
-	"penguins-eggs/src/census"
 	"penguins-eggs/src/krill"
 )
 
@@ -84,7 +83,6 @@ func runSysinstall(args []string) int {
 		}
 		if !*dryRun {
 			krill.DispatchSysinstallCensus(strings.TrimSpace(*targetRoot), strings.TrimSpace(*squashPath), AppVersion, *anonymous)
-			_ = os.WriteFile(census.CalamaresCensusMarker, []byte("ok\n"), 0644)
 		}
 		return 0
 	}

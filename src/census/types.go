@@ -6,8 +6,6 @@ const (
 	DefaultEndpoint = "https://penguins-eggs.net/api/census"
 	DefaultTimeout  = 2500 * time.Millisecond
 
-	CalamaresCensusMarker = "/run/penguins-eggs-census-sysinstall.sent"
-
 	machineIDPath        = "/etc/machine-id"
 	dbusMachineIDPath    = "/var/lib/dbus/machine-id"
 	systemCensusIDPath   = "/etc/penguins-eggs.d/.census_id"

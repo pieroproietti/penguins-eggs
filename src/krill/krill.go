@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -1213,7 +1214,10 @@ func stepUmount(c *engineCtx) error {
 }
 
 func dispatchKrillCensus(plan *InstallPlan) {
-	if plan == nil || plan.LiveMeta.Mode == sys.ModeCrypted {
+	if plan == nil || plan.LiveMeta.Mode == sys.ModeCrypted || strings.TrimSpace(plan.TargetRoot) == "" {
+		return
+	}
+	if alreadyDispatchedTargetCensus(plan.TargetRoot) {
 		return
 	}
 	_, isCrypted, isClone := census.DetectLiveSourceMode(plan.UnpackSource)
@@ -1235,12 +1239,17 @@ func dispatchKrillCensus(plan *InstallPlan) {
 	})
 }
 
-// DispatchSysinstallCensus invia l'evento census "sysinstall" (prima dello smontaggio del target
-// in Calamares --finalize oppure come fallback post-Calamares), rispettando --crypted e --anonymous.
+// DispatchSysinstallCensus invia l'evento census "sysinstall" prima dello smontaggio del target
+// in Calamares (`eggs sysinstall --finalize`), rispettando --crypted, --anonymous e idempotenza.
+// Rifiuta l'invio se il target installato non è montato/risolvibile, evitando di registrare il
+// machine-id volatile della sessione live o invii spuri alla chiusura anticipata della GUI.
 func DispatchSysinstallCensus(targetRoot string, squashPath string, appVersion string, anonymous bool) {
-	resolvedRoot := ""
-	if r, err := ResolveTargetRoot(targetRoot); err == nil {
-		resolvedRoot = r
+	resolvedRoot, err := ResolveTargetRoot(targetRoot)
+	if err != nil || resolvedRoot == "" {
+		return
+	}
+	if alreadyDispatchedTargetCensus(resolvedRoot) {
+		return
 	}
 	sq := strings.TrimSpace(squashPath)
 	if sq == "" {
@@ -1256,10 +1265,7 @@ func DispatchSysinstallCensus(targetRoot string, squashPath string, appVersion s
 	if isCrypted {
 		return
 	}
-	parentID := ""
-	if resolvedRoot != "" {
-		parentID = census.DetectParentID(resolvedRoot)
-	}
+	parentID := census.DetectParentID(resolvedRoot)
 	if parentID == "" {
 		parentID = census.DetectParentIDFromSource(sq)
 	}
@@ -1271,6 +1277,31 @@ func DispatchSysinstallCensus(targetRoot string, squashPath string, appVersion s
 		TargetRoot:  resolvedRoot,
 		ParentID:    parentID,
 	})
+}
+
+func alreadyDispatchedTargetCensus(targetRoot string) bool {
+	targetRoot = strings.TrimSpace(targetRoot)
+	if targetRoot == "" {
+		return false
+	}
+	censusPath := filepath.Join(targetRoot, "etc", "penguins-eggs.d", "census.json")
+	rawCensus, err := os.ReadFile(censusPath)
+	if err != nil {
+		return false
+	}
+	var existing census.Payload
+	if err := json.Unmarshal(rawCensus, &existing); err != nil || existing.Action != "sysinstall" || existing.UUID == "" {
+		return false
+	}
+	for _, rel := range []string{"etc/machine-id", "var/lib/dbus/machine-id"} {
+		if rawMID, mErr := os.ReadFile(filepath.Join(targetRoot, rel)); mErr == nil {
+			mid := strings.TrimSpace(string(rawMID))
+			if len(mid) == 32 && census.DeriveUUIDFromMachineID(mid) == existing.UUID {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func pathExists(p string) bool {
