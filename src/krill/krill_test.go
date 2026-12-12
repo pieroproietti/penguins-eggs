@@ -1289,4 +1289,50 @@ func TestKrillFastEnterAndFullFieldEditing(t *testing.T) {
 			t.Fatalf("ValidateNetworkPlan doveva rifiutare %+v", bp)
 		}
 	}
+
+	// 5. Verifica riavvio automatico abilitato di default a fine installazione
+	if !m.restartEnabled || !m.restartChecked {
+		t.Fatalf("restartEnabled/restartChecked devono essere true di default, ottenuto enabled=%v checked=%v",
+			m.restartEnabled, m.restartChecked)
+	}
+	m.state = stateInstall
+	updatedDone, _ := m.Update(krillInstallDoneMsg{err: nil})
+	m = updatedDone.(krillModel)
+
+	// INVIO con checkbox [x] attiva deve impostare restartNow=true
+	mEnter := m
+	resEnter, _ := mEnter.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !resEnter.(krillModel).restartNow {
+		t.Fatal("INVIO a fine installazione con restartChecked=true di default deve attivare restartNow")
+	}
+
+	// Esc deve uscire senza riavviare anche se restartChecked=true
+	mEsc := m
+	resEsc, _ := mEsc.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if resEsc.(krillModel).restartNow {
+		t.Fatal("Esc a fine installazione non deve forzare restartNow")
+	}
+
+	// Space disattiva la spunta, e successivo INVIO non riavvia
+	sendKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	if m.restartChecked {
+		t.Fatal("Space doveva disattivare restartChecked")
+	}
+	sendType(tea.KeyEnter)
+	if m.restartNow {
+		t.Fatal("INVIO con restartChecked=false non deve attivare restartNow")
+	}
+
+	// Con NoPoweroff=true devono essere entrambi disabilitati
+	mNoPower, err := newKrillModel(KrillOptions{
+		SquashPath: squash,
+		NoPoweroff: true,
+	})
+	if err != nil {
+		t.Fatalf("newKrillModel NoPoweroff: %v", err)
+	}
+	if mNoPower.restartEnabled || mNoPower.restartChecked {
+		t.Fatalf("con NoPoweroff=true restartEnabled/restartChecked devono essere false, ottenuto %v/%v",
+			mNoPower.restartEnabled, mNoPower.restartChecked)
+	}
 }

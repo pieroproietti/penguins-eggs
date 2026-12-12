@@ -628,7 +628,7 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 		spinner:        sp,
 		progress:       prog,
 		restartEnabled: !opts.NoPoweroff,
-		restartChecked: false,
+		restartChecked: !opts.NoPoweroff,
 	}
 	m.refreshHomeChoices()
 	return m, nil
@@ -1093,10 +1093,12 @@ func (m krillModel) updateInstall(key string) (tea.Model, tea.Cmd) {
 		if m.installErr == nil && m.restartEnabled {
 			m.restartChecked = !m.restartChecked
 		}
-	case "enter", "esc", "q":
+	case "enter":
 		if m.installErr == nil && m.restartEnabled && m.restartChecked {
 			m.restartNow = true
 		}
+		return m, tea.Quit
+	case "esc", "q":
 		return m, tea.Quit
 	}
 	return m, nil
@@ -1274,7 +1276,7 @@ func (m krillModel) renderFooter() string {
 			return "Installation in progress — please wait and do not power off."
 		}
 		if m.installErr == nil && m.restartEnabled {
-			return "Space: toggle restart now | Enter: finish"
+			return "Space: toggle restart now | Enter: finish | Esc/q: exit without reboot"
 		}
 		return "Press Enter to finish."
 	}
@@ -1644,7 +1646,11 @@ func (m krillModel) viewInstall() string {
 			if m.restartChecked {
 				checkbox = "[x]"
 			}
-			extra = fmt.Sprintf("\n%s\n\n%s Restart system now", note, krillCyan.Render(checkbox))
+			extra = fmt.Sprintf("\n%s\n\n%s%s Restart system now %s",
+				note,
+				krillCyan.Render(krillArrow()),
+				krillCyan.Bold(true).Render(checkbox),
+				krillDim.Render("(Space to toggle)"))
 		} else {
 			extra = "\n" + note
 		}
