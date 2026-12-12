@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -45,11 +46,12 @@ type InstallPlan struct {
 	Autologin bool
 	Groups    []string
 
-	Language  string
-	Region    string
-	Zone      string
-	KbdModel  string
-	KbdLayout string
+	Language   string
+	Region     string
+	Zone       string
+	KbdModel   string
+	KbdLayout  string
+	KbdVariant string
 
 	NetType    string // "dhcp" | "static"
 	NetIface   string
@@ -123,6 +125,44 @@ func ValidatePlan(plan *InstallPlan) error {
 		}
 		if plan.UserPass == "" {
 			return fmt.Errorf("la password utente non può essere vuota")
+		}
+	}
+
+	if err := ValidateNetworkPlan(plan); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ValidateNetworkPlan verifica la coerenza dei parametri IPv4 quando è richiesta la rete statica.
+func ValidateNetworkPlan(plan *InstallPlan) error {
+	if plan == nil || plan.NetType != "static" {
+		return nil
+	}
+	if strings.TrimSpace(plan.NetIface) == "" {
+		return fmt.Errorf("interfaccia di rete mancante per la configurazione statica")
+	}
+	addr := strings.TrimSpace(plan.NetAddress)
+	if ip := net.ParseIP(addr); ip == nil || ip.To4() == nil {
+		return fmt.Errorf("indirizzo IPv4 statico non valido o mancante: %q", plan.NetAddress)
+	}
+	if mask := strings.TrimSpace(plan.NetNetmask); mask != "" {
+		if _, ok := parseIPv4Prefix(mask); !ok {
+			return fmt.Errorf("netmask IPv4 non valida: %q (es. 255.255.255.0 oppure /24)", plan.NetNetmask)
+		}
+	}
+	if gw := strings.TrimSpace(plan.NetGateway); gw != "" {
+		if ip := net.ParseIP(gw); ip == nil || ip.To4() == nil {
+			return fmt.Errorf("gateway IPv4 non valido: %q", plan.NetGateway)
+		}
+	}
+	for _, d := range strings.FieldsFunc(plan.NetDNS, func(r rune) bool { return r == ',' || r == ' ' || r == ';' }) {
+		d = strings.TrimSpace(d)
+		if d == "" {
+			continue
+		}
+		if ip := net.ParseIP(d); ip == nil {
+			return fmt.Errorf("server DNS non valido: %q", d)
 		}
 	}
 	return nil
@@ -857,9 +897,13 @@ func stepKeyboard(c *engineCtx) error {
 	if model == "" {
 		model = "pc105"
 	}
+	variant := strings.TrimSpace(c.plan.KbdVariant)
+	if variant == "default" || variant == "(default)" {
+		variant = ""
+	}
 
 	if pathExists(c.tpath("etc/default")) {
-		conf := fmt.Sprintf("XKBMODEL=%q\nXKBLAYOUT=%q\nXKBVARIANT=\"\"\nXKBOPTIONS=\"\"\n\nBACKSPACE=\"guess\"\n", model, layout)
+		conf := fmt.Sprintf("XKBMODEL=%q\nXKBLAYOUT=%q\nXKBVARIANT=%q\nXKBOPTIONS=\"\"\n\nBACKSPACE=\"guess\"\n", model, layout, variant)
 		_ = os.WriteFile(c.tpath("etc/default/keyboard"), []byte(conf), 0644)
 	}
 	_ = os.WriteFile(c.tpath("etc/vconsole.conf"), []byte("KEYMAP="+layout+"\n"), 0644)
@@ -867,7 +911,11 @@ func stepKeyboard(c *engineCtx) error {
 	if pathExists(c.tpath("etc/X11")) {
 		xDir := c.tpath("etc/X11/xorg.conf.d")
 		_ = os.MkdirAll(xDir, 0755)
-		xConf := fmt.Sprintf("Section \"InputClass\"\n    Identifier \"system-keyboard\"\n    MatchIsKeyboard \"on\"\n    Option \"XkbLayout\" %q\n    Option \"XkbModel\" %q\nEndSection\n", layout, model)
+		variantLine := ""
+		if variant != "" {
+			variantLine = fmt.Sprintf("    Option \"XkbVariant\" %q\n", variant)
+		}
+		xConf := fmt.Sprintf("Section \"InputClass\"\n    Identifier \"system-keyboard\"\n    MatchIsKeyboard \"on\"\n    Option \"XkbLayout\" %q\n    Option \"XkbModel\" %q\n%sEndSection\n", layout, model, variantLine)
 		_ = os.WriteFile(filepath.Join(xDir, "00-keyboard.conf"), []byte(xConf), 0644)
 	}
 	return nil
@@ -935,20 +983,38 @@ func stepNetwork(c *engineCtx) error {
 	return nil
 }
 
-func netmaskToPrefix(maskStr string) int {
-	ip := net.ParseIP(strings.TrimSpace(maskStr))
+func parseIPv4Prefix(maskStr string) (int, bool) {
+	s := strings.TrimPrefix(strings.TrimSpace(maskStr), "/")
+	if s == "" {
+		return 24, true
+	}
+	if !strings.Contains(s, ".") {
+		bits, err := strconv.Atoi(s)
+		if err == nil && bits >= 1 && bits <= 32 {
+			return bits, true
+		}
+		return 0, false
+	}
+	ip := net.ParseIP(s)
 	if ip == nil {
-		return 24
+		return 0, false
 	}
 	ip4 := ip.To4()
 	if ip4 == nil {
-		return 24
+		return 0, false
 	}
-	ones, _ := net.IPv4Mask(ip4[0], ip4[1], ip4[2], ip4[3]).Size()
-	if ones <= 0 {
-		return 24
+	ones, bits := net.IPv4Mask(ip4[0], ip4[1], ip4[2], ip4[3]).Size()
+	if bits != 32 || ones <= 0 {
+		return 0, false
 	}
-	return ones
+	return ones, true
+}
+
+func netmaskToPrefix(maskStr string) int {
+	if ones, ok := parseIPv4Prefix(maskStr); ok {
+		return ones
+	}
+	return 24
 }
 
 func stepRemoveLiveUser(c *engineCtx) error {

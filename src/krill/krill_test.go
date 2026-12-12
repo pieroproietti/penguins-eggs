@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"penguins-eggs/src/sys"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestSelectEngine(t *testing.T) {
@@ -1101,5 +1103,190 @@ func TestDracutSafeOutputPathsForGrubAndBLS(t *testing.T) {
 	}
 	if strings.Join(calls, "\n") != strings.Join(wantBLSCalls, "\n") {
 		t.Fatalf("chiamate dracut BLS inattese:\ngot:  %v\nwant: %v", calls, wantBLSCalls)
+	}
+}
+
+func TestKrillFastEnterAndFullFieldEditing(t *testing.T) {
+	squash := filepath.Join(t.TempDir(), "filesystem.squashfs")
+	if err := os.WriteFile(squash, []byte("fake-squashfs"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := newKrillModel(KrillOptions{
+		SquashPath: squash,
+		AppVersion: "26.12.12",
+		Hostname:   "colibri",
+		Autologin:  false,
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "nessun disco") {
+			t.Skipf("nessun disco rilevato nell'ambiente di test: %v", err)
+		}
+		t.Fatalf("newKrillModel: %v", err)
+	}
+
+	if m.autologin {
+		t.Fatal("newKrillModel deve rispettare opts.Autologin=false")
+	}
+
+	sendKey := func(k tea.KeyMsg) {
+		updated, _ := m.Update(k)
+		m = updated.(krillModel)
+	}
+	sendType := func(tType tea.KeyType) {
+		sendKey(tea.KeyMsg{Type: tType})
+	}
+	sendRunes := func(s string) {
+		for _, r := range s {
+			sendKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		}
+	}
+
+	// 1. Flusso rapido "INVIO sino alla fine": 6 INVIO portano direttamente da Welcome a Summary
+	expectedPages := []krillPage{
+		stateLocation,
+		stateKeyboard,
+		stateNetwork,
+		stateDisk,
+		stateUsers,
+		stateSummary,
+	}
+	for i, wantState := range expectedPages {
+		sendType(tea.KeyEnter)
+		if m.state != wantState {
+			t.Fatalf("dopo INVIO #%d stato = %d, atteso %d (errMsg=%q)", i+1, m.state, wantState, m.errMsg)
+		}
+	}
+
+	// Da Summary, INVIO su "No" riporta a Welcome preservando i campi per eventuale revisione
+	sendType(tea.KeyEnter)
+	if m.state != stateWelcome {
+		t.Fatalf("INVIO su No in Summary doveva tornare a Welcome, ottenuto %d", m.state)
+	}
+
+	// 2. Modifica completa dei campi: Keyboard (Model + Layout + Variant), Network statico, Users
+	m.state = stateKeyboard
+	m.kbdFocus = 0 // Model -> passa a pc104
+	m.kbdModelIdx = 0
+	sendType(tea.KeyRight)
+	if m.kbdModelList[m.kbdModelIdx] == "pc105" && len(m.kbdModelList) > 1 {
+		t.Fatal("Model tastiera non modificato con freccia destra")
+	}
+	sendType(tea.KeyDown) // Layout
+	if m.kbdFocus != 1 {
+		t.Fatalf("kbdFocus atteso 1 (Layout), ottenuto %d", m.kbdFocus)
+	}
+	sendType(tea.KeyDown) // Variant
+	if m.kbdFocus != 2 {
+		t.Fatalf("kbdFocus atteso 2 (Variant), ottenuto %d", m.kbdFocus)
+	}
+	m.kbdVariantIdx = indexOfStr(m.kbdVariantList, "default")
+	sendType(tea.KeyRight) // nodeadkeys
+	if m.kbdVariantList[m.kbdVariantIdx] != "nodeadkeys" {
+		t.Fatalf("Variant attesa nodeadkeys, ottenuta %q", m.kbdVariantList[m.kbdVariantIdx])
+	}
+	sendType(tea.KeyEnter) // -> Network
+
+	// Network: passa a static con IP vuoto -> INVIO deve bloccare con errore e focalizzare IP address
+	if m.state != stateNetwork {
+		t.Fatalf("atteso stateNetwork, ottenuto %d", m.state)
+	}
+	m.ifaceList = []string{"eth0", "enp0s8"}
+	m.ifaceIdx = 0
+	sendType(tea.KeyRight) // dhcp -> static
+	if !m.netStatic {
+		t.Fatal("netStatic doveva diventare true")
+	}
+	sendType(tea.KeyDown) // Interface
+	sendType(tea.KeyRight)
+	if m.ifaceList[m.ifaceIdx] != "enp0s8" {
+		t.Fatalf("interfaccia attesa enp0s8, ottenuta %q", m.ifaceList[m.ifaceIdx])
+	}
+
+	m.netInputs[0].SetValue("")
+	sendType(tea.KeyEnter)
+	if m.state != stateNetwork || m.errMsg == "" || m.netFocus != 2 {
+		t.Fatalf("rete statica senza IP doveva restare su stateNetwork con focus=2 ed errore, ottenuto state=%d focus=%d err=%q",
+			m.state, m.netFocus, m.errMsg)
+	}
+
+	// Compila IP e netmask CIDR valida (/24), poi INVIO avanza subito a Disk
+	sendRunes("192.168.50.10")
+	sendType(tea.KeyTab) // Netmask
+	m.netInputs[1].SetValue("/24")
+	m.netInputs[2].SetValue("192.168.50.1")
+	m.netInputs[3].SetValue("1.1.1.1")
+	sendType(tea.KeyEnter)
+	if m.state != stateDisk {
+		t.Fatalf("rete statica valida doveva avanzare a stateDisk con 1 INVIO, ottenuto state=%d err=%q", m.state, m.errMsg)
+	}
+
+	// Disk -> Users: verifica cornice visiva "[ " / " ]", modifica username e toggle autologin
+	sendType(tea.KeyEnter)
+	if m.state != stateUsers {
+		t.Fatalf("atteso stateUsers, ottenuto %d", m.state)
+	}
+	usersView := m.View()
+	if !strings.Contains(usersView, "[ ") || !strings.Contains(usersView, " ]") {
+		t.Fatalf("i campi testo in Users devono mostrare chiaramente i delimitatori [ ... ]:\n%s", usersView)
+	}
+
+	sendType(tea.KeyTab) // Login
+	m.userInputs[userFieldLogin].SetValue("")
+	sendRunes("piero")
+	m.userFocus = userFieldAutologin
+	sendKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}}) // toggle autologin -> true
+	if !m.autologin {
+		t.Fatal("Space su autologin doveva attivare il flag")
+	}
+
+	plan, err := m.buildPlan()
+	if err != nil {
+		t.Fatalf("buildPlan dopo modifiche interattive: %v", err)
+	}
+	if plan.KbdVariant != "nodeadkeys" || plan.NetType != "static" || plan.NetIface != "enp0s8" ||
+		plan.NetAddress != "192.168.50.10" || plan.Login != "piero" || !plan.Autologin {
+		t.Fatalf("piano generato non riflette le modifiche TUI: %+v", plan)
+	}
+
+	// 3. Verifica scrittura XKBMODEL, XKBLAYOUT e XKBVARIANT in stepKeyboard
+	tRoot := t.TempDir()
+	for _, d := range []string{"etc/default", "etc/X11"} {
+		if err := os.MkdirAll(filepath.Join(tRoot, d), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan.TargetRoot = tRoot
+	plan.KbdModel = "pc104"
+	plan.KbdLayout = "it"
+	plan.KbdVariant = "nodeadkeys"
+	if err := stepKeyboard(&engineCtx{plan: plan}); err != nil {
+		t.Fatalf("stepKeyboard: %v", err)
+	}
+	kbdDef, err := os.ReadFile(filepath.Join(tRoot, "etc/default/keyboard"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(kbdDef), `XKBMODEL="pc104"`) ||
+		!strings.Contains(string(kbdDef), `XKBLAYOUT="it"`) ||
+		!strings.Contains(string(kbdDef), `XKBVARIANT="nodeadkeys"`) {
+		t.Fatalf("/etc/default/keyboard inatteso:\n%s", string(kbdDef))
+	}
+	x11Conf, err := os.ReadFile(filepath.Join(tRoot, "etc/X11/xorg.conf.d/00-keyboard.conf"))
+	if err != nil || !strings.Contains(string(x11Conf), `Option "XkbVariant" "nodeadkeys"`) {
+		t.Fatalf("00-keyboard.conf privo di XkbVariant:\n%s", string(x11Conf))
+	}
+
+	// 4. Verifica ValidateNetworkPlan su input invalidi
+	badPlans := []*InstallPlan{
+		{NetType: "static", NetIface: "eth0", NetAddress: "999.1.1.1"},
+		{NetType: "static", NetIface: "eth0", NetAddress: "192.168.1.2", NetNetmask: "255.0.255.0"},
+		{NetType: "static", NetIface: "eth0", NetAddress: "192.168.1.2", NetGateway: "not-an-ip"},
+		{NetType: "static", NetIface: "eth0", NetAddress: "192.168.1.2", NetDNS: "bad-dns"},
+	}
+	for _, bp := range badPlans {
+		if err := ValidateNetworkPlan(bp); err == nil {
+			t.Fatalf("ValidateNetworkPlan doveva rifiutare %+v", bp)
+		}
 	}
 }

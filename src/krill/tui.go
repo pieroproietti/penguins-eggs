@@ -56,10 +56,20 @@ var (
 		"uk_UA.UTF-8", "ja_JP.UTF-8", "zh_CN.UTF-8",
 	}
 
+	krillKbdModels = []string{
+		"pc105", "pc104", "pc101", "pc102", "pc86",
+		"apple", "apple_laptop", "chromebook", "thinkpad",
+	}
+
 	krillKbdLayouts = []string{
 		"us", "it", "de", "fr", "es", "gb", "pt", "br", "latam", "ru",
 		"pl", "nl", "be", "ch", "at", "se", "no", "fi", "dk", "cz",
 		"sk", "hu", "ro", "tr", "gr", "ua", "jp",
+	}
+
+	krillKbdVariants = []string{
+		"default", "nodeadkeys", "dvorak", "colemak",
+		"intl", "altgr-intl", "mac", "winkeys",
 	}
 
 	krillTimezones = []struct {
@@ -72,7 +82,8 @@ var (
 		{"UTC", []string{"UTC"}},
 	}
 
-	krillSwapChoices = []string{"none", "small", "suspend", "file"}
+	krillSwapChoices        = []string{"none", "small", "suspend", "file"}
+	krillReplaceSwapChoices = []string{"none", "file"}
 )
 
 // BuildUnattendedPlan costruisce e valida un piano di installazione non interattivo
@@ -122,8 +133,8 @@ func BuildUnattendedPlan(opts KrillOptions) (*InstallPlan, SystemDefaults, error
 	if fsType == "" {
 		fsType = "ext4"
 	}
-	if !IsUEFI() && fsType != "ext4" {
-		return nil, defaults, fmt.Errorf("su sistemi BIOS Legacy è supportato solo il filesystem ext4 (richiesto: %s)", fsType)
+	if !IsUEFI() && fsType == "f2fs" {
+		return nil, defaults, fmt.Errorf("su sistemi BIOS Legacy il filesystem f2fs non è supportato (usa ext4, btrfs o xfs; richiesto: %s)", fsType)
 	}
 
 	swapChoice := strings.TrimSpace(opts.Swap)
@@ -181,6 +192,7 @@ func BuildUnattendedPlan(opts KrillOptions) (*InstallPlan, SystemDefaults, error
 		Zone:                defaults.Zone,
 		KbdModel:            defaults.KbdModel,
 		KbdLayout:           defaults.KbdLayout,
+		KbdVariant:          defaults.KbdVariant,
 		NetType:             "dhcp",
 		NetIface:            defaults.NetIface,
 		DistroID:            defaults.DistroID,
@@ -315,13 +327,20 @@ type krillModel struct {
 	zoneIdx   int
 
 	// Keyboard
-	kbdList []string
-	kbdIdx  int
+	kbdFocus       int // 0=Model, 1=Layout, 2=Variant
+	kbdModelList   []string
+	kbdModelIdx    int
+	kbdList        []string
+	kbdIdx         int
+	kbdVariantList []string
+	kbdVariantIdx  int
 
 	// Network
 	netStatic bool
-	netFocus  int               // 0=type, 1..5=iface,addr,mask,gw,dns
-	netInputs []textinput.Model // 0=iface, 1=addr, 2=mask, 3=gw, 4=dns
+	netFocus  int               // 0=method, 1=iface, 2..5=addr,mask,gw,dns
+	ifaceList []string          // interfacce di rete selezionabili
+	ifaceIdx  int               // indice in ifaceList
+	netInputs []textinput.Model // 0=addr, 1=mask, 2=gw, 3=dns
 
 	// Disk
 	diskFocus      int
@@ -339,6 +358,7 @@ type krillModel struct {
 	fsList         []string
 	fsIdx          int
 	swapIdx        int
+	replaceSwapIdx int
 
 	// Users
 	userFocus  int
@@ -448,7 +468,18 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 	}
 
 	langList := ensureInSlice(krillLanguages, defaults.Language)
+	kbdModelVal := orStr(defaults.KbdModel, "pc105")
+	kbdModelList := ensureInSlice(krillKbdModels, kbdModelVal)
 	kbdList := ensureInSlice(krillKbdLayouts, defaults.KbdLayout)
+	kbdVarVal := normalizeKbdVariantLabel(defaults.KbdVariant)
+	kbdVariantList := ensureInSlice(krillKbdVariants, kbdVarVal)
+
+	ifaceDefault := orStr(defaults.NetIface, "eth0")
+	baseIfaces := defaults.NetIfaces
+	if len(baseIfaces) == 0 {
+		baseIfaces = []string{ifaceDefault}
+	}
+	ifaceList := ensureInSlice(baseIfaces, ifaceDefault)
 
 	regIdx, znIdx := 0, 0
 	foundTZ := false
@@ -480,7 +511,7 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 	}
 
 	fsList := AvailableFilesystems()
-	if opts.FsType != "" && IsUEFI() {
+	if opts.FsType != "" && (IsUEFI() || opts.FsType != "f2fs") {
 		fsList = ensureInSlice(fsList, opts.FsType)
 	}
 	fsIdx := indexOfStr(fsList, orStr(opts.FsType, "ext4"))
@@ -511,34 +542,35 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 
 	userInputs := make([]textinput.Model, 5)
 	for i := range userInputs {
-		userInputs[i] = textinput.New()
-		userInputs[i].Prompt = ""
-		userInputs[i].CharLimit = 64
-		userInputs[i].Width = 32
+		userInputs[i] = newKrillTextInput(64, 28)
 	}
+	userInputs[userFieldFullname].Placeholder = "user full name"
 	userInputs[userFieldFullname].SetValue(fullname)
+	userInputs[userFieldLogin].Placeholder = "login username"
 	userInputs[userFieldLogin].SetValue(login)
 	userInputs[userFieldUserPass].EchoMode = textinput.EchoPassword
 	userInputs[userFieldUserPass].EchoCharacter = '*'
+	userInputs[userFieldUserPass].Placeholder = "required"
 	userInputs[userFieldUserPass].SetValue(userPass)
 	userInputs[userFieldRootPass].EchoMode = textinput.EchoPassword
 	userInputs[userFieldRootPass].EchoCharacter = '*'
 	userInputs[userFieldRootPass].Placeholder = "empty = same as user"
 	userInputs[userFieldRootPass].SetValue(opts.RootPass)
+	userInputs[userFieldHostname].Placeholder = "system hostname"
 	userInputs[userFieldHostname].SetValue(hostname)
 
-	netInputs := make([]textinput.Model, 5)
+	netInputs := make([]textinput.Model, 4)
 	for i := range netInputs {
-		netInputs[i] = textinput.New()
-		netInputs[i].Prompt = ""
-		netInputs[i].CharLimit = 42
-		netInputs[i].Width = 26
+		netInputs[i] = newKrillTextInput(42, 26)
 	}
-	netInputs[0].SetValue(orStr(defaults.NetIface, "eth0"))
-	netInputs[1].SetValue(defaults.NetAddress)
-	netInputs[2].SetValue(orStr(defaults.NetNetmask, "255.255.255.0"))
-	netInputs[3].SetValue(defaults.NetGateway)
-	netInputs[4].SetValue(orStr(defaults.NetDNS, "1.1.1.1"))
+	netInputs[0].Placeholder = "e.g. 192.168.1.50"
+	netInputs[0].SetValue(defaults.NetAddress)
+	netInputs[1].Placeholder = "255.255.255.0 or /24"
+	netInputs[1].SetValue(orStr(defaults.NetNetmask, "255.255.255.0"))
+	netInputs[2].Placeholder = "e.g. 192.168.1.1"
+	netInputs[2].SetValue(defaults.NetGateway)
+	netInputs[3].Placeholder = "e.g. 1.1.1.1"
+	netInputs[3].SetValue(orStr(defaults.NetDNS, "1.1.1.1"))
 
 	sp := spinner.New()
 	if isBasicTTY() {
@@ -569,8 +601,15 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 		langIdx:        indexOfStr(langList, defaults.Language),
 		regionIdx:      regIdx,
 		zoneIdx:        znIdx,
+		kbdFocus:       1,
+		kbdModelList:   kbdModelList,
+		kbdModelIdx:    indexOfStr(kbdModelList, kbdModelVal),
 		kbdList:        kbdList,
 		kbdIdx:         indexOfStr(kbdList, defaults.KbdLayout),
+		kbdVariantList: kbdVariantList,
+		kbdVariantIdx:  indexOfStr(kbdVariantList, kbdVarVal),
+		ifaceList:      ifaceList,
+		ifaceIdx:       indexOfStr(ifaceList, ifaceDefault),
 		netInputs:      netInputs,
 		storageModes:   storageModes,
 		storageModeIdx: 0,
@@ -582,8 +621,9 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 		fsList:         fsList,
 		fsIdx:          fsIdx,
 		swapIdx:        indexOfStr(krillSwapChoices, orStr(opts.Swap, "none")),
+		replaceSwapIdx: indexOfStr(krillReplaceSwapChoices, orStr(opts.Swap, "none")),
 		userInputs:     userInputs,
-		autologin:      true,
+		autologin:      opts.Autologin,
 		installMsg:     "Preparing installation...",
 		spinner:        sp,
 		progress:       prog,
@@ -707,7 +747,7 @@ func (m krillModel) updateWelcome(key string) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "left", "h":
 		m.langIdx = wrapIdx(m.langIdx-1, len(m.langList))
-	case "right", "l":
+	case "right", "l", " ":
 		m.langIdx = wrapIdx(m.langIdx+1, len(m.langList))
 	case "enter":
 		m.state = stateLocation
@@ -720,18 +760,18 @@ func (m krillModel) updateLocation(key string) (tea.Model, tea.Cmd) {
 	switch key {
 	case "esc":
 		m.state = stateWelcome
-	case "up", "shift+tab":
+	case "up", "shift+tab", "k":
 		m.locFocus = wrapIdx(m.locFocus-1, 2)
-	case "down", "tab":
+	case "down", "tab", "j":
 		m.locFocus = wrapIdx(m.locFocus+1, 2)
-	case "left":
+	case "left", "h":
 		if m.locFocus == 0 {
 			m.regionIdx = wrapIdx(m.regionIdx-1, len(krillTimezones))
 			m.zoneIdx = 0
 		} else {
 			m.zoneIdx = wrapIdx(m.zoneIdx-1, len(krillTimezones[m.regionIdx].Zones))
 		}
-	case "right":
+	case "right", "l", " ":
 		if m.locFocus == 0 {
 			m.regionIdx = wrapIdx(m.regionIdx+1, len(krillTimezones))
 			m.zoneIdx = 0
@@ -748,10 +788,14 @@ func (m krillModel) updateKeyboard(key string) (tea.Model, tea.Cmd) {
 	switch key {
 	case "esc":
 		m.state = stateLocation
+	case "up", "shift+tab", "k":
+		m.kbdFocus = wrapIdx(m.kbdFocus-1, 3)
+	case "down", "tab", "j":
+		m.kbdFocus = wrapIdx(m.kbdFocus+1, 3)
 	case "left", "h":
-		m.kbdIdx = wrapIdx(m.kbdIdx-1, len(m.kbdList))
-	case "right", "l":
-		m.kbdIdx = wrapIdx(m.kbdIdx+1, len(m.kbdList))
+		m.cycleKeyboardValue(-1)
+	case "right", "l", " ":
+		m.cycleKeyboardValue(1)
 	case "enter":
 		m.state = stateNetwork
 		m.netFocus = 0
@@ -760,27 +804,59 @@ func (m krillModel) updateKeyboard(key string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *krillModel) cycleKeyboardValue(delta int) {
+	switch m.kbdFocus {
+	case 0:
+		m.kbdModelIdx = wrapIdx(m.kbdModelIdx+delta, len(m.kbdModelList))
+	case 1:
+		m.kbdIdx = wrapIdx(m.kbdIdx+delta, len(m.kbdList))
+	case 2:
+		m.kbdVariantIdx = wrapIdx(m.kbdVariantIdx+delta, len(m.kbdVariantList))
+	}
+}
+
 func (m *krillModel) blurNetInputs() {
 	for i := range m.netInputs {
 		m.netInputs[i].Blur()
 	}
 }
 
-func (m *krillModel) focusNetField(idx int) tea.Cmd {
-	maxFields := 1
+func (m krillModel) netFieldCount() int {
 	if m.netStatic {
-		maxFields = 6
+		return 2 + len(m.netInputs) // 0=method, 1=iface, 2..5=addr,mask,gw,dns
 	}
-	m.netFocus = wrapIdx(idx, maxFields)
+	return 2 // 0=method, 1=iface
+}
+
+func (m *krillModel) focusNetField(idx int) tea.Cmd {
+	m.netFocus = wrapIdx(idx, m.netFieldCount())
 	m.blurNetInputs()
-	if m.netFocus >= 1 && m.netFocus-1 < len(m.netInputs) {
-		return m.netInputs[m.netFocus-1].Focus()
+	if m.netStatic && m.netFocus >= 2 && m.netFocus-2 < len(m.netInputs) {
+		m.netInputs[m.netFocus-2].CursorEnd()
+		return m.netInputs[m.netFocus-2].Focus()
 	}
 	return nil
 }
 
+func (m krillModel) networkPlanPreview() *InstallPlan {
+	netType := "dhcp"
+	if m.netStatic {
+		netType = "static"
+	}
+	return &InstallPlan{
+		NetType:    netType,
+		NetIface:   m.ifaceList[m.ifaceIdx],
+		NetAddress: strings.TrimSpace(m.netInputs[0].Value()),
+		NetNetmask: strings.TrimSpace(m.netInputs[1].Value()),
+		NetGateway: strings.TrimSpace(m.netInputs[2].Value()),
+		NetDNS:     strings.TrimSpace(m.netInputs[3].Value()),
+	}
+}
+
 func (m krillModel) updateNetwork(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+	isText := m.netStatic && m.netFocus >= 2
+
 	switch key {
 	case "esc":
 		m.blurNetInputs()
@@ -790,14 +866,13 @@ func (m krillModel) updateNetwork(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.focusNetField(m.netFocus - 1)
 	case "down", "tab":
 		return m, m.focusNetField(m.netFocus + 1)
-	case "left", "right":
-		if m.netFocus == 0 {
-			m.netStatic = !m.netStatic
-			return m, nil
-		}
 	case "enter":
-		if m.netStatic && m.netFocus < 5 {
-			return m, m.focusNetField(m.netFocus + 1)
+		if err := ValidateNetworkPlan(m.networkPlanPreview()); err != nil {
+			m.errMsg = err.Error()
+			if m.netStatic && strings.TrimSpace(m.netInputs[0].Value()) == "" {
+				return m, m.focusNetField(2)
+			}
+			return m, nil
 		}
 		m.blurNetInputs()
 		m.state = stateDisk
@@ -805,9 +880,33 @@ func (m krillModel) updateNetwork(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if m.netStatic && m.netFocus >= 1 && m.netFocus-1 < len(m.netInputs) {
+	if !isText {
+		switch key {
+		case "k":
+			return m, m.focusNetField(m.netFocus - 1)
+		case "j":
+			return m, m.focusNetField(m.netFocus + 1)
+		case "left", "h":
+			if m.netFocus == 0 {
+				m.netStatic = !m.netStatic
+			} else if m.netFocus == 1 {
+				m.ifaceIdx = wrapIdx(m.ifaceIdx-1, len(m.ifaceList))
+			}
+			return m, nil
+		case "right", "l", " ":
+			if m.netFocus == 0 {
+				m.netStatic = !m.netStatic
+			} else if m.netFocus == 1 {
+				m.ifaceIdx = wrapIdx(m.ifaceIdx+1, len(m.ifaceList))
+			}
+			return m, nil
+		}
+		return m, nil
+	}
+
+	if m.netFocus-2 < len(m.netInputs) {
 		var cmd tea.Cmd
-		m.netInputs[m.netFocus-1], cmd = m.netInputs[m.netFocus-1].Update(msg)
+		m.netInputs[m.netFocus-2], cmd = m.netInputs[m.netFocus-2].Update(msg)
 		return m, cmd
 	}
 	return m, nil
@@ -818,9 +917,9 @@ func (m krillModel) diskFieldCount() int {
 		return 4 // Mode, Device, Filesystem, Swap
 	}
 	if IsUEFI() && runtime.GOARCH != "riscv64" {
-		return 5 // Mode, RootPart, EFI, Home, Filesystem
+		return 6 // Mode, RootPart, EFI, Home, Filesystem, Swap
 	}
-	return 4 // Mode, RootPart, Home, Filesystem
+	return 5 // Mode, RootPart, Home, Filesystem, Swap
 }
 
 func (m krillModel) updateDisk(key string) (tea.Model, tea.Cmd) {
@@ -828,17 +927,16 @@ func (m krillModel) updateDisk(key string) (tea.Model, tea.Cmd) {
 	case "esc":
 		m.state = stateNetwork
 		m.netFocus = 0
+		m.blurNetInputs()
 		return m, nil
-	case "up", "shift+tab":
+	case "up", "shift+tab", "k":
 		m.diskFocus = wrapIdx(m.diskFocus-1, m.diskFieldCount())
-	case "down", "tab":
+	case "down", "tab", "j":
 		m.diskFocus = wrapIdx(m.diskFocus+1, m.diskFieldCount())
-	case "left", "right":
-		delta := 1
-		if key == "left" {
-			delta = -1
-		}
-		m.cycleDiskValue(delta)
+	case "left", "h":
+		m.cycleDiskValue(-1)
+	case "right", "l", " ":
+		m.cycleDiskValue(1)
 	case "enter":
 		m.state = stateUsers
 		return m, m.enterUsersScreen()
@@ -875,6 +973,8 @@ func (m *krillModel) cycleDiskValue(delta int) {
 			m.homeIdx = wrapIdx(m.homeIdx+delta, len(m.homeChoices))
 		case 4:
 			m.fsIdx = wrapIdx(m.fsIdx+delta, len(m.fsList))
+		case 5:
+			m.replaceSwapIdx = wrapIdx(m.replaceSwapIdx+delta, len(krillReplaceSwapChoices))
 		}
 	} else {
 		switch m.diskFocus {
@@ -885,6 +985,8 @@ func (m *krillModel) cycleDiskValue(delta int) {
 			m.homeIdx = wrapIdx(m.homeIdx+delta, len(m.homeChoices))
 		case 3:
 			m.fsIdx = wrapIdx(m.fsIdx+delta, len(m.fsList))
+		case 4:
+			m.replaceSwapIdx = wrapIdx(m.replaceSwapIdx+delta, len(krillReplaceSwapChoices))
 		}
 	}
 }
@@ -895,9 +997,11 @@ func (m *krillModel) enterUsersScreen() tea.Cmd {
 	}
 	if m.meta.Mode != sys.ModeStandard {
 		m.userFocus = userFieldHostname
+		m.userInputs[userFieldHostname].CursorEnd()
 		return m.userInputs[userFieldHostname].Focus()
 	}
 	m.userFocus = userFieldFullname
+	m.userInputs[userFieldFullname].CursorEnd()
 	return m.userInputs[userFieldFullname].Focus()
 }
 
@@ -907,10 +1011,12 @@ func (m *krillModel) focusUserField(idx int) tea.Cmd {
 	}
 	if m.meta.Mode != sys.ModeStandard {
 		m.userFocus = userFieldHostname
+		m.userInputs[userFieldHostname].CursorEnd()
 		return m.userInputs[userFieldHostname].Focus()
 	}
 	m.userFocus = wrapIdx(idx, userFieldCount)
 	if m.userFocus < len(m.userInputs) {
+		m.userInputs[m.userFocus].CursorEnd()
 		return m.userInputs[m.userFocus].Focus()
 	}
 	return nil
@@ -935,9 +1041,6 @@ func (m krillModel) updateUsers(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	case "enter":
-		if m.meta.Mode == sys.ModeStandard && m.userFocus < userFieldAutologin {
-			return m, m.focusUserField(m.userFocus + 1)
-		}
 		if _, err := m.buildPlan(); err != nil {
 			m.errMsg = err.Error()
 			return m, nil
@@ -1022,6 +1125,13 @@ func waitKrillInstall(ch chan tea.Msg) tea.Cmd {
 	}
 }
 
+func (m krillModel) selectedSwapChoice() string {
+	if m.isEraseMode() {
+		return krillSwapChoices[m.swapIdx]
+	}
+	return krillReplaceSwapChoices[m.replaceSwapIdx]
+}
+
 func (m krillModel) buildPlan() (*InstallPlan, error) {
 	netType := "dhcp"
 	if m.netStatic {
@@ -1031,7 +1141,7 @@ func (m krillModel) buildPlan() (*InstallPlan, error) {
 	plan := &InstallPlan{
 		TableType:           DefaultTableType(),
 		FsType:              m.fsList[m.fsIdx],
-		Swap:                krillSwapChoices[m.swapIdx],
+		Swap:                m.selectedSwapChoice(),
 		UnpackSource:        m.squashPath,
 		LiveMeta:            m.meta,
 		Fullname:            strings.TrimSpace(m.userInputs[userFieldFullname].Value()),
@@ -1044,14 +1154,15 @@ func (m krillModel) buildPlan() (*InstallPlan, error) {
 		Language:            m.langList[m.langIdx],
 		Region:              krillTimezones[m.regionIdx].Region,
 		Zone:                krillTimezones[m.regionIdx].Zones[m.zoneIdx],
-		KbdModel:            m.defaults.KbdModel,
+		KbdModel:            m.kbdModelList[m.kbdModelIdx],
 		KbdLayout:           m.kbdList[m.kbdIdx],
+		KbdVariant:          planKbdVariantValue(m.kbdVariantList[m.kbdVariantIdx]),
 		NetType:             netType,
-		NetIface:            strings.TrimSpace(m.netInputs[0].Value()),
-		NetAddress:          strings.TrimSpace(m.netInputs[1].Value()),
-		NetNetmask:          strings.TrimSpace(m.netInputs[2].Value()),
-		NetGateway:          strings.TrimSpace(m.netInputs[3].Value()),
-		NetDNS:              strings.TrimSpace(m.netInputs[4].Value()),
+		NetIface:            m.ifaceList[m.ifaceIdx],
+		NetAddress:          strings.TrimSpace(m.netInputs[0].Value()),
+		NetNetmask:          strings.TrimSpace(m.netInputs[1].Value()),
+		NetGateway:          strings.TrimSpace(m.netInputs[2].Value()),
+		NetDNS:              strings.TrimSpace(m.netInputs[3].Value()),
 		DistroID:            m.defaults.DistroID,
 		PkgManagerName:      m.pkgMgr,
 		InitramfsDriverName: m.initDrv,
@@ -1129,28 +1240,44 @@ func (m krillModel) View() string {
 	}
 	winStyle := lipgloss.NewStyle().
 		Border(border).
-		Height(13).
+		Height(14).
 		Padding(0, 1).
 		Width(m.windowWidth())
 
 	mainWindow := winStyle.Render(inside)
 	finalView := lipgloss.JoinVertical(lipgloss.Center, title, mainWindow)
 
-	var footer string
-	switch {
-	case m.state == stateSummary:
-		footer = "←/→ select option | Enter: confirm | Esc: back | Ctrl+C: quit"
-	case m.state != stateInstall:
-		footer = "Enter: continue | Esc: back | Ctrl+C: quit"
-	case !m.installDone:
-		footer = "Installation in progress — please wait and do not power off."
-	case m.installErr == nil && m.restartEnabled:
-		footer = "Space: toggle restart now | Enter: finish"
-	default:
-		footer = "Press Enter to finish."
-	}
-
+	footer := m.renderFooter()
 	return "\n" + finalView + "\n\n" + krillDim.Render(footer) + "\n"
+}
+
+func (m krillModel) renderFooter() string {
+	switch m.state {
+	case stateWelcome:
+		return "←/→/Space: language | Enter: next step | Esc/Ctrl+C: quit"
+	case stateLocation, stateKeyboard, stateDisk:
+		return "↑/↓/Tab: select field | ←/→/Space: change value | Enter: next step | Esc: back"
+	case stateNetwork:
+		if m.netStatic && m.netFocus >= 2 {
+			return "↑/↓/Tab: select field | type/Backspace: edit | Enter: next step | Esc: back"
+		}
+		return "↑/↓/Tab: select field | ←/→/Space: change value | Enter: next step | Esc: back"
+	case stateUsers:
+		if m.meta.Mode == sys.ModeStandard && m.userFocus == userFieldAutologin {
+			return "↑/↓/Tab: select field | Space: toggle autologin | Enter: next step | Esc: back"
+		}
+		return "↑/↓/Tab: select field | type/Backspace: edit | Enter: next step | Esc: back"
+	case stateSummary:
+		return "←/→/Tab: select No/YES | Enter: confirm | Esc: back | Ctrl+C: quit"
+	default:
+		if !m.installDone {
+			return "Installation in progress — please wait and do not power off."
+		}
+		if m.installErr == nil && m.restartEnabled {
+			return "Space: toggle restart now | Enter: finish"
+		}
+		return "Press Enter to finish."
+	}
 }
 
 func (m krillModel) renderSteps(current int) string {
@@ -1172,20 +1299,75 @@ func (m krillModel) renderSteps(current int) string {
 	return lipgloss.JoinVertical(lipgloss.Left, tabs, rule)
 }
 
-func (m krillModel) selectorRow(active bool, width int, label, value string) string {
+func krillArrow() string {
+	if isBasicTTY() {
+		return "> "
+	}
+	return "→ "
+}
+
+func (m krillModel) selectorRow(active bool, optionCount int, width int, label, value string) string {
 	marker := "  "
 	if active {
-		if isBasicTTY() {
-			marker = krillCyan.Render("> ")
-		} else {
-			marker = krillCyan.Render("→ ")
+		marker = krillCyan.Render(krillArrow())
+	}
+	if optionCount <= 1 {
+		valRendered := krillCyan.Render(value)
+		if active {
+			valRendered = krillCyan.Bold(true).Render(value)
 		}
+		return fmt.Sprintf("%s%-*s: %s %s", marker, width, label, valRendered, krillDim.Render("(only option)"))
 	}
 	lBrace, rBrace := "‹ ", " ›"
 	if isBasicTTY() {
 		lBrace, rBrace = "< ", " >"
 	}
-	return fmt.Sprintf("%s%-*s: %s", marker, width, label, krillCyan.Render(lBrace+value+rBrace))
+	if active {
+		return fmt.Sprintf("%s%-*s: %s", marker, width, label, krillCyan.Bold(true).Render(lBrace+value+rBrace))
+	}
+	return fmt.Sprintf("%s%-*s: %s%s%s", marker, width, label, krillDim.Render(lBrace), krillCyan.Render(value), krillDim.Render(rBrace))
+}
+
+func (m krillModel) inputRow(active bool, labelWidth, boxWidth int, label string, ti textinput.Model) string {
+	marker := "  "
+	if active {
+		marker = krillCyan.Render(krillArrow())
+		rendered := ti.View()
+		pad := boxWidth - lipgloss.Width(rendered)
+		if pad < 0 {
+			pad = 0
+		}
+		return fmt.Sprintf("%s%-*s: %s%s%s%s",
+			marker, labelWidth, label,
+			krillCyan.Bold(true).Render("[ "),
+			rendered,
+			strings.Repeat(" ", pad),
+			krillCyan.Bold(true).Render(" ]"),
+		)
+	}
+
+	var inner string
+	rawVal := ti.Value()
+	switch {
+	case rawVal == "":
+		inner = krillDim.Render(truncateRunes(ti.Placeholder, boxWidth))
+	case ti.EchoMode == textinput.EchoPassword:
+		masked := strings.Repeat(string(ti.EchoCharacter), utf8.RuneCountInString(rawVal))
+		inner = krillCyan.Render(truncateRunes(masked, boxWidth))
+	default:
+		inner = krillCyan.Render(truncateRunes(rawVal, boxWidth))
+	}
+	pad := boxWidth - lipgloss.Width(inner)
+	if pad < 0 {
+		pad = 0
+	}
+	return fmt.Sprintf("%s%-*s: %s%s%s%s",
+		marker, labelWidth, label,
+		krillDim.Render("[ "),
+		inner,
+		strings.Repeat(" ", pad),
+		krillDim.Render(" ]"),
+	)
 }
 
 func (m krillModel) viewWelcome() string {
@@ -1202,8 +1384,8 @@ func (m krillModel) viewWelcome() string {
 		krillCyan.Render(firmwareLabel()),
 		DefaultTableType(),
 	)
-	langRow := m.selectorRow(true, 10, "Language", m.langList[m.langIdx])
-	help := krillDim.Render("\n←/→ change language")
+	langRow := m.selectorRow(true, len(m.langList), 10, "Language", m.langList[m.langIdx])
+	help := krillDim.Render("\n←/→ change language | Enter: continue with selected language")
 
 	mainContent := lipgloss.JoinVertical(lipgloss.Left, welcomeText, installingText, langRow, help)
 	return lipgloss.JoinVertical(lipgloss.Left, stepsView, "", mainContent)
@@ -1212,11 +1394,12 @@ func (m krillModel) viewWelcome() string {
 func (m krillModel) viewLocation() string {
 	stepsView := m.renderSteps(1)
 	region := krillTimezones[m.regionIdx].Region
-	zone := krillTimezones[m.regionIdx].Zones[m.zoneIdx]
+	zones := krillTimezones[m.regionIdx].Zones
+	zone := zones[m.zoneIdx]
 
-	row1 := m.selectorRow(m.locFocus == 0, 10, "Region", region)
-	row2 := m.selectorRow(m.locFocus == 1, 10, "Zone", zone)
-	help := krillDim.Render("\n↑/↓ select field | ←/→ change value")
+	row1 := m.selectorRow(m.locFocus == 0, len(krillTimezones), 10, "Region", region)
+	row2 := m.selectorRow(m.locFocus == 1, len(zones), 10, "Zone", zone)
+	help := krillDim.Render("\n↑/↓/Tab select field | ←/→ change value | Enter: next step")
 
 	mainContent := lipgloss.JoinVertical(lipgloss.Left, row1, row2, help)
 	return lipgloss.JoinVertical(lipgloss.Left, stepsView, "", mainContent)
@@ -1224,11 +1407,12 @@ func (m krillModel) viewLocation() string {
 
 func (m krillModel) viewKeyboard() string {
 	stepsView := m.renderSteps(2)
-	modelTxt := fmt.Sprintf("  %-10s: %s", "Model", krillCyan.Render(orStr(m.defaults.KbdModel, "pc105")))
-	layoutRow := m.selectorRow(true, 10, "Layout", m.kbdList[m.kbdIdx])
-	help := krillDim.Render("\n←/→ change layout ('us' is the safe default)")
+	rowModel := m.selectorRow(m.kbdFocus == 0, len(m.kbdModelList), 10, "Model", m.kbdModelList[m.kbdModelIdx])
+	rowLayout := m.selectorRow(m.kbdFocus == 1, len(m.kbdList), 10, "Layout", m.kbdList[m.kbdIdx])
+	rowVariant := m.selectorRow(m.kbdFocus == 2, len(m.kbdVariantList), 10, "Variant", m.kbdVariantList[m.kbdVariantIdx])
+	help := krillDim.Render("\n↑/↓/Tab select field | ←/→ change value | Enter: next step")
 
-	mainContent := lipgloss.JoinVertical(lipgloss.Left, modelTxt, layoutRow, help)
+	mainContent := lipgloss.JoinVertical(lipgloss.Left, rowModel, rowLayout, rowVariant, help)
 	return lipgloss.JoinVertical(lipgloss.Left, stepsView, "", mainContent)
 }
 
@@ -1241,29 +1425,23 @@ func (m krillModel) viewNetwork() string {
 	}
 
 	var rows []string
-	rows = append(rows, m.selectorRow(m.netFocus == 0, 12, "IPv4 method", typeVal))
+	rows = append(rows,
+		m.selectorRow(m.netFocus == 0, 2, 12, "IPv4 method", typeVal),
+		m.selectorRow(m.netFocus == 1, len(m.ifaceList), 12, "Interface", m.ifaceList[m.ifaceIdx]),
+	)
 
 	if m.netStatic {
-		labels := []string{"Interface", "IP address", "Netmask", "Gateway", "DNS"}
+		labels := []string{"IP address", "Netmask", "Gateway", "DNS"}
 		for i, lbl := range labels {
-			marker := "  "
-			if m.netFocus == i+1 {
-				if isBasicTTY() {
-					marker = krillCyan.Render("> ")
-				} else {
-					marker = krillCyan.Render("→ ")
-				}
-			}
-			rows = append(rows, fmt.Sprintf("%s%-12s: %s", marker, lbl, m.netInputs[i].View()))
+			rows = append(rows, m.inputRow(m.netFocus == i+2, 12, 26, lbl, m.netInputs[i]))
 		}
-		rows = append(rows, krillDim.Render("\n↑/↓ move between fields | type to edit"))
+		rows = append(rows, krillDim.Render("\n↑/↓/Tab move between fields | type to edit | Enter: next step"))
 	} else {
 		rows = append(rows,
-			fmt.Sprintf("  %-12s: %s", "Interface", krillGreen.Render(orStr(m.defaults.NetIface, "eth0"))),
-			fmt.Sprintf("  %-12s: %s", "Live IP", krillGreen.Render(orStr(m.defaults.NetAddress, "dhcp (auto)"))),
-			fmt.Sprintf("  %-12s: %s", "DNS", krillGreen.Render(orStr(m.defaults.NetDNS, "auto"))),
-			krillDim.Render("\nDetected from the live system: the installed system will use DHCP."),
-			krillDim.Render("←/→ on 'IPv4 method' to configure a static IPv4 address."),
+			"",
+			fmt.Sprintf("  %-12s: %s", "Live IPv4", krillGreen.Render(orStr(m.defaults.NetAddress, "dhcp (auto)"))),
+			fmt.Sprintf("  %-12s: %s", "Live DNS", krillGreen.Render(orStr(m.defaults.NetDNS, "auto"))),
+			krillDim.Render("\nInstalled system will use automatic DHCP. Switch 'IPv4 method' with ←/→ for static IP."),
 		)
 	}
 
@@ -1275,31 +1453,32 @@ func (m krillModel) viewDisk() string {
 	stepsView := m.renderSteps(4)
 
 	var rows []string
-	rows = append(rows, fmt.Sprintf("  Firmware: %s (partition table: %s)", krillCyan.Render(firmwareLabel()), krillCyan.Render(DefaultTableType())), "")
-	rows = append(rows, m.selectorRow(m.diskFocus == 0, 22, "Installation mode", m.storageModes[m.storageModeIdx]))
+	rows = append(rows, fmt.Sprintf("  Firmware: %s (partition table: %s)", krillCyan.Render(firmwareLabel()), krillCyan.Render(DefaultTableType())))
+	rows = append(rows, m.selectorRow(m.diskFocus == 0, len(m.storageModes), 22, "Installation mode", m.storageModes[m.storageModeIdx]))
 
 	if m.isEraseMode() {
 		d := m.disks[m.diskIdx]
 		rows = append(rows,
-			m.selectorRow(m.diskFocus == 1, 22, "Installation device", d.Label()),
-			m.selectorRow(m.diskFocus == 2, 22, "Filesystem", m.fsList[m.fsIdx]),
-			m.selectorRow(m.diskFocus == 3, 22, "User swap choice", krillSwapChoices[m.swapIdx]),
-			krillDim.Render("\n↑/↓ select field | ←/→ change value"),
+			m.selectorRow(m.diskFocus == 1, len(m.disks), 22, "Installation device", d.Label()),
+			m.selectorRow(m.diskFocus == 2, len(m.fsList), 22, "Filesystem", m.fsList[m.fsIdx]),
+			m.selectorRow(m.diskFocus == 3, len(krillSwapChoices), 22, "User swap choice", krillSwapChoices[m.swapIdx]),
+			krillDim.Render("\n↑/↓/Tab select field | ←/→ change value | Enter: next step"),
 			krillRedBanner.Render(fmt.Sprintf(" (*) WARNING: ALL DATA ON %s (%s) WILL BE ERASED! ", d.Path, d.Size)),
 		)
 	} else {
 		rp := m.rootParts[m.rootPartIdx]
-		rows = append(rows, m.selectorRow(m.diskFocus == 1, 22, "Target partition (/)", rp.DisplayString()))
+		rows = append(rows, m.selectorRow(m.diskFocus == 1, len(m.rootParts), 22, "Target partition (/)", rp.DisplayString()))
 		nextIdx := 2
 		if IsUEFI() && runtime.GOARCH != "riscv64" {
 			ep := m.efiParts[m.efiPartIdx]
-			rows = append(rows, m.selectorRow(m.diskFocus == nextIdx, 22, "ESP (/boot/efi)", ep.DisplayString()))
+			rows = append(rows, m.selectorRow(m.diskFocus == nextIdx, len(m.efiParts), 22, "ESP (/boot/efi)", ep.DisplayString()))
 			nextIdx++
 		}
 		rows = append(rows,
-			m.selectorRow(m.diskFocus == nextIdx, 22, "Home partition (/home)", m.homeChoices[m.homeIdx]),
-			m.selectorRow(m.diskFocus == nextIdx+1, 22, "Root filesystem", m.fsList[m.fsIdx]),
-			krillDim.Render("\n↑/↓ select field | ←/→ change value"),
+			m.selectorRow(m.diskFocus == nextIdx, len(m.homeChoices), 22, "Home partition (/home)", m.homeChoices[m.homeIdx]),
+			m.selectorRow(m.diskFocus == nextIdx+1, len(m.fsList), 22, "Root filesystem", m.fsList[m.fsIdx]),
+			m.selectorRow(m.diskFocus == nextIdx+2, len(krillReplaceSwapChoices), 22, "User swap choice", krillReplaceSwapChoices[m.replaceSwapIdx]),
+			krillDim.Render("\n↑/↓/Tab select field | ←/→ change value | Enter: next step"),
 			krillOrangeWarn.Render(fmt.Sprintf("(*) Only Root partition %s will be FORMATTED (%s); other partitions are preserved.", rp.Path, m.fsList[m.fsIdx])),
 		)
 	}
@@ -1310,18 +1489,14 @@ func (m krillModel) viewDisk() string {
 
 func (m krillModel) viewUsers() string {
 	stepsView := m.renderSteps(5)
-
-	arrow := "→ "
-	if isBasicTTY() {
-		arrow = "> "
-	}
+	arrow := krillArrow()
 
 	if m.meta.Mode != sys.ModeStandard {
 		rows := []string{
 			fmt.Sprintf("Live image in %s mode: existing user accounts and /home will be preserved.", krillGreen.Render(string(m.meta.Mode))),
 			"",
-			fmt.Sprintf("%s%-14s: %s", krillCyan.Render(arrow), "Hostname", m.userInputs[userFieldHostname].View()),
-			krillDim.Render("\nType to edit hostname | Enter: continue to Summary"),
+			m.inputRow(true, 14, 28, "Hostname", m.userInputs[userFieldHostname]),
+			krillDim.Render("\nType to edit hostname | Enter: next step"),
 		}
 		mainContent := lipgloss.JoinVertical(lipgloss.Left, rows...)
 		return lipgloss.JoinVertical(lipgloss.Left, stepsView, "", mainContent)
@@ -1330,11 +1505,7 @@ func (m krillModel) viewUsers() string {
 	labels := []string{"Full name", "Login", "User password", "Root password", "Hostname"}
 	var rows []string
 	for i, label := range labels {
-		marker := "  "
-		if m.userFocus == i {
-			marker = krillCyan.Render(arrow)
-		}
-		rows = append(rows, fmt.Sprintf("%s%-14s: %s", marker, label, m.userInputs[i].View()))
+		rows = append(rows, m.inputRow(m.userFocus == i, 14, 28, label, m.userInputs[i]))
 	}
 
 	checkbox := "[ ]"
@@ -1342,11 +1513,13 @@ func (m krillModel) viewUsers() string {
 		checkbox = "[x]"
 	}
 	autoMarker := "  "
+	boxRendered := krillCyan.Render(checkbox)
 	if m.userFocus == userFieldAutologin {
 		autoMarker = krillCyan.Render(arrow)
+		boxRendered = krillCyan.Bold(true).Render(checkbox)
 	}
-	rows = append(rows, fmt.Sprintf("%s%s autologin (space to toggle)", autoMarker, krillCyan.Render(checkbox)))
-	rows = append(rows, krillDim.Render("\n↑/↓ move between fields | type to edit"))
+	rows = append(rows, fmt.Sprintf("%s%-14s: %s %s", autoMarker, "Autologin", boxRendered, krillDim.Render("(Space to toggle)")))
+	rows = append(rows, krillDim.Render("\n↑/↓/Tab select field | type/Backspace to edit | Enter: next step"))
 
 	mainContent := lipgloss.JoinVertical(lipgloss.Left, rows...)
 	return lipgloss.JoinVertical(lipgloss.Left, stepsView, "", mainContent)
@@ -1375,20 +1548,28 @@ func (m krillModel) viewSummary() string {
 			krillGreen.Render(string(m.meta.Mode)),
 			krillGreen.Render(hostname))
 	}
+
+	kbdDesc := m.kbdList[m.kbdIdx]
+	if v := planKbdVariantValue(m.kbdVariantList[m.kbdVariantIdx]); v != "" {
+		kbdDesc += "/" + v
+	}
+	if mdl := m.kbdModelList[m.kbdModelIdx]; mdl != "" && mdl != "pc105" {
+		kbdDesc += " (" + mdl + ")"
+	}
 	row3 := fmt.Sprintf("Locale:  %s · timezone %s/%s · keyboard %s",
 		krillGreen.Render(m.langList[m.langIdx]),
 		krillGreen.Render(krillTimezones[m.regionIdx].Region),
 		krillGreen.Render(krillTimezones[m.regionIdx].Zones[m.zoneIdx]),
-		krillGreen.Render(m.kbdList[m.kbdIdx]))
+		krillGreen.Render(kbdDesc))
 
-	netDesc := "dhcp"
+	netDesc := "dhcp (" + m.ifaceList[m.ifaceIdx] + ")"
 	if m.netStatic {
-		netDesc = "static " + strings.TrimSpace(m.netInputs[1].Value())
+		netDesc = "static " + strings.TrimSpace(m.netInputs[0].Value()) + " (" + m.ifaceList[m.ifaceIdx] + ")"
 	}
 	row4 := fmt.Sprintf("Storage: %s · fs %s · swap %s · network %s",
 		krillGreen.Render(m.storageModes[m.storageModeIdx]),
 		krillGreen.Render(m.fsList[m.fsIdx]),
-		krillGreen.Render(krillSwapChoices[m.swapIdx]),
+		krillGreen.Render(m.selectedSwapChoice()),
 		krillGreen.Render(netDesc))
 
 	var warnBox string
@@ -1406,17 +1587,14 @@ func (m krillModel) viewSummary() string {
 		warnBox = krillRedBanner.Render(fmt.Sprintf(" WARNING: PARTITION %s WILL BE FORMATTED (%s)!%s ", rp.Path, m.fsList[m.fsIdx], homeNote))
 	}
 
-	arrow := "→ "
-	if isBasicTTY() {
-		arrow = "> "
-	}
+	arrow := krillArrow()
 
 	var noOpt, yesOpt string
 	if m.confirmChoice == 0 {
-		noOpt = krillCyan.Bold(true).Render(arrow + "[ No, cancel and go back ]")
+		noOpt = krillCyan.Bold(true).Render(arrow + "[ No, review settings ]")
 		yesOpt = krillDim.Render("  " + yesText)
 	} else {
-		noOpt = krillDim.Render("  [ No, cancel and go back ]")
+		noOpt = krillDim.Render("  [ No, review settings ]")
 		yesOpt = krillRedBanner.Render(" " + arrow + yesText + " ")
 	}
 	optsRow := fmt.Sprintf("%s    %s", noOpt, yesOpt)
@@ -1527,6 +1705,44 @@ func indexOfStr(list []string, target string) int {
 		}
 	}
 	return 0
+}
+
+func newKrillTextInput(charLimit, width int) textinput.Model {
+	ti := textinput.New()
+	ti.Prompt = ""
+	ti.CharLimit = charLimit
+	ti.Width = width
+	ti.PlaceholderStyle = krillDim
+	ti.TextStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFFFFF")).Bold(true)
+	ti.Cursor.Style = lipgloss.NewStyle().Reverse(true).Bold(true)
+	return ti
+}
+
+func normalizeKbdVariantLabel(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" || v == "(default)" {
+		return "default"
+	}
+	return v
+}
+
+func planKbdVariantValue(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" || v == "default" || v == "(default)" {
+		return ""
+	}
+	return v
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:maxRunes])
 }
 
 func orStr(v, fallback string) string {

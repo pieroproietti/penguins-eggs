@@ -76,8 +76,10 @@ type SystemDefaults struct {
 	Zone        string
 	KbdModel    string
 	KbdLayout   string
+	KbdVariant  string
 	UserGroups  []string
 	AdminGroup  string
+	NetIfaces   []string
 	NetIface    string
 	NetAddress  string
 	NetNetmask  string
@@ -100,12 +102,12 @@ func DefaultTableType() string {
 }
 
 // AvailableFilesystems restituisce i filesystem formattabili sul sistema corrente.
-// Su BIOS (msdos) limita a ext4 per massima compatibilità con l'embedding MBR di GRUB.
+// Su BIOS Legacy (msdos) abilita ext4, btrfs e xfs (supportati da GRUB i386-pc), escludendo f2fs.
 func AvailableFilesystems() []string {
-	if !IsUEFI() {
-		return []string{"ext4"}
+	candidates := []string{"ext4", "btrfs", "xfs"}
+	if IsUEFI() {
+		candidates = append(candidates, "f2fs")
 	}
-	candidates := []string{"ext4", "btrfs", "xfs", "f2fs"}
 	var avail []string
 	for _, fs := range candidates {
 		if _, err := lookupSystemBin("mkfs." + fs); err == nil {
@@ -477,6 +479,11 @@ func DetectSystemDefaults(liveUser string) SystemDefaults {
 					v = v[:comma]
 				}
 				d.KbdLayout = v
+			case "XKBVARIANT":
+				if comma := strings.IndexByte(v, ','); comma > 0 {
+					v = v[:comma]
+				}
+				d.KbdVariant = v
 			}
 		}
 	} else if raw, err := os.ReadFile("/etc/vconsole.conf"); err == nil {
@@ -496,8 +503,41 @@ func DetectSystemDefaults(liveUser string) SystemDefaults {
 
 	// 7. Rete attuale
 	d.NetIface, d.NetAddress, d.NetNetmask, d.NetGateway, d.NetDNS = detectLiveNetwork()
+	d.NetIfaces = DetectNetworkInterfaces(d.NetIface)
 
 	return d
+}
+
+// DetectNetworkInterfaces elenca le interfacce di rete non-loopback presenti sul sistema,
+// posizionando per prima l'interfaccia predefinita (se rilevata).
+func DetectNetworkInterfaces(preferred string) []string {
+	var list []string
+	seen := make(map[string]bool)
+	add := func(name string) {
+		name = strings.TrimSpace(name)
+		if name == "" || name == "lo" || seen[name] {
+			return
+		}
+		seen[name] = true
+		list = append(list, name)
+	}
+	add(preferred)
+	if ifaces, err := net.Interfaces(); err == nil {
+		for _, ifc := range ifaces {
+			if ifc.Flags&net.FlagLoopback != 0 {
+				continue
+			}
+			// Ignora bridge/veth effimeri virtuali se non sono l'interfaccia preferita
+			if strings.HasPrefix(ifc.Name, "veth") || strings.HasPrefix(ifc.Name, "virbr") || strings.HasPrefix(ifc.Name, "docker") {
+				continue
+			}
+			add(ifc.Name)
+		}
+	}
+	if len(list) == 0 {
+		list = []string{"eth0"}
+	}
+	return list
 }
 
 func detectUserGroups(liveUser string) ([]string, string) {
