@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Tag della Release GitHub da installare (default: latest)'
+        description: 'Tag Release GitHub da installare (default: latest, o local per /eggs su Proxmox)'
         required: false
         default: 'latest'
         type: string

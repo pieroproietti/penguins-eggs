@@ -46,238 +46,142 @@ jobs:
           else
             PVE_HOST="192.168.1.2"
           fi
-          PVE_USER="${PROXMOX_USER:-root}"
           echo "VM_USER=${SSH_USER:-artisan}" >> "$GITHUB_ENV"
           echo "VM_PASS=$SSH_PASSWD" >> "$GITHUB_ENV"
-          echo "PVE_USER=$PVE_USER" >> "$GITHUB_ENV"
+          echo "PVE_USER=${PROXMOX_USER:-root}" >> "$GITHUB_ENV"
           echo "PVE_PASS=$PROXMOX_PASSWD" >> "$GITHUB_ENV"
           echo "PVE_HOST=$PVE_HOST" >> "$GITHUB_ENV"
 
-      # --------------------------------------------------------------------
-      # 1. PULIZIA WORKSPACE E DOWNLOAD EGGS-SETUP DA GITHUB RELEASE
-      # --------------------------------------------------------------------
-      - name: 🧹 Tabula Rasa Workspace
-        run: |
-          echo "Rimozione residui di build precedenti sul runner locale..."
-          rm -rf pacchetti_da_installare
-          mkdir -p pacchetti_da_installare
-
-      - name: 🌐 Scarica eggs-setup (${{ inputs.arch }}) da GitHub Release (${{ inputs.release_tag }})
+      - name: 📥 Recupera eggs-setup (${{ inputs.arch }}, ${{ inputs.release_tag }})
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           TARGET_ARCH: ${{ inputs.arch }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+          PKG_DIR: .furnace-pkg-${{ inputs.vmid }}
+          SSHPASS: ${{ env.PVE_PASS }}
+          PVE_USER: ${{ env.PVE_USER }}
+          PVE_HOST: ${{ env.PVE_HOST }}
         run: |
           set -euo pipefail
+          rm -rf "$PKG_DIR"
+          mkdir -p "$PKG_DIR"
 
-          RESOLVE_OUT=$(python3 - << 'PY'
-          import json
-          import os
-          import re
-          import sys
-          import urllib.error
-          import urllib.request
-
+          if [ "${RELEASE_TAG}" = "local" ]; then
+            echo "📥 Prelievo eggs-setup locale da ${PVE_HOST}:/eggs/..."
+            REMOTE_BIN=$(sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER}@${PVE_HOST}" \
+              "ls -1t /eggs/eggs-setup*-${TARGET_ARCH} /eggs/eggs-setup 2>/dev/null | head -n 1" || true)
+            if [ -z "$REMOTE_BIN" ]; then
+              echo "❌ Nessun eggs-setup per '${TARGET_ARCH}' trovato in ${PVE_HOST}:/eggs/ (esegui 'eggs export pkg')." >&2
+              exit 1
+            fi
+            sshpass -e scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER}@${PVE_HOST}:${REMOTE_BIN}" "${PKG_DIR}/eggs-setup"
+          else
+            ASSET_INFO=$(python3 - << 'PY'
+          import json, os, re, sys, urllib.error, urllib.request
           repo = os.environ.get("REPO") or "pieroproietti/penguins-eggs"
           arch = (os.environ.get("TARGET_ARCH") or "amd64").strip()
           tag = (os.environ.get("RELEASE_TAG") or "latest").strip()
           token = (os.environ.get("GH_TOKEN") or "").strip()
 
-          def api_get(path):
+          def get(path):
               req = urllib.request.Request(f"https://api.github.com/repos/{repo}{path}")
               req.add_header("Accept", "application/vnd.github+json")
               req.add_header("User-Agent", "penguins-eggs-furnace")
               if token:
                   req.add_header("Authorization", f"Bearer {token}")
-              with urllib.request.urlopen(req, timeout=30) as resp:
-                  return json.loads(resp.read().decode("utf-8"))
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  return json.loads(r.read().decode())
 
-          bad_suffixes = (".sha256", ".sha512", ".md5", ".sig", ".asc", ".txt", "~")
-          arch_pat = re.compile(
-              rf"^eggs-setup(?:-[A-Za-z0-9._-]+)?-{re.escape(arch)}(?:\.zip|\.tar\.gz|\.tgz)?$"
-          )
-          plain_pat = re.compile(r"^eggs-setup(?:\.zip|\.tar\.gz|\.tgz)?$")
+          pat = re.compile(rf"^eggs-setup(?:-[A-Za-z0-9._-]+)?-{re.escape(arch)}(?:\.zip|\.tar\.gz|\.tgz)?$")
+          plain = re.compile(r"^eggs-setup(?:\.zip|\.tar\.gz|\.tgz)?$")
+          bad = (".sha256", ".sha512", ".md5", ".sig", ".asc", ".txt", "~")
 
-          def nat_key(name, updated_at):
-              parts = [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", name)]
-              return (parts, updated_at or "")
+          def pick(rel):
+              assets = [a for a in (rel.get("assets") or []) if not (a.get("name") or "").endswith(bad)]
+              cands = [a for a in assets if pat.match(a.get("name") or "")]
+              if not cands and arch == "amd64":
+                  cands = [a for a in assets if plain.match(a.get("name") or "")]
+              return cands[-1] if cands else None
 
-          def pick_asset(release):
-              if not isinstance(release, dict):
-                  return None
-              assets = release.get("assets") or []
-              cands = []
-              fallback = []
-              for a in assets:
-                  name = a.get("name") or ""
-                  url = a.get("browser_download_url") or ""
-                  if not name or not url or name.endswith(bad_suffixes):
-                      continue
-                  if arch_pat.match(name):
-                      cands.append(a)
-                  elif arch == "amd64" and plain_pat.match(name):
-                      fallback.append(a)
-              pool = cands or fallback
-              if not pool:
-                  return None
-              pool.sort(key=lambda a: nat_key(a.get("name", ""), a.get("updated_at", "")))
-              return pool[-1]
-
-          releases_checked = []
-          selected_rel = None
-          selected_asset = None
-
+          rels = []
           if not tag or tag == "latest":
               try:
-                  rel = api_get("/releases/latest")
-                  releases_checked.append(rel)
-                  selected_asset = pick_asset(rel)
-                  if selected_asset:
-                      selected_rel = rel
+                  rels.append(get("/releases/latest"))
               except urllib.error.HTTPError as e:
                   if e.code != 404:
                       raise
-              if not selected_asset:
-                  rels = api_get("/releases?per_page=10")
-                  if isinstance(rels, list):
-                      for rel in rels:
-                          releases_checked.append(rel)
-                          selected_asset = pick_asset(rel)
-                          if selected_asset:
-                              selected_rel = rel
-                              break
+              rels.extend(get("/releases?per_page=10") or [])
           else:
-              candidates = [tag]
-              if not tag.startswith("v"):
-                  candidates.append("v" + tag)
-              last_err = None
-              for cand_tag in candidates:
+              for cand in ([tag] if tag.startswith("v") else [tag, "v" + tag]):
                   try:
-                      rel = api_get(f"/releases/tags/{cand_tag}")
-                      releases_checked.append(rel)
-                      selected_asset = pick_asset(rel)
-                      selected_rel = rel
-                      last_err = None
+                      rels.append(get(f"/releases/tags/{cand}"))
                       break
                   except urllib.error.HTTPError as e:
-                      last_err = e
                       if e.code != 404:
                           raise
-              if last_err is not None:
-                  sys.stderr.write(f"❌ Release '{tag}' non trovata su {repo} (HTTP {last_err.code}).\n")
-                  sys.exit(1)
 
-          if not selected_asset:
-              seen = []
-              for r in releases_checked:
-                  t = r.get("tag_name") or "?"
-                  names = [a.get("name", "") for a in (r.get("assets") or [])]
-                  seen.append(f"{t}: {names}")
-              sys.stderr.write(
-                  f"❌ Nessun asset eggs-setup per architettura '{arch}' trovato su {repo} (tag richiesto: '{tag}').\n"
-                  f"Release ispezionate: {'; '.join(seen) if seen else 'nessuna'}\n"
-              )
-              sys.exit(1)
-
-          print(selected_rel.get("tag_name") or "")
-          print(selected_asset["name"])
-          print(selected_asset["browser_download_url"])
+          for r in rels:
+              a = pick(r)
+              if a:
+                  print(a["name"])
+                  print(a["browser_download_url"])
+                  sys.exit(0)
+          sys.exit(f"❌ Nessun asset eggs-setup per '{arch}' trovato su {repo} (tag: {tag}).")
           PY
-          )
-
-          REL_TAG=$(printf '%s\n' "$RESOLVE_OUT" | sed -n '1p')
-          ASSET_NAME=$(printf '%s\n' "$RESOLVE_OUT" | sed -n '2p')
-          ASSET_URL=$(printf '%s\n' "$RESOLVE_OUT" | sed -n '3p')
-
-          echo "📥 Download ${ASSET_NAME} dalla release ${REL_TAG}..."
-          curl -fsSL --retry 3 -o "pacchetti_da_installare/${ASSET_NAME}" "${ASSET_URL}"
-
-          case "$ASSET_NAME" in
-            *.zip)
-              unzip -o "pacchetti_da_installare/${ASSET_NAME}" -d pacchetti_da_installare/
-              rm -f "pacchetti_da_installare/${ASSET_NAME}"
-              ;;
-            *.tar.gz|*.tgz)
-              tar -xzf "pacchetti_da_installare/${ASSET_NAME}" -C pacchetti_da_installare/
-              rm -f "pacchetti_da_installare/${ASSET_NAME}"
-              ;;
-          esac
-
-          SETUP_BIN=$(find pacchetti_da_installare -maxdepth 2 -type f -name "eggs-setup*" | head -n 1 || true)
-          if [ -z "$SETUP_BIN" ] || [ ! -s "$SETUP_BIN" ]; then
-            echo "❌ Binario eggs-setup non trovato dopo il download!" >&2
-            ls -la pacchetti_da_installare/ >&2 || true
-            exit 1
+            )
+            ASSET_NAME=$(printf '%s\n' "$ASSET_INFO" | sed -n '1p')
+            ASSET_URL=$(printf '%s\n' "$ASSET_INFO" | sed -n '2p')
+            echo "📥 Download ${ASSET_NAME}..."
+            curl -fsSL --retry 3 -o "${PKG_DIR}/${ASSET_NAME}" "${ASSET_URL}"
+            case "$ASSET_NAME" in
+              *.zip)          unzip -qo "${PKG_DIR}/${ASSET_NAME}" -d "${PKG_DIR}/" && rm -f "${PKG_DIR}/${ASSET_NAME}" ;;
+              *.tar.gz|*.tgz) tar -xzf "${PKG_DIR}/${ASSET_NAME}" -C "${PKG_DIR}/" && rm -f "${PKG_DIR}/${ASSET_NAME}" ;;
+            esac
+            SETUP_FOUND=$(find "$PKG_DIR" -maxdepth 2 -type f -name "eggs-setup*" | head -n 1)
+            if [ "$SETUP_FOUND" != "${PKG_DIR}/eggs-setup" ]; then
+              mv -f "$SETUP_FOUND" "${PKG_DIR}/eggs-setup"
+            fi
           fi
+          python3 -c 'import sys; assert open(sys.argv[1],"rb").read(4)==b"\x7fELF", "Binario ELF non valido"' "${PKG_DIR}/eggs-setup"
+          chmod 0755 "${PKG_DIR}/eggs-setup"
 
-          python3 - "$SETUP_BIN" << 'PY'
-          import os, sys
-          p = sys.argv[1]
-          with open(p, "rb") as f:
-              magic = f.read(4)
-          if magic != b"\x7fELF":
-              sys.stderr.write(f"❌ Il file scaricato ({p}) non è un binario ELF valido (magic={magic!r})!\n")
-              sys.exit(1)
-          size_mib = os.path.getsize(p) / (1024 * 1024)
-          print(f"✅ Installer ELF verificato: {os.path.basename(p)} ({size_mib:.2f} MiB)")
-          PY
-
-          chmod 0755 "$SETUP_BIN"
-          if [ "$(dirname "$SETUP_BIN")" != "pacchetti_da_installare" ]; then
-            mv -f "$SETUP_BIN" "pacchetti_da_installare/$(basename "$SETUP_BIN")"
-          fi
-
-      # --------------------------------------------------------------------
-      # 2. AVVIO VM SU PROXMOX E SCOPERTA IP DINAMICA
-      # --------------------------------------------------------------------
-      - name: 🔄 VM Boot
+      - name: 🔄 Boot VM e Attesa SSH
         env:
-          SSHPASS: ${{ env.PVE_PASS }}
+          SSHPASS_PVE: ${{ env.PVE_PASS }}
+          SSHPASS_VM: ${{ env.VM_PASS }}
           PVE_USER: ${{ env.PVE_USER }}
           PVE_HOST: ${{ env.PVE_HOST }}
+          VM_USER: ${{ env.VM_USER }}
           VMID: ${{ inputs.vmid }}
+          SUBNET: ${{ inputs.subnet }}
         run: |
-          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER:-root}@${PVE_HOST:-192.168.1.2}" \
-            "env VMID='$VMID' bash -s" << 'EOF'
+          set -euo pipefail
+          IP=$(SSHPASS="$SSHPASS_PVE" sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER}@${PVE_HOST}" \
+            "env VMID='$VMID' SUBNET='$SUBNET' bash -s" << 'EOF'
           set -euo pipefail
           export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+
           qm stop "$VMID" --timeout 30 >/dev/null 2>&1 || true
           for _ in $(seq 1 15); do
             qm status "$VMID" 2>/dev/null | grep -q "stopped" && break
             sleep 2
           done
-          qm start "$VMID"
-          EOF
+          qm start "$VMID" >&2
 
-      - name: 📡 Dynamic IP Discovery
-        id: get_ip
-        env:
-          SSHPASS: ${{ env.PVE_PASS }}
-          PVE_USER: ${{ env.PVE_USER }}
-          PVE_HOST: ${{ env.PVE_HOST }}
-          VMID: ${{ inputs.vmid }}
-          SUBNET: ${{ inputs.subnet }}
-        run: |
-          IP=$(sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER:-root}@${PVE_HOST:-192.168.1.2}" \
-            "env VMID='$VMID' SUBNET='$SUBNET' bash -s" << 'EOF'
-          set -euo pipefail
-          export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
-
-          MAC=$(qm config "$VMID" | grep "net0" | grep -o -E "([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}" | tr "[:upper:]" "[:lower:]")
-          echo "Searching for IP address for VM ${VMID} (MAC ${MAC}) on network ${SUBNET}.x..." >&2
+          MAC=$(qm config "$VMID" | grep "net0" | grep -oE "([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}" | tr "[:upper:]" "[:lower:]")
+          echo "Rilevamento IP per VM ${VMID} (MAC ${MAC}) su ${SUBNET}.x..." >&2
 
           for _ in $(seq 1 90); do
             if qm agent "$VMID" ping >/dev/null 2>&1; then
               AGENT_IP=$(qm agent "$VMID" network-get-interfaces 2>/dev/null \
-                | jq -r '.[]."ip-addresses"[]? | select(."ip-address-type" == "ipv4" and ."ip-address" != "127.0.0.1") | ."ip-address"' 2>/dev/null \
-                | head -n 1 || true)
+                | tr -d ' \n' | grep -oE '"ip-address":"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"' \
+                | cut -d'"' -f4 | grep "^${SUBNET}\." | head -n 1 || true)
               if [ -n "$AGENT_IP" ]; then
                 echo "$AGENT_IP"
                 exit 0
               fi
             fi
-
             for i in $(seq 1 254); do ping -c 1 -W 1 "${SUBNET}.${i}" >/dev/null 2>&1 & done
             wait
             FOUND=$(ip -4 neigh show | grep -i "$MAC" | cut -d" " -f1 | head -n 1 || true)
@@ -287,156 +191,69 @@ jobs:
             fi
             sleep 2
           done
-
           echo "❌ Timeout rilevamento IP per VM ${VMID}!" >&2
           exit 1
           EOF
           )
-          echo "✅ IP Assigned: $IP"
+          echo "✅ IP VM: $IP"
           echo "VM_IP=$IP" >> "$GITHUB_ENV"
 
-      - name: ⏳ Waiting for VM SSH daemon...
-        env:
-          SSHPASS: ${{ env.VM_PASS }}
-          VM_USER: ${{ env.VM_USER }}
-          VM_IP: ${{ env.VM_IP }}
-        run: |
           WAITED=0
-          while ! sshpass -e ssh -o ConnectTimeout=2 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q "${VM_USER}@${VM_IP}" exit; do
+          while ! SSHPASS="$SSHPASS_VM" sshpass -e ssh -o ConnectTimeout=2 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q "${VM_USER}@${IP}" exit; do
             sleep 2
             WAITED=$((WAITED + 2))
-            echo -n "s"
             if [ "$WAITED" -ge 300 ]; then
-              echo -e "\n❌ Timeout attesa demone SSH su ${VM_IP}!" >&2
+              echo "❌ Timeout attesa SSH iniziale su ${IP}!" >&2
               exit 1
             fi
           done
-          echo -e "\n✅ SSH service ready!"
+          echo "✅ SSH pronto!"
 
-      # --------------------------------------------------------------------
-      # 3. RIMOZIONE LEGACY PACCHETTI/REPO NATIVI, UPGRADE E REBOOT KERNEL
-      # --------------------------------------------------------------------
-      - name: 📦 Pulizia legacy e aggiornamento sistema (${{ inputs.os }})
+      - name: 📦 Aggiornamento pacchetti, eggs-setup e Riavvio (${{ inputs.os }})
         env:
           SSHPASS: ${{ env.VM_PASS }}
           VM_PASS: ${{ env.VM_PASS }}
           VM_USER: ${{ env.VM_USER }}
           VM_IP: ${{ env.VM_IP }}
-          TARGET_OS: ${{ inputs.os }}
           PREP_CMD: ${{ inputs.prep_cmd }}
+          PKG_DIR: .furnace-pkg-${{ inputs.vmid }}
         run: |
+          set -euo pipefail
+          sshpass -e scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PKG_DIR}/eggs-setup" "${VM_USER}@${VM_IP}:/tmp/eggs-setup"
+          rm -rf "$PKG_DIR"
+
           sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${VM_USER}@${VM_IP}" \
-            "VM_PASS='$VM_PASS' TARGET_OS='$TARGET_OS' PREP_CMD=\"$PREP_CMD\" sh -s" << 'EOF'
+            "VM_PASS='$VM_PASS' PREP_CMD=\"$PREP_CMD\" sh -s" << 'EOF'
           set -eu
+          run_sudo() { printf '%s\n' "$VM_PASS" | sudo -S "$@"; }
 
-          run_sudo() {
-            printf '%s\n' "$VM_PASS" | sudo -S "$@"
-          }
-
-          echo "🧹 Rimozione eventuali repository e pacchetti nativi legacy penguins-eggs (${TARGET_OS})..."
-          run_sudo sh -c '
-            set -eu
-            rm -f /etc/apt/sources.list.d/penguins-repos.list \
-                  /etc/apt/sources.list.d/penguins-repos.sources \
-                  /etc/apt/sources.list.d/penguins-eggs* \
-                  /usr/share/keyrings/penguins-repos.gpg \
-                  /etc/yum.repos.d/penguins-eggs.repo \
-                  /etc/zypp/repos.d/penguins-eggs.repo
-
-            if [ -f /etc/apk/repositories ] && grep -q "penguins-eggs\.net/repos" /etc/apk/repositories 2>/dev/null; then
-              grep -v "penguins-eggs\.net/repos" /etc/apk/repositories > /etc/apk/repositories.tmp && mv /etc/apk/repositories.tmp /etc/apk/repositories
-            fi
-
-            if [ -f /etc/pacman.conf ] && grep -q "^\[penguins-eggs\]" /etc/pacman.conf 2>/dev/null; then
-              awk "/^# penguins-repos\$/{next} /^\[penguins-eggs\]\$/{skip=1;next} skip && /^\[/{skip=0} !skip" /etc/pacman.conf > /etc/pacman.conf.tmp && mv /etc/pacman.conf.tmp /etc/pacman.conf
-            fi
-
-            if command -v apt-get >/dev/null 2>&1; then
-              for pkg in penguins-eggs penguins-chef; do
-                if dpkg -s "$pkg" >/dev/null 2>&1; then
-                  DEBIAN_FRONTEND=noninteractive apt-get remove --purge -y "$pkg" || true
-                fi
-              done
-            elif command -v dnf >/dev/null 2>&1; then
-              for pkg in penguins-eggs penguins-chef; do
-                if rpm -q "$pkg" >/dev/null 2>&1; then
-                  dnf remove -y "$pkg" || true
-                fi
-              done
-            elif command -v zypper >/dev/null 2>&1; then
-              for pkg in penguins-eggs penguins-chef; do
-                if rpm -q "$pkg" >/dev/null 2>&1; then
-                  zypper -n rm "$pkg" || true
-                fi
-              done
-            elif command -v pacman >/dev/null 2>&1; then
-              for pkg in penguins-eggs penguins-chef; do
-                if pacman -Qi "$pkg" >/dev/null 2>&1; then
-                  pacman -Rns --noconfirm "$pkg" || pacman -R --noconfirm "$pkg" || true
-                fi
-              done
-            elif command -v apk >/dev/null 2>&1; then
-              for pkg in penguins-eggs penguins-chef; do
-                if apk info -e "$pkg" >/dev/null 2>&1; then
-                  apk del "$pkg" || true
-                fi
-              done
-            fi
-
-            rm -f /usr/bin/coa /usr/bin/oa \
-                  /usr/local/bin/coa /usr/local/bin/oa \
-                  /usr/local/bin/eggs /usr/local/bin/chef /usr/local/bin/wizard
-          '
-
-          echo "📦 Aggiornamento sistema e installazione sshpass (${TARGET_OS})..."
+          echo "📦 Aggiornamento pacchetti di sistema..."
           run_sudo sh -c "$PREP_CMD"
+
+          echo "⚙️ Aggiornamento penguins-eggs tramite eggs-setup..."
+          chmod 0755 /tmp/eggs-setup
+          run_sudo /tmp/eggs-setup --usr-bin
+          rm -f /tmp/eggs-setup
+          eggs --version
           EOF
 
-      - name: 🔄 Riavvio VM per nuovo Kernel
-        env:
-          SSHPASS: ${{ env.VM_PASS }}
-          VM_PASS: ${{ env.VM_PASS }}
-          VM_USER: ${{ env.VM_USER }}
-          VM_IP: ${{ env.VM_IP }}
-        run: |
-          echo "Invio comando di reboot alla VM per avviare il nuovo kernel..."
+          echo "🔄 Riavvio VM..."
           sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${VM_USER}@${VM_IP}" \
             "printf '%s\n' '$VM_PASS' | sudo -S reboot" || true
-          echo "Attesa avvio ciclo di riavvio..."
           sleep 10
 
-      - name: ⏳ Attesa disponibilità SSH post-reboot...
-        env:
-          SSHPASS: ${{ env.VM_PASS }}
-          VM_USER: ${{ env.VM_USER }}
-          VM_IP: ${{ env.VM_IP }}
-        run: |
           WAITED=0
           while ! sshpass -e ssh -o ConnectTimeout=2 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q "${VM_USER}@${VM_IP}" exit; do
             sleep 2
             WAITED=$((WAITED + 2))
-            echo -n "."
             if [ "$WAITED" -ge 300 ]; then
-              echo -e "\n❌ Timeout attesa SSH post-reboot su ${VM_IP}!" >&2
+              echo "❌ Timeout attesa SSH post-reboot su ${VM_IP}!" >&2
               exit 1
             fi
           done
-          echo -e "\n✅ VM riavviata con successo su nuovo kernel!"
+          echo "✅ VM riavviata e pronta!"
 
-      # --------------------------------------------------------------------
-      # 4. TRASFERIMENTO EGGS-SETUP, PRODUCE LIVE ISO ED EXPORT SU PROXMOX
-      # --------------------------------------------------------------------
-      - name: 🚚 Trasferisci eggs-setup alla VM
-        env:
-          SSHPASS: ${{ env.VM_PASS }}
-          VM_USER: ${{ env.VM_USER }}
-          VM_IP: ${{ env.VM_IP }}
-        run: |
-          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${VM_USER}@${VM_IP}" \
-            "rm -f /home/${VM_USER}/*.rpm /home/${VM_USER}/*.deb /home/${VM_USER}/*.apk /home/${VM_USER}/*.pkg.tar.zst /home/${VM_USER}/eggs-setup*"
-          sshpass -e scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null pacchetti_da_installare/eggs-setup* "${VM_USER}@${VM_IP}:/home/${VM_USER}/"
-
-      - name: 🛠️ Installa eggs-setup, Produce Live ISO ed Export
+      - name: 💿 Destroy, Clean, Produce ed Export ISO
         env:
           SSHPASS: ${{ env.VM_PASS }}
           VM_PASS: ${{ env.VM_PASS }}
@@ -447,50 +264,26 @@ jobs:
           sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${VM_USER}@${VM_IP}" \
             "VM_PASS='$VM_PASS' VM_USER='$VM_USER' PVE_PASS='$PVE_PASS' sh -s" << 'EOF'
           set -eu
+          run_sudo() { printf '%s\n' "$VM_PASS" | sudo -S "$@"; }
 
-          run_sudo() {
-            printf '%s\n' "$VM_PASS" | sudo -S "$@"
-          }
-
-          SETUP_BIN=$(ls -1 "/home/${VM_USER}/"eggs-setup* 2>/dev/null | head -n 1 || true)
-          if [ -z "$SETUP_BIN" ] || [ ! -f "$SETUP_BIN" ]; then
-            echo "❌ Installer eggs-setup non trovato in /home/${VM_USER}/!" >&2
-            exit 1
-          fi
-          chmod 0755 "$SETUP_BIN"
-
-          echo "⚙️ Installazione penguins-eggs tramite $(basename "$SETUP_BIN") (--usr-bin)..."
-          "$SETUP_BIN" --version
-          run_sudo "$SETUP_BIN" --usr-bin
-          rm -f "/home/${VM_USER}/"eggs-setup*
-
-          echo "🔍 Verifica profilo sistema (eggs detect)..."
-          eggs --version
-          eggs detect
-
-          echo "📦 Verifica e installazione prerequisiti runtime (sudo eggs prerequisites -y)..."
-          run_sudo eggs prerequisites -y
-
-          # Su sistemi con SELinux attivo (es. Fedora) imposta modalità permissiva runtime durante la build
           run_sudo setenforce 0 2>/dev/null || true
 
-          echo "🧹 Svuotamento eventuale nido precedente (sudo eggs destroy)..."
+          echo "🧹 Pulizia nido (sudo eggs destroy)..."
           run_sudo eggs destroy
 
-          echo "🧼 Pulizia profonda cache e log (sudo eggs tools clean)..."
+          echo "🧼 Pulizia cache e log (sudo eggs tools clean)..."
           run_sudo eggs tools clean
 
-          echo "💿 Creazione Live ISO (sudo eggs produce -y)..."
+          echo "💿 Produzione Live ISO (sudo eggs produce -y)..."
           run_sudo eggs produce -y
 
-          echo "🚀 Configurazione SSH ed Export ISO verso Proxmox..."
+          echo "🚀 Export ISO verso Proxmox (eggs export iso --clean)..."
           mkdir -p "/home/${VM_USER}/.ssh"
           printf 'Host *\n    StrictHostKeyChecking no\n    UserKnownHostsFile /dev/null\n' > "/home/${VM_USER}/.ssh/config"
           chmod 600 "/home/${VM_USER}/.ssh/config"
-
           SSHPASS="$PVE_PASS" sshpass -e eggs export iso --clean
 
-          echo "🧹 Pulizia finale nido post-export (sudo eggs destroy)..."
+          echo "🧹 Rimozione nido post-export (sudo eggs destroy)..."
           run_sudo eggs destroy
           EOF
 
@@ -502,5 +295,6 @@ jobs:
           PVE_HOST: ${{ env.PVE_HOST }}
           VMID: ${{ inputs.vmid }}
         run: |
+          rm -rf ".furnace-pkg-${VMID}"
           sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER:-root}@${PVE_HOST:-192.168.1.2}" \
             "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH; qm shutdown ${VMID} --timeout 30 || qm stop ${VMID} || true"
