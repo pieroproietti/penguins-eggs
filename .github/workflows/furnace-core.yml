@@ -157,7 +157,7 @@ jobs:
           SUBNET: ${{ inputs.subnet }}
         run: |
           set -euo pipefail
-          IP=$(SSHPASS="$SSHPASS_PVE" sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER}@${PVE_HOST}" \
+          IP=$(SSHPASS="$SSHPASS_PVE" sshpass -e ssh -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER}@${PVE_HOST}" \
             "env VMID='$VMID' SUBNET='$SUBNET' bash -s" << 'EOF'
           set -euo pipefail
           export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
@@ -167,6 +167,15 @@ jobs:
             qm status "$VMID" 2>/dev/null | grep -q "stopped" && break
             sleep 2
           done
+
+          # Sgancia eventuali ISO rimaste nel CD-ROM virtuale (es. ISO eliminate da local:iso che bloccherebbero qm start)
+          for DRIVE in $(qm config "$VMID" --current | awk -F: '/^(ide|sata|scsi)[0-9]+:.*media=cdrom/ {print $1}'); do
+            if ! qm config "$VMID" --current | grep -q "^${DRIVE}:[[:space:]]*none,"; then
+              echo "💿 Sgancio ISO dal lettore CD-ROM (${DRIVE}) su VM ${VMID}..." >&2
+              qm set "$VMID" "--${DRIVE}" "none,media=cdrom" >&2
+            fi
+          done
+
           qm start "$VMID" >&2
 
           MAC=$(qm config "$VMID" | grep "net0" | grep -oE "([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}" | tr "[:upper:]" "[:lower:]")
@@ -228,9 +237,11 @@ jobs:
           run_sudo() { printf '%s\n' "$VM_PASS" | sudo -S "$@"; }
 
           echo "📦 Aggiornamento pacchetti di sistema..."
+          run_sudo rm -f /etc/apt/sources.list.d/penguins-* /etc/yum.repos.d/penguins-* /etc/zypp/repos.d/penguins-*
           run_sudo sh -c "$PREP_CMD"
 
           echo "⚙️ Aggiornamento penguins-eggs tramite eggs-setup..."
+          run_sudo rm -f /usr/local/bin/eggs /usr/local/bin/chef /usr/local/bin/wizard
           chmod 0755 /tmp/eggs-setup
           run_sudo /tmp/eggs-setup --usr-bin
           rm -f /tmp/eggs-setup
