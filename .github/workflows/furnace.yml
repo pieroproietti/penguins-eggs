@@ -288,7 +288,17 @@ jobs:
           elif command -v pacman >/dev/null 2>&1; then
             run_sudo pacman -Syu --noconfirm --needed sshpass
           elif command -v apt-get >/dev/null 2>&1; then
-            run_sudo sh -c 'export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade -y && apt-get install -y sshpass'
+            run_sudo sh -c '
+              export DEBIAN_FRONTEND=noninteractive
+              if [ -d /var/lib/kdump/initramfs-tools ]; then
+                mkdir -p /var/lib/kdump/initramfs-tools/conf.d
+                printf "MODULES=most\n" > /var/lib/kdump/initramfs-tools/conf.d/zzz-kdump-modules
+                dpkg --configure -a
+              fi
+              apt-get update
+              apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade -y
+              apt-get install -y sshpass
+            '
           elif command -v dnf >/dev/null 2>&1; then
             run_sudo sh -c 'dnf upgrade -y && dnf install -y sshpass'
           elif command -v zypper >/dev/null 2>&1; then
