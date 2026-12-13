@@ -12,53 +12,24 @@ on:
 jobs:
   bake-all:
     name: 🏭 ${{ matrix.os }}
-    uses: ./.github/workflows/furnace-core.yml
+    uses: ./.github/workflows/furnace.yml
     secrets: inherit
     strategy:
       fail-fast: false
       max-parallel: 2 # Puoi alzare questo valore se Proxmox regge l'avvio simultaneo di più VM, o impostarlo a 1 per una coda strettamente sequenziale
       matrix:
-        include:
-          - os: alpine
-            vmid: 301
-            prep_cmd: "apk update && apk upgrade && apk add sshpass"
-
-          - os: arch
-            vmid: 302
-            prep_cmd: "pacman -Syu --noconfirm --needed sshpass"
-
-          - os: debian
-            vmid: 303
-            prep_cmd: "export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade -y && apt-get install -y sshpass"
-
-          - os: devuan
-            vmid: 304
-            prep_cmd: "export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade -y && apt-get install -y sshpass"
-
-          - os: fedora
-            vmid: 305
-            prep_cmd: "dnf upgrade -y && dnf install -y sshpass"
-
-          - os: manjaro
-            vmid: 306
-            prep_cmd: "pacman -Syu --noconfirm --needed sshpass"
-
-          - os: openkylin
-            vmid: 307
-            prep_cmd: "export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade -y && apt-get install -y sshpass"
-
-          - os: opensuse
-            vmid: 308
-            prep_cmd: "zypper -n refresh && zypper -n update -y && zypper -n install sshpass"
-
-          - os: ubuntu
-            vmid: 309
-            prep_cmd: "export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade -y && apt-get install -y sshpass"
-
+        os:
+          - alpine
+          - arch
+          - debian
+          - devuan
+          - fedora
+          - manjaro
+          - openkylin
+          - opensuse
+          - ubuntu
     with:
       os: ${{ matrix.os }}
-      vmid: ${{ matrix.vmid }}
       arch: 'amd64'
       release_tag: ${{ inputs.release_tag || 'latest' }}
       subnet: '192.168.1'
-      prep_cmd: ${{ matrix.prep_cmd }}

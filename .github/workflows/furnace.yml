@@ -1,13 +1,36 @@
-name: "🏭 Furnace Core Engine"
+name: "🏭 Furnace"
 
 on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: 'Distribuzione target da avviare su Proxmox'
+        required: true
+        default: 'debian'
+        type: choice
+        options:
+          - alpine
+          - arch
+          - debian
+          - devuan
+          - fedora
+          - manjaro
+          - openkylin
+          - opensuse
+          - ubuntu
+      release_tag:
+        description: 'Tag Release GitHub da installare (default: latest, o local per /eggs su Proxmox)'
+        required: false
+        default: 'latest'
+        type: string
+
   workflow_call:
     inputs:
       os:
         required: true
         type: string
       vmid:
-        required: true
+        required: false
         type: number
       arch:
         required: false
@@ -21,20 +44,17 @@ on:
         required: false
         type: string
         default: '192.168.1'
-      prep_cmd:
-        required: true
-        type: string
 
 jobs:
   bake:
-    name: "🏭 Build ISO su ${{ inputs.os }} (VM ${{ inputs.vmid }})"
+    name: "🏭 Build ISO su ${{ inputs.os }}"
     runs-on: self-hosted
     concurrency:
-      group: proxmox-vm-${{ inputs.vmid }}
+      group: proxmox-furnace-${{ inputs.os }}
       cancel-in-progress: false
 
     steps:
-      - name: 🔐 Air-gapped Secrets Loading
+      - name: 🔐 Air-gapped Secrets & VM Mapping
         run: |
           source /etc/p4/secrets.env
           echo "::add-mask::$SSH_PASSWD"
@@ -46,19 +66,44 @@ jobs:
           else
             PVE_HOST="192.168.1.2"
           fi
+
+          INPUT_VMID="${{ inputs.vmid }}"
+          if [ -n "$INPUT_VMID" ] && [ "$INPUT_VMID" != "0" ]; then
+            VMID="$INPUT_VMID"
+          else
+            case "${{ inputs.os }}" in
+              alpine)    VMID=301 ;;
+              arch)      VMID=302 ;;
+              debian)    VMID=303 ;;
+              devuan)    VMID=304 ;;
+              fedora)    VMID=305 ;;
+              manjaro)   VMID=306 ;;
+              openkylin) VMID=307 ;;
+              opensuse)  VMID=308 ;;
+              ubuntu)    VMID=309 ;;
+              *)
+                echo "❌ Distro '${{ inputs.os }}' non riconosciuta e nessun vmid specificato!" >&2
+                exit 1
+                ;;
+            esac
+          fi
+
+          echo "VMID=$VMID" >> "$GITHUB_ENV"
+          echo "TARGET_ARCH=${{ inputs.arch || 'amd64' }}" >> "$GITHUB_ENV"
+          echo "SUBNET=${{ inputs.subnet || '192.168.1' }}" >> "$GITHUB_ENV"
           echo "VM_USER=${SSH_USER:-artisan}" >> "$GITHUB_ENV"
           echo "VM_PASS=$SSH_PASSWD" >> "$GITHUB_ENV"
           echo "PVE_USER=${PROXMOX_USER:-root}" >> "$GITHUB_ENV"
           echo "PVE_PASS=$PROXMOX_PASSWD" >> "$GITHUB_ENV"
           echo "PVE_HOST=$PVE_HOST" >> "$GITHUB_ENV"
 
-      - name: 📥 Recupera eggs-setup (${{ inputs.arch }}, ${{ inputs.release_tag }})
+      - name: 📥 Recupera eggs-setup (${{ inputs.os }}, ${{ inputs.release_tag || 'latest' }})
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          TARGET_ARCH: ${{ inputs.arch }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          PKG_DIR: .furnace-pkg-${{ inputs.vmid }}
+          TARGET_ARCH: ${{ env.TARGET_ARCH }}
+          RELEASE_TAG: ${{ inputs.release_tag || 'latest' }}
+          PKG_DIR: .furnace-pkg-${{ inputs.os }}
           SSHPASS: ${{ env.PVE_PASS }}
           PVE_USER: ${{ env.PVE_USER }}
           PVE_HOST: ${{ env.PVE_HOST }}
@@ -153,8 +198,8 @@ jobs:
           PVE_USER: ${{ env.PVE_USER }}
           PVE_HOST: ${{ env.PVE_HOST }}
           VM_USER: ${{ env.VM_USER }}
-          VMID: ${{ inputs.vmid }}
-          SUBNET: ${{ inputs.subnet }}
+          VMID: ${{ env.VMID }}
+          SUBNET: ${{ env.SUBNET }}
         run: |
           set -euo pipefail
           IP=$(SSHPASS="$SSHPASS_PVE" sshpass -e ssh -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER}@${PVE_HOST}" \
@@ -204,7 +249,7 @@ jobs:
           exit 1
           EOF
           )
-          echo "✅ IP VM: $IP"
+          echo "✅ IP VM (${VMID}): $IP"
           echo "VM_IP=$IP" >> "$GITHUB_ENV"
 
           WAITED=0
@@ -224,21 +269,34 @@ jobs:
           VM_PASS: ${{ env.VM_PASS }}
           VM_USER: ${{ env.VM_USER }}
           VM_IP: ${{ env.VM_IP }}
-          PREP_CMD: ${{ inputs.prep_cmd }}
-          PKG_DIR: .furnace-pkg-${{ inputs.vmid }}
+          PKG_DIR: .furnace-pkg-${{ inputs.os }}
         run: |
           set -euo pipefail
           sshpass -e scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PKG_DIR}/eggs-setup" "${VM_USER}@${VM_IP}:/tmp/eggs-setup"
           rm -rf "$PKG_DIR"
 
           sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${VM_USER}@${VM_IP}" \
-            "VM_PASS='$VM_PASS' PREP_CMD=\"$PREP_CMD\" sh -s" << 'EOF'
+            "VM_PASS='$VM_PASS' sh -s" << 'EOF'
           set -eu
           run_sudo() { printf '%s\n' "$VM_PASS" | sudo -S "$@"; }
 
-          echo "📦 Aggiornamento pacchetti di sistema..."
+          echo "📦 Aggiornamento pacchetti di sistema (auto-detect package manager)..."
           run_sudo rm -f /etc/apt/sources.list.d/penguins-* /etc/yum.repos.d/penguins-* /etc/zypp/repos.d/penguins-*
-          run_sudo sh -c "$PREP_CMD"
+
+          if command -v apk >/dev/null 2>&1; then
+            run_sudo sh -c 'apk update && apk upgrade && apk add sshpass'
+          elif command -v pacman >/dev/null 2>&1; then
+            run_sudo pacman -Syu --noconfirm --needed sshpass
+          elif command -v apt-get >/dev/null 2>&1; then
+            run_sudo sh -c 'export DEBIAN_FRONTEND=noninteractive && apt-get update && apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade -y && apt-get install -y sshpass'
+          elif command -v dnf >/dev/null 2>&1; then
+            run_sudo sh -c 'dnf upgrade -y && dnf install -y sshpass'
+          elif command -v zypper >/dev/null 2>&1; then
+            run_sudo sh -c 'zypper -n refresh && zypper -n update -y && zypper -n install sshpass'
+          else
+            echo "❌ Nessun package manager supportato trovato sulla VM!" >&2
+            exit 1
+          fi
 
           echo "⚙️ Aggiornamento penguins-eggs tramite eggs-setup..."
           run_sudo rm -f /usr/local/bin/eggs /usr/local/bin/chef /usr/local/bin/wizard
@@ -304,8 +362,11 @@ jobs:
           SSHPASS: ${{ env.PVE_PASS }}
           PVE_USER: ${{ env.PVE_USER }}
           PVE_HOST: ${{ env.PVE_HOST }}
-          VMID: ${{ inputs.vmid }}
+          VMID: ${{ env.VMID }}
+          PKG_DIR: .furnace-pkg-${{ inputs.os }}
         run: |
-          rm -rf ".furnace-pkg-${VMID}"
-          sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER:-root}@${PVE_HOST:-192.168.1.2}" \
-            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH; qm shutdown ${VMID} --timeout 30 || qm stop ${VMID} || true"
+          rm -rf "$PKG_DIR"
+          if [ -n "${VMID:-}" ]; then
+            sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER:-root}@${PVE_HOST:-192.168.1.2}" \
+              "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH; qm shutdown ${VMID} --timeout 30 || qm stop ${VMID} || true"
+          fi
