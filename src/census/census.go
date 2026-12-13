@@ -56,8 +56,7 @@ func Send(opts EventOptions) {
 	if opts.EggsVersion == "" {
 		opts.EggsVersion = strings.TrimSpace(os.Getenv("EGGS_VERSION"))
 	}
-	opts.EggsVersion = strings.TrimSpace(strings.TrimPrefix(opts.EggsVersion, "penguins-eggs "))
-	opts.EggsVersion = strings.TrimSpace(strings.TrimPrefix(opts.EggsVersion, "(eggs) "))
+	opts.EggsVersion = normalizeEggsVersion(opts.EggsVersion)
 
 	targetRoot := resolveTargetRoot(opts.TargetRoot, opts.Action)
 
@@ -121,6 +120,17 @@ func Send(opts EventOptions) {
 	case <-httpDone:
 	case <-ctx.Done():
 	}
+}
+
+// normalizeEggsVersion strips CLI banners and enforces a leading "v" on numeric versions (e.g. "v26.12.13-1107").
+func normalizeEggsVersion(raw string) string {
+	v := strings.TrimSpace(raw)
+	v = strings.TrimSpace(strings.TrimPrefix(v, "penguins-eggs "))
+	v = strings.TrimSpace(strings.TrimPrefix(v, "(eggs) "))
+	if len(v) > 0 && v[0] >= '0' && v[0] <= '9' {
+		v = "v" + v
+	}
+	return v
 }
 
 // BuildPayload constructs the Payload from the current system and EventOptions.

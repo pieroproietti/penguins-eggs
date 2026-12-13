@@ -123,7 +123,7 @@ func TestSendSuccessAndPayloadStructure(t *testing.T) {
 
 	Send(EventOptions{
 		Action:      "remaster",
-		EggsVersion: "26.12.11",
+		EggsVersion: "v26.12.11",
 		Anonymous:   false,
 		Clone:       true,
 		Arch:        "amd64",
@@ -138,8 +138,8 @@ func TestSendSuccessAndPayloadStructure(t *testing.T) {
 	if !isValidUUID(received.UUID) {
 		t.Errorf("expected valid UUID in payload, got %q", received.UUID)
 	}
-	if received.EggsVersion != "26.12.11" {
-		t.Errorf("expected eggs_version 26.12.11, got %q", received.EggsVersion)
+	if received.EggsVersion != "v26.12.11" {
+		t.Errorf("expected eggs_version v26.12.11, got %q", received.EggsVersion)
 	}
 	if received.Action != "remaster" {
 		t.Errorf("expected action remaster, got %q", received.Action)
@@ -269,8 +269,8 @@ func TestSysinstallTargetRootPersistenceAndUUID(t *testing.T) {
 	if received.UUID != expectedUUID {
 		t.Errorf("expected UUID derived from target machine-id %q, got %q", expectedUUID, received.UUID)
 	}
-	if received.EggsVersion != "26.10.19" {
-		t.Errorf("expected normalized version 26.10.19, got %q", received.EggsVersion)
+	if received.EggsVersion != "v26.10.19" {
+		t.Errorf("expected normalized version v26.10.19, got %q", received.EggsVersion)
 	}
 
 	targetUserCensus := filepath.Join(targetUserHome, ".config", "penguins-eggs", "census.json")
