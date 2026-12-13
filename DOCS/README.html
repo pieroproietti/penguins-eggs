@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Penguins&#x27; Eggs — Universal Packages</title>
+<style>
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.6;
+    color: #24292e;
+    max-width: 900px;
+    margin: 30px auto;
+    padding: 0 20px;
+    background-color: #ffffff;
+  }
+  h1, h2, h3, h4 {
+    color: #1a1a1a;
+    border-bottom: 1px solid #eaecef;
+    padding-bottom: 0.3em;
+  }
+  h1 { font-size: 2em; border-bottom: 2px solid #eaecef; }
+  h2 { font-size: 1.5em; margin-top: 24px; }
+  h3 { font-size: 1.25em; border-bottom: none; margin-bottom: 8px; }
+  a { color: #0366d6; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  pre {
+    background-color: #f6f8fa;
+    border: 1px solid #e1e4e8;
+    border-radius: 6px;
+    padding: 16px;
+    overflow-x: auto;
+    font-family: SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
+    font-size: 88%;
+    line-height: 1.45;
+  }
+  code {
+    background-color: rgba(27,31,35,0.05);
+    border-radius: 3px;
+    font-family: SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
+    padding: 0.2em 0.4em;
+    font-size: 85%;
+  }
+  pre code {
+    background-color: transparent;
+    padding: 0;
+  }
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    margin: 16px 0;
+  }
+  th, td {
+    border: 1px solid #dfe2e5;
+    padding: 8px 14px;
+    text-align: left;
+  }
+  th {
+    background-color: #f6f8fa;
+    font-weight: 600;
+  }
+  tr:nth-child(2n) {
+    background-color: #fafbfc;
+  }
+  img {
+    max-width: 100%;
+    height: auto;
+    border-radius: 6px;
+  }
+  hr {
+    border: 0;
+    border-top: 1px solid #eaecef;
+    margin: 24px 0;
+  }
+  ul {
+    padding-left: 20px;
+  }
+  li {
+    margin-bottom: 4px;
+  }
+  .note {
+    background-color: #f1f8ff;
+    border-left: 4px solid #0366d6;
+    padding: 12px 16px;
+    border-radius: 0 6px 6px 0;
+    margin: 16px 0;
+  }
+</style>
+</head>
+<body>
+<p><a href="https://penguins-eggs.net"><img src="https://penguins-eggs.net/img/penguins-header.png" alt="Penguins' Eggs"></a></p>
+
+<h1>Penguins' Eggs — Universal Packages</h1>
+
+<p>This directory provides the <strong>universal static installers</strong> (<code>eggs-setup</code>) for <strong>Penguins' Eggs</strong>.</p>
+
+<p>Built in pure Go (<code>CGO_ENABLED=0</code>) with zero external runtime dependencies, Penguins' Eggs no longer requires distribution-specific packages (<code>.deb</code>, <code>.rpm</code>, <code>.pkg.tar.zst</code>, or <code>.apk</code>). A single self-contained installer binary per CPU architecture runs out of the box on <strong>any Linux distribution</strong> — across both <code>glibc</code> and <code>musl</code> systems.</p>
+
+<hr>
+
+<h2>1. Choose Your Architecture</h2>
+
+<p>Pick the <code>eggs-setup-&lt;version&gt;-&lt;arch&gt;</code> file matching your machine's CPU architecture (run <code>uname -m</code> if you are unsure):</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Installer Filename</th>
+      <th><code>uname -m</code></th>
+      <th>Hardware / Platform</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>eggs-setup-&lt;version&gt;-amd64</code></td>
+      <td><code>x86_64</code></td>
+      <td>64-bit Intel &amp; AMD PCs, servers, and virtual machines</td>
+    </tr>
+    <tr>
+      <td><code>eggs-setup-&lt;version&gt;-arm64</code></td>
+      <td><code>aarch64</code></td>
+      <td>64-bit ARM (Raspberry Pi 4/5, Apple Silicon VMs, ARM servers/SBCs)</td>
+    </tr>
+    <tr>
+      <td><code>eggs-setup-&lt;version&gt;-riscv64</code></td>
+      <td><code>riscv64</code></td>
+      <td>64-bit RISC-V boards and virtual machines</td>
+    </tr>
+  </tbody>
+</table>
+
+<hr>
+
+<h2>2. Installation</h2>
+
+<p>Download the binary for your architecture, mark it as executable, and run it with root privileges:</p>
+
+<pre><code>chmod +x eggs-setup-*-amd64
+sudo ./eggs-setup-*-amd64</code></pre>
+
+<p>Or directly from the command line with <code>curl</code> (replace the filename with the latest version listed in this directory):</p>
+
+<pre><code>curl -fLO https://penguins-eggs.net/basket/packages/eggs-setup-&lt;version&gt;-amd64
+chmod +x eggs-setup-&lt;version&gt;-amd64
+sudo ./eggs-setup-&lt;version&gt;-amd64</code></pre>
+
+<div class="note">
+  <strong>Tip for <code>sudo</code> PATH compatibility:</strong> By default, <code>eggs-setup</code> installs binaries into <code>/usr/local/bin</code> (falling back automatically to <code>/usr/bin</code> if <code>/usr/local/bin</code> is not writable). On distributions where <code>/usr/local/bin</code> is excluded from <code>sudo</code>'s <code>secure_path</code> (such as Fedora, RHEL, or default Debian configurations), pass <code>--usr-bin</code> to install directly into <code>/usr/bin</code>:
+  <pre style="margin: 10px 0 0 0;"><code>sudo ./eggs-setup-*-amd64 --usr-bin</code></pre>
+</div>
+
+<h3>Installer Options</h3>
+
+<table>
+  <thead>
+    <tr>
+      <th>Option</th>
+      <th>Description</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><em>(no flags)</em></td>
+      <td>Atomically installs <code>eggs</code>, <code>chef</code>, and <code>wizard</code> into <code>/usr/local/bin</code> and configures shell completions (<code>bash</code>, <code>zsh</code>, <code>fish</code>).</td>
+    </tr>
+    <tr>
+      <td><code>--usr-bin</code></td>
+      <td>Installs binaries directly into <code>/usr/bin</code> (recommended when <code>/usr/local/bin</code> is not in <code>sudo</code>'s <code>secure_path</code>).</td>
+    </tr>
+    <tr>
+      <td><code>--prefix &lt;dir&gt;</code></td>
+      <td>Installs binaries into a custom target directory.</td>
+    </tr>
+    <tr>
+      <td><code>--uninstall</code></td>
+      <td>Cleanly removes <code>eggs</code>, <code>chef</code>, <code>wizard</code>, and all system shell completion files.</td>
+    </tr>
+    <tr>
+      <td><code>-v</code>, <code>--version</code></td>
+      <td>Prints the embedded version, target OS/architecture, and payload status without installing.</td>
+    </tr>
+    <tr>
+      <td><code>-h</code>, <code>--help</code></td>
+      <td>Displays usage instructions and examples.</td>
+    </tr>
+  </tbody>
+</table>
+
+<h3>Upgrading &amp; Uninstalling</h3>
+
+<ul>
+  <li><strong>To upgrade:</strong> Download the new <code>eggs-setup-&lt;version&gt;-&lt;arch&gt;</code> release and run it with <code>sudo</code> (using the same <code>--usr-bin</code> or <code>--prefix</code> flag if you used one previously). Existing binaries are replaced atomically in place.</li>
+  <li><strong>To uninstall:</strong>
+    <pre><code>sudo ./eggs-setup-*-amd64 --uninstall</code></pre>
+    <em>(Add <code>--usr-bin</code> or <code>--prefix &lt;dir&gt;</code> if you installed outside <code>/usr/local/bin</code>.)</em>
+  </li>
+</ul>
+
+<hr>
+
+<h2>3. What's Inside <code>eggs-setup</code></h2>
+
+<p>A single <code>eggs-setup</code> binary embeds and installs the complete pure-Go Penguins' Eggs suite along with native tab-completion for <code>bash</code>, <code>zsh</code>, and <code>fish</code>:</p>
+
+<pre><code>                    Running Linux System
+                             │
+                ┌────────────┴────────────┐
+                ▼                         ▼
+              chef                     wizard
+     (YAML system recipes)       (interactive TUI)
+                │                         │
+                └────────────┬────────────┘
+                             ▼
+                           eggs
+                 (core remastering engine)
+                             │
+                             ▼
+              Hybrid BIOS/UEFI Bootable Live ISO
+              (Krill TUI / Calamares installer)</code></pre>
+
+<h3>🥚 <code>eggs</code> — The Core Remastering Engine &amp; System Installer</h3>
+<p>Transforms a running Linux system into a bootable, installable hybrid BIOS/UEFI Live ISO. It snapshots the live filesystem via OverlayFS under automatic mount protection (<em>Eternit</em>), builds the live initramfs and SquashFS image (<code>zstd</code>, <code>xz</code>, or <code>gzip</code>), supports standard, full-clone (<code>--clone</code>), and LUKS2-encrypted (<code>--crypted</code>) modes, and includes the built-in <strong>Krill</strong> TUI/unattended system installer as well as dynamic <strong>Calamares</strong> integration.</p>
+
+<h3>🪄 <code>wizard</code> — Interactive Terminal Dashboard (TUI)</h3>
+<p>A zero-dependency terminal interface for <code>eggs produce</code>. It displays your detected distribution profile at a glance, lets you configure ISO options interactively, previews the exact CLI command, handles privilege elevation (<code>sudo</code>/<code>pkexec</code>), and streams live build logs.</p>
+
+<h3>👨‍🍳 <code>chef</code> — Declarative System Provisioning</h3>
+<p>Configures and customizes a Linux system by applying declarative YAML recipes (base setups, desktop environments, window managers, costumes, and development stacks). Recipes are fetched automatically into <code>~/.chef</code> and can be browsed interactively or applied directly from the CLI.</p>
+
+<hr>
+
+<h2>4. Supported Distributions &amp; Automatic Prerequisites</h2>
+
+<p>In earlier generations, distribution-specific packages existed mainly to declare external ISO build dependencies (<code>squashfs-tools</code> vs. <code>squashfs</code>, <code>xorriso</code> vs. <code>libisoburn</code>, bootloaders, and live initramfs hooks). Now <code>eggs</code> detects your host's package manager, initramfs framework, and SELinux setup at runtime, offering to install any missing tools natively on demand:</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Package Manager</th>
+      <th>Supported Distribution Families</th>
+      <th>Live Boot / Initramfs Drivers</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>apt</code></td>
+      <td>Debian, Devuan, Ubuntu, Linux Mint, openKylin, and derivatives</td>
+      <td><code>live-boot</code>, <code>casper</code>, <code>openkylin</code></td>
+    </tr>
+    <tr>
+      <td><code>pacman</code></td>
+      <td>Arch Linux, Manjaro, Garuda, CachyOS, BigLinux, and derivatives</td>
+      <td><code>archiso</code>, <code>miso</code>, <code>dracut</code></td>
+    </tr>
+    <tr>
+      <td><code>dnf</code></td>
+      <td>Fedora, RHEL, AlmaLinux, Rocky Linux (with automatic SELinux relabeling)</td>
+      <td><code>dracut</code> (<code>dmsquash-live</code>)</td>
+    </tr>
+    <tr>
+      <td><code>zypper</code></td>
+      <td>openSUSE Tumbleweed &amp; Leap</td>
+      <td><code>dracut</code> (<code>dmsquash-live</code>)</td>
+    </tr>
+    <tr>
+      <td><code>apk</code></td>
+      <td>Alpine Linux (<code>musl</code>)</td>
+      <td><code>alpine</code> (<code>mkinitfs</code>)</td>
+    </tr>
+  </tbody>
+</table>
+
+<hr>
+
+<h2>5. Quick Start</h2>
+
+<p>Once <code>eggs-setup</code> completes, you can immediately inspect your system or produce your first Live ISO:</p>
+
+<pre><code># 1. Verify detected OS profile, package manager, and initramfs driver
+eggs detect
+
+# 2. Run a non-destructive preflight and prerequisite check (no root required)
+eggs produce --dry-run
+
+# 3. Produce a bootable Live ISO (prompts [Y/n] if host build tools are missing)
+sudo eggs produce
+
+#    Or install missing prerequisites automatically without prompts:
+sudo eggs produce -y
+
+# 4. Prefer an interactive terminal interface? Launch Wizard:
+wizard
+
+# 5. Provision or customize a system with YAML recipes using Chef:
+chef cook</code></pre>
+
+<hr>
+
+<p>
+  <strong>Links:</strong>
+  <a href="https://penguins-eggs.net">Official Website</a> ·
+  <a href="https://github.com/pieroproietti/penguins-eggs">GitHub Repository</a> ·
+  <a href="https://sourceforge.net/projects/penguins-eggs/">SourceForge Project</a>
+</p>
+</body>
+</html>
