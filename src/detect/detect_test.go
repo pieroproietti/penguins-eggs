@@ -67,7 +67,7 @@ func TestSimulatedProfiles(t *testing.T) {
 			wantInit:      "dracut",
 			wantLiveDir:   "live",
 			wantSquashFS:  "filesystem.squashfs",
-			wantKernelSub: []string{"root=live:CDLABEL=FEDORA_44_NAKED", "rd.live.image", "rd.live.dir=/live", "rd.live.squashimg=filesystem.squashfs"},
+			wantKernelSub: []string{"root=live:CDLABEL=FEDORA_44_NAKED", "rd.live.image", "rd.live.dir=live", "rd.live.squashimg=filesystem.squashfs", "rd.live.overlay.overlayfs=1"},
 		},
 		{
 			distro:        "garuda",
@@ -76,7 +76,7 @@ func TestSimulatedProfiles(t *testing.T) {
 			wantInit:      "dracut",
 			wantLiveDir:   "live",
 			wantSquashFS:  "filesystem.squashfs",
-			wantKernelSub: []string{"root=live:CDLABEL=GARUDA_DRAGONIZED", "rd.live.image", "rd.live.dir=/live", "rd.live.squashimg=filesystem.squashfs"},
+			wantKernelSub: []string{"root=live:CDLABEL=GARUDA_DRAGONIZED", "rd.live.image", "rd.live.dir=live", "rd.live.squashimg=filesystem.squashfs", "rd.live.overlay.overlayfs=1"},
 		},
 		{
 			distro:        "manjaro",
@@ -103,7 +103,7 @@ func TestSimulatedProfiles(t *testing.T) {
 			wantInit:      "dracut",
 			wantLiveDir:   "live",
 			wantSquashFS:  "filesystem.squashfs",
-			wantKernelSub: []string{"root=live:CDLABEL=OPENSUSE_TUMBLEWEED_HOST", "rd.live.image", "rd.live.dir=/live", "rd.live.squashimg=filesystem.squashfs"},
+			wantKernelSub: []string{"root=live:CDLABEL=OPENSUSE_TUMBLEWEED_HOST", "rd.live.image", "rd.live.dir=live", "rd.live.squashimg=filesystem.squashfs", "rd.live.overlay.overlayfs=1"},
 		},
 		{
 			distro:        "ubuntu",

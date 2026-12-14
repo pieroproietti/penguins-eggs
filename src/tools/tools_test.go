@@ -42,15 +42,16 @@ menuentry "Arch Linux (Live)" {
 
 	dracutCfg := `
 menuentry "Fedora (Live)" {
-    linux /live/vmlinuz root=live:CDLABEL=FEDORA_44_NAKED rd.live.image rd.live.dir=/live rd.live.squashimg=filesystem.squashfs quiet
+    linux /live/vmlinuz root=live:CDLABEL=FEDORA_44_NAKED rd.live.image rd.live.dir=live rd.live.squashimg=filesystem.squashfs rd.live.overlay.overlayfs=1 quiet
     initrd /live/initrd.img
 }
 `
 	kdr, idr, pdr := parseIsoBootConfig(dracutCfg)
 	if kdr != "/live/vmlinuz" || idr != "/live/initrd.img" ||
 		!strings.Contains(pdr, "root=live:CDLABEL=FEDORA_44_NAKED") ||
-		!strings.Contains(pdr, "rd.live.dir=/live") ||
-		!strings.Contains(pdr, "rd.live.squashimg=filesystem.squashfs") {
+		!strings.Contains(pdr, "rd.live.dir=live") ||
+		!strings.Contains(pdr, "rd.live.squashimg=filesystem.squashfs") ||
+		!strings.Contains(pdr, "rd.live.overlay.overlayfs=1") {
 		t.Errorf("parseIsoBootConfig(dracut) = (%q, %q, %q)", kdr, idr, pdr)
 	}
 

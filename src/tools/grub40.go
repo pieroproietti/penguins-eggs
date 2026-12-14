@@ -255,14 +255,18 @@ func parseIsoBootConfig(configText string) (kernel, initrd, params string) {
 		if label == "" {
 			rootArg = extractParamToken(params, "root=live:", "root=live:AUTO")
 		}
-		liveDir := extractParamValue(params, "rd.live.dir=", "")
+		liveDir := strings.TrimPrefix(extractParamValue(params, "rd.live.dir=", ""), "/")
 		squashImg := extractParamValue(params, "rd.live.squashimg=", "")
+		overlayFS := extractParamValue(params, "rd.live.overlay.overlayfs=", "1")
 		extra := ""
 		if liveDir != "" {
 			extra += " rd.live.dir=" + liveDir
 		}
 		if squashImg != "" {
 			extra += " rd.live.squashimg=" + squashImg
+		}
+		if overlayFS != "" {
+			extra += " rd.live.overlay.overlayfs=" + overlayFS
 		}
 		params = fmt.Sprintf("%s rd.live.image%s iso-scan/filename=$isofile rootwait", rootArg, extra)
 	case strings.Contains(params, "alpinelivelabel") || strings.Contains(params, "alpine_dev") || strings.Contains(strings.ToLower(configText), "alpine"):

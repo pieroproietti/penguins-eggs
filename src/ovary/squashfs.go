@@ -80,7 +80,31 @@ func BuildSquashfsArgs(opts SquashfsOptions, numCPU int, goarch string) ([]strin
 	return args, nil
 }
 
-// BuildSquashfs executes mksquashfs after creating the destination file's parent directory.
+// BuildSquashfsMountpointsArgs builds the argument list for a second mksquashfs append pass
+// (without -noappend, -ef, or -comp) that injects empty virtual filesystem mountpoints
+// (/dev, /proc, /run, /sys, /tmp) otherwise stripped by first-pass exclusion rules.
+func BuildSquashfsMountpointsArgs(emptyDir, destFile string) ([]string, error) {
+	if emptyDir == "" {
+		return nil, errors.New("squashfs: missing emptyDir")
+	}
+	if destFile == "" {
+		return nil, errors.New("squashfs: missing destFile")
+	}
+
+	return []string{
+		emptyDir,
+		destFile,
+		"-no-xattrs",
+		"-p", "dev d 0755 root root",
+		"-p", "proc d 0555 root root",
+		"-p", "run d 0755 root root",
+		"-p", "sys d 0555 root root",
+		"-p", "tmp d 1777 root root",
+	}, nil
+}
+
+// BuildSquashfs executes mksquashfs after creating the destination file's parent directory,
+// followed by a second append pass to inject empty virtual filesystem mountpoints.
 func BuildSquashfs(opts SquashfsOptions) error {
 	args, err := BuildSquashfsArgs(opts, runtime.NumCPU(), runtime.GOARCH)
 	if err != nil {
@@ -97,6 +121,25 @@ func BuildSquashfs(opts SquashfsOptions) error {
 
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("mksquashfs failed: %w", err)
+	}
+
+	emptyDir, err := os.MkdirTemp("", "eggs-mountpoints-*")
+	if err != nil {
+		return fmt.Errorf("squashfs: create temporary mountpoints directory: %w", err)
+	}
+	defer os.RemoveAll(emptyDir)
+
+	mpArgs, err := BuildSquashfsMountpointsArgs(emptyDir, opts.DestFile)
+	if err != nil {
+		return err
+	}
+
+	mpCmd := exec.Command("mksquashfs", mpArgs...)
+	mpCmd.Stdout = os.Stdout
+	mpCmd.Stderr = os.Stderr
+
+	if err := mpCmd.Run(); err != nil {
+		return fmt.Errorf("mksquashfs mountpoints append failed: %w", err)
 	}
 	return nil
 }
