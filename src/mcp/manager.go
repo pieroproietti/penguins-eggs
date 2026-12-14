@@ -17,19 +17,119 @@ import (
 type ClientConfigTarget struct {
 	Name         string
 	RelativePath string
+	ServersKey   string // Default: "mcpServers" (es. "context_servers" per Zed)
+	UseZedSchema bool   // Zed richiede {"command": {"path": ..., "args": [...]}}
+}
+
+func (t ClientConfigTarget) serversKey() string {
+	if t.ServersKey != "" {
+		return t.ServersKey
+	}
+	return "mcpServers"
+}
+
+func (t ClientConfigTarget) buildNode(eggsBin string) map[string]interface{} {
+	if t.UseZedSchema {
+		return map[string]interface{}{
+			"command": map[string]interface{}{
+				"path": eggsBin,
+				"args": []string{"mcp", "start"},
+			},
+		}
+	}
+	return map[string]interface{}{
+		"command": eggsBin,
+		"args":    []string{"mcp", "start"},
+	}
 }
 
 var defaultClientTargets = []ClientConfigTarget{
-	{Name: "Antigravity Global", RelativePath: ".gemini/config/mcp_config.json"},
-	{Name: "Antigravity CLI", RelativePath: ".config/antigravity/mcp.json"},
+	{Name: "Antigravity (IDE & CLI)", RelativePath: ".gemini/config/mcp_config.json"},
+	{Name: "Antigravity (Legacy)", RelativePath: ".config/antigravity/mcp.json"},
 	{Name: "Claude Desktop", RelativePath: ".config/Claude/claude_desktop_config.json"},
 	{Name: "Roo-Cline (VSCode Server)", RelativePath: ".vscode-server/data/User/globalStorage/rooveterinaryinc.roo-cline/settings/cline_mcp_settings.json"},
 	{Name: "Roo-Cline (VSCode Local)", RelativePath: ".config/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/cline_mcp_settings.json"},
 	{Name: "Cursor Editor", RelativePath: ".cursor/mcp.json"},
-	{Name: "Zed Editor", RelativePath: ".config/zed/settings.json"},
+	{Name: "Zed Editor", RelativePath: ".config/zed/settings.json", ServersKey: "context_servers", UseZedSchema: true},
 }
 
 const mcpSudoersPath = "/etc/sudoers.d/penguins-eggs-mcp"
+
+// buildSudoersContent genera il contenuto di /etc/sudoers.d/penguins-eggs-mcp
+// deduplicando i percorsi standard ed escludendo binari temporanei (es. /tmp/go-build*) o non sicuri.
+func buildSudoersContent(extraBins ...string) string {
+	candidates := []string{
+		"/usr/bin/eggs",
+		"/usr/local/bin/eggs",
+		"/usr/bin/chef",
+		"/usr/local/bin/chef",
+	}
+	candidates = append(candidates, extraBins...)
+
+	seen := make(map[string]bool, len(candidates))
+	var allowed []string
+	for _, raw := range candidates {
+		p := strings.TrimSpace(raw)
+		if !isSafeSudoersBinaryPath(p) {
+			continue
+		}
+		clean := filepath.Clean(p)
+		if !seen[clean] {
+			seen[clean] = true
+			allowed = append(allowed, clean)
+		}
+	}
+
+	return fmt.Sprintf(
+		"# penguins-eggs MCP passwordless sudo access\nALL ALL=(ALL) NOPASSWD: %s\n",
+		strings.Join(allowed, ", "),
+	)
+}
+
+func isSafeSudoersBinaryPath(p string) bool {
+	if p == "" || !filepath.IsAbs(p) {
+		return false
+	}
+	if strings.ContainsAny(p, " \t\r\n,:*?[]!") {
+		return false
+	}
+	if isEphemeralBinaryPath(p) {
+		return false
+	}
+	return true
+}
+
+// ensureAntigravityConfigDir assicura che ~/.gemini/config esista (con ownership corretta),
+// così Antigravity IDE e Antigravity CLI rilevano subito mcp_config.json.
+func ensureAntigravityConfigDir(homeDir string, isPrimaryUser bool, uid, gid int) {
+	geminiDir := filepath.Join(homeDir, ".gemini")
+	geminiExisted := true
+	if _, err := os.Stat(geminiDir); os.IsNotExist(err) {
+		if !isPrimaryUser {
+			// Per /root secondario, crea config solo se /root/.gemini esiste già.
+			return
+		}
+		geminiExisted = false
+	}
+
+	cfgDir := filepath.Join(geminiDir, "config")
+	cfgExisted := true
+	if _, err := os.Stat(cfgDir); os.IsNotExist(err) {
+		cfgExisted = false
+		if err := os.MkdirAll(cfgDir, 0755); err != nil {
+			return
+		}
+	}
+
+	if isPrimaryUser && uid != 0 {
+		if !geminiExisted {
+			_ = os.Chown(geminiDir, uid, gid)
+		}
+		if !cfgExisted {
+			_ = os.Chown(cfgDir, uid, gid)
+		}
+	}
+}
 
 // Enable configura la regola sudoers NOPASSWD e registra il server MCP nei client AI rilevati.
 func Enable(out io.Writer) error {
@@ -38,17 +138,14 @@ func Enable(out io.Writer) error {
 	}
 
 	eggsBin := ResolveEggsBinaryPath()
-	sudoersContent := fmt.Sprintf("# penguins-eggs MCP passwordless sudo access\nALL ALL=(ALL) NOPASSWD: /usr/bin/eggs, /usr/local/bin/eggs, %s\n", eggsBin)
+	chefBin := ResolveChefBinaryPath()
+	sudoersContent := buildSudoersContent(eggsBin, chefBin)
 	if err := os.WriteFile(mcpSudoersPath, []byte(sudoersContent), 0440); err != nil {
 		return fmt.Errorf("scrittura %s fallita: %w", mcpSudoersPath, err)
 	}
 	fmt.Fprintf(out, "==> Regola sudoers creata: %s\n", mcpSudoersPath)
 
 	targetUser, targetHome, uid, gid := detectTargetUserHome()
-	mcpNode := map[string]interface{}{
-		"command": eggsBin,
-		"args":    []string{"mcp", "start"},
-	}
 
 	homes := []string{targetHome}
 	if targetHome != "/root" {
@@ -57,20 +154,19 @@ func Enable(out io.Writer) error {
 
 	configured := 0
 	for _, homeDir := range homes {
-		agDir := filepath.Join(homeDir, ".config", "antigravity")
-		if _, err := os.Stat(agDir); os.IsNotExist(err) {
-			_ = os.MkdirAll(agDir, 0755)
-			if homeDir == targetHome && uid != 0 {
-				_ = os.Chown(filepath.Dir(agDir), uid, gid)
-				_ = os.Chown(agDir, uid, gid)
-			}
-		}
+		isPrimary := homeDir == targetHome
+		ensureAntigravityConfigDir(homeDir, isPrimary, uid, gid)
 
 		for _, target := range defaultClientTargets {
 			filePath := filepath.Join(homeDir, target.RelativePath)
 			if st, err := os.Stat(filepath.Dir(filePath)); err == nil && st.IsDir() {
-				if upsertClientMCPNode(filePath, mcpNode) {
-					if homeDir == targetHome && uid != 0 {
+				ok, uErr := upsertClientMCPNodeWithKey(filePath, target.serversKey(), target.buildNode(eggsBin))
+				if uErr != nil {
+					fmt.Fprintf(out, "==> Saltato %s (%s): %v (file esistente preservato)\n", target.Name, filePath, uErr)
+					continue
+				}
+				if ok {
+					if isPrimary && uid != 0 {
 						_ = os.Chown(filePath, uid, gid)
 					}
 					fmt.Fprintf(out, "==> Configurato MCP in %s (%s)\n", target.Name, filePath)
@@ -103,7 +199,7 @@ func Disable(out io.Writer) error {
 	for _, homeDir := range homes {
 		for _, target := range defaultClientTargets {
 			filePath := filepath.Join(homeDir, target.RelativePath)
-			if removeClientMCPNode(filePath) {
+			if removeClientMCPNodeWithKey(filePath, target.serversKey()) {
 				if homeDir == targetHome && uid != 0 {
 					_ = os.Chown(filePath, uid, gid)
 				}
@@ -129,7 +225,7 @@ func Status(out io.Writer) error {
 	for _, target := range defaultClientTargets {
 		filePath := filepath.Join(targetHome, target.RelativePath)
 		if _, err := os.Stat(filePath); err == nil {
-			if hasClientMCPNode(filePath) {
+			if hasClientMCPNodeWithKey(filePath, target.serversKey()) {
 				fmt.Fprintf(out, "Client %-25s ENABLED  (%s)\n", target.Name+":", filePath)
 			} else {
 				fmt.Fprintf(out, "Client %-25s DISABLED (%s)\n", target.Name+":", filePath)
@@ -180,34 +276,69 @@ func detectTargetUserHome() (string, string, int, int) {
 }
 
 func upsertClientMCPNode(filePath string, node map[string]interface{}) bool {
-	dataMap := make(map[string]interface{})
-	if content, err := os.ReadFile(filePath); err == nil && len(content) > 0 {
-		_ = json.Unmarshal(content, &dataMap)
+	ok, err := upsertClientMCPNodeWithKey(filePath, "mcpServers", node)
+	return err == nil && ok
+}
+
+// upsertClientMCPNodeWithKey aggiorna o inserisce il server "penguins-eggs" sotto la chiave serversKey.
+// Se il file esiste già ed è non vuoto ma non è JSON standard valido (es. JSONC con commenti //),
+// restituisce errore senza MAI sovrascrivere il file dell'utente.
+func upsertClientMCPNodeWithKey(filePath, serversKey string, node map[string]interface{}) (bool, error) {
+	if serversKey == "" {
+		serversKey = "mcpServers"
 	}
-	servers, ok := dataMap["mcpServers"].(map[string]interface{})
+	dataMap := make(map[string]interface{})
+	if content, err := os.ReadFile(filePath); err == nil {
+		trimmed := bytes.TrimSpace(content)
+		if len(trimmed) > 0 {
+			if jErr := json.Unmarshal(trimmed, &dataMap); jErr != nil {
+				return false, fmt.Errorf("JSON non standard o con commenti (%w)", jErr)
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return false, err
+	}
+
+	if existing, exists := dataMap[serversKey]; exists && existing != nil {
+		if _, ok := existing.(map[string]interface{}); !ok {
+			return false, fmt.Errorf("chiave %q esistente ma non oggetto JSON", serversKey)
+		}
+	}
+
+	servers, ok := dataMap[serversKey].(map[string]interface{})
 	if !ok {
 		servers = make(map[string]interface{})
 	}
 	servers["penguins-eggs"] = node
-	dataMap["mcpServers"] = servers
+	dataMap[serversKey] = servers
 
 	encoded, err := json.MarshalIndent(dataMap, "", "  ")
 	if err != nil {
-		return false
+		return false, err
 	}
-	return os.WriteFile(filePath, append(encoded, '\n'), 0644) == nil
+	if err := os.WriteFile(filePath, append(encoded, '\n'), 0644); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func removeClientMCPNode(filePath string) bool {
+	return removeClientMCPNodeWithKey(filePath, "mcpServers")
+}
+
+func removeClientMCPNodeWithKey(filePath, serversKey string) bool {
+	if serversKey == "" {
+		serversKey = "mcpServers"
+	}
 	content, err := os.ReadFile(filePath)
-	if err != nil || len(content) == 0 {
+	if err != nil || len(bytes.TrimSpace(content)) == 0 {
 		return false
 	}
 	dataMap := make(map[string]interface{})
 	if err := json.Unmarshal(content, &dataMap); err != nil {
 		return false
 	}
-	servers, ok := dataMap["mcpServers"].(map[string]interface{})
+	servers, ok := dataMap[serversKey].(map[string]interface{})
 	if !ok {
 		return false
 	}
@@ -215,7 +346,7 @@ func removeClientMCPNode(filePath string) bool {
 		return false
 	}
 	delete(servers, "penguins-eggs")
-	dataMap["mcpServers"] = servers
+	dataMap[serversKey] = servers
 
 	encoded, err := json.MarshalIndent(dataMap, "", "  ")
 	if err != nil {
@@ -225,6 +356,13 @@ func removeClientMCPNode(filePath string) bool {
 }
 
 func hasClientMCPNode(filePath string) bool {
+	return hasClientMCPNodeWithKey(filePath, "mcpServers")
+}
+
+func hasClientMCPNodeWithKey(filePath, serversKey string) bool {
+	if serversKey == "" {
+		serversKey = "mcpServers"
+	}
 	content, err := os.ReadFile(filePath)
 	if err != nil {
 		return false
@@ -233,7 +371,7 @@ func hasClientMCPNode(filePath string) bool {
 	if err := json.Unmarshal(content, &dataMap); err != nil {
 		return false
 	}
-	servers, ok := dataMap["mcpServers"].(map[string]interface{})
+	servers, ok := dataMap[serversKey].(map[string]interface{})
 	if !ok {
 		return false
 	}
