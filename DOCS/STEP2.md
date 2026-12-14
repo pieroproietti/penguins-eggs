@@ -63,7 +63,7 @@ During remastering, critical host paths (`/dev`, `/proc`, `/sys`, `/run`, `/usr`
 ## 4. Compression and ISO Packaging (`src/ovary/squashfs.go` and `src/ovary/xorriso.go`)
 
 - **`src/ovary/squashfs.go`**:
-  - Uses `1M` blocks (maximum compression block size supported by `mksquashfs`), all CPU cores (`runtime.NumCPU()`), and injects empty `/mnt` and `/media` pseudo-directories (`0755 root:root`).
+  - Uses `1M` blocks (maximum compression block size supported by `mksquashfs`), all CPU cores (`runtime.NumCPU()`), and injects empty `/dev`, `/proc`, `/run`, `/sys`, `/tmp`, `/mnt`, and `/media` pseudo-directories in a single pass.
   - Defaults to `zstd` level `3`.
   - When `xz` is requested, enables the `-Xbcj x86` executable filter **only on `amd64` and `386`**: on `arm64` or `riscv64`, that filter performs no conversion while causing `mksquashfs` to compress every block twice.
 - **`src/ovary/xorriso.go`**:

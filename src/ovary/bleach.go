@@ -37,11 +37,13 @@ func WriteSquashfsExcludeFile(workDir string, mode sys.RemasterMode) (string, er
 
 	excludes := []string{
 		// 1. Virtual filesystems and temporary directories
-		"dev/*",
-		"proc/*",
-		"sys/*",
-		"run/*",
-		"tmp/*",
+		// Exclude top-level virtual/mountpoint directories themselves so single-pass
+		// mksquashfs -p pseudo-definitions recreate them empty with canonical permissions.
+		"dev",
+		"proc",
+		"sys",
+		"run",
+		"tmp",
 		"var/tmp/*",
 		"var/tmp/.??*",
 		"mnt",
