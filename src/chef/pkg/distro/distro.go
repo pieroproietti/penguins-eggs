@@ -66,7 +66,7 @@ func distroFromOSRelease(rel sys.OSRelease) *Distro {
 	case "arch", "manjaro":
 		d.FamilyID = "archlinux"
 		d.DistroLike = "Arch"
-	case "fedora":
+	case "fedora", "openEuler":
 		d.FamilyID = "fedora"
 		d.DistroLike = "Fedora"
 	case "opensuse":

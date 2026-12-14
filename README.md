@@ -1,11 +1,6 @@
 # penguins-eggs
 
-[![release](https://img.shields.io/github/v/release/pieroproietti/penguins-eggs?label=release&color=0366d6)](https://github.com/pieroproietti/penguins-eggs/releases/latest)
-[![downloads](https://img.shields.io/github/downloads/pieroproietti/penguins-eggs/total?label=downloads&color=28a745)](https://github.com/pieroproietti/penguins-eggs/releases/latest)
-[![country](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpenguins-eggs.net%2Fapi%2Fcensus&query=%24.total_countries&label=country&color=orange)](https://penguins-eggs.net/api/census#country)
-[![distro](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpenguins-eggs.net%2Fapi%2Fcensus&query=%24.total_distros&label=distro&color=blueviolet)](https://penguins-eggs.net/api/census#distro)
-[![remaster](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpenguins-eggs.net%2Fapi%2Fcensus&query=%24.by_action.remaster&label=remaster&color=007ec6)](https://penguins-eggs.net/api/census#remaster)
-[![sysinstall](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpenguins-eggs.net%2Fapi%2Fcensus&query=%24.by_action.sysinstall&label=sysinstall&color=28a745)](https://penguins-eggs.net/api/census#sysinstall)
+[![Latest Release](https://img.shields.io/github/v/release/pieroproietti/penguins-eggs?label=Latest&color=2ea44f)](https://github.com/pieroproietti/penguins-eggs/releases/latest) [![Latest Downloads](https://img.shields.io/github/downloads/pieroproietti/penguins-eggs/latest/total?label=Downloads&color=blue)](https://github.com/pieroproietti/penguins-eggs/releases/latest)
 [![census](https://img.shields.io/badge/penguins--eggs-census-blue?style=flat-square)](https://penguins-eggs.net/api/census)
 [![donate](https://img.shields.io/badge/Donate-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/penguinseggs)
 
