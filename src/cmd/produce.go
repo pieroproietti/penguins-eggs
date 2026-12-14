@@ -139,7 +139,7 @@ func runPrerequisites(args []string) int {
 		fmt.Println("Usage:")
 		fmt.Println("  eggs prerequisites [options]")
 		fmt.Println("\nCheck system packages required for 'produce' (squashfs-tools, xorriso,")
-		fmt.Println("dosfstools, mtools, live initramfs hooks, BIOS/UEFI bootloaders) and offer to install them.")
+		fmt.Println("dosfstools, mtools, git, live initramfs hooks, BIOS/UEFI bootloaders) and offer to install them.")
 		fmt.Println("\nOptions:")
 		fs.PrintDefaults()
 	}

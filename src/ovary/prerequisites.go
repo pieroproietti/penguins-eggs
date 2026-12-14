@@ -20,7 +20,7 @@ type PrerequisitesPlan struct {
 }
 
 // CheckPrerequisites inspects rootDir to verify the actual presence on disk
-// of build binaries (mksquashfs, xorriso, mkfs.vfat, mtools), live initramfs hooks,
+// of build and suite binaries (mksquashfs, xorriso, mkfs.vfat, mtools, git), live initramfs hooks,
 // and BIOS/UEFI bootloaders, mapping only what is missing to native package names.
 func CheckPrerequisites(rootDir string, goarch string) (*PrerequisitesPlan, error) {
 	if rootDir == "" {
@@ -74,6 +74,10 @@ func CheckPrerequisites(rootDir string, goarch string) (*PrerequisitesPlan, erro
 
 	if !hasSystemBinary(rootDir, "mmd") || !hasSystemBinary(rootDir, "mcopy") {
 		addPkg("mtools")
+	}
+
+	if !hasSystemBinary(rootDir, "git") {
+		addPkg("git")
 	}
 
 	// 2. Live Initramfs hooks / modules
