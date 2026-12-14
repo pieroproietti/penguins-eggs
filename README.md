@@ -9,11 +9,11 @@
 
 Questa è la terza riscrittura totale del motore di **penguins-eggs**.
 
-L'obiettivo è ripartire da una base pulita in Go puro e con zero dipendenze esterne.
+L'obiettivo è duplice: ripartire da una base pulita in Go puro (`CGO_ENABLED=0`), con zero dipendenze esterne a runtime, ed ottenere eseguibili statici validi per ogni distribuzione senza la necessità di creare pacchetti nativi.
 
 ---
 
-## L'idea centrale: rilevare le caratteristiche anzichè dipendere dalla distribuzione
+## L'idea: rilevare le caratteristiche anzichè dipendere dalla distribuzione
 
 Invece di ramificare il codice per singola distribuzione con lunghe catene di `if/else`, il sistema separa nettamente due responsabilità indipendenti tramite le interfacce definite in `src/detect/profile.go`:
 
@@ -51,7 +51,7 @@ In questo modo basta l'ordine della lista passata a `DetectProfile` per intercet
 
 ---
 
-## Dai pacchetti nativi agli eseguibili statici universali
+## Dai pacchetti nativi agli eseguibili statici
 
 Nelle generazioni precedenti distribuire **penguins-eggs** significava costruire e mantenere pacchetti nativi distinti per ogni famiglia di distribuzioni (`.deb` per Debian/Ubuntu/Devuan, `.rpm` per Fedora/openSUSE, `PKGBUILD`/AUR per Arch/Manjaro, `APKBUILD` per Alpine), con repository dedicati e liste di dipendenze cablate sui nomi dei pacchetti di ciascuna distro.
 
@@ -68,14 +68,16 @@ Con la riscrittura in Go puro (`CGO_ENABLED=0`) questo intero livello di comples
 ```text
 .
 ├── DOCS/
-│   ├── STEP1.md                     # Filo di Arianna Stadio 1: i due assi ortogonali e priorità driver
-│   ├── STEP2.md                     # Filo di Arianna Stadio 2: Go puro, sicurezza Eternit, OverlayFS, ISO
-│   └── STEP3.md                     # Filo di Arianna Stadio 3: pipeline produce, utenti/$6$, bootloader e boot Debian
+│   ├── README.md                    # Guida utente agli installer statici universali (eggs-setup)
+│   ├── README.html                  # Versione HTML per la pagina dei pacchetti universali
+│   ├── STEP1.md                     # Filo di Arianna Stadio 1: i due assi ortogonali e priorità driver (src/detect)
+│   ├── STEP2.md                     # Filo di Arianna Stadio 2: Go puro, sicurezza Eternit, OverlayFS, ISO (src/sys, src/ovary)
+│   ├── STEP3.md                     # Filo di Arianna Stadio 3: pipeline produce, utenti/$6$, bootloader e boot Debian (src/ovary)
+│   └── STEP4.md                     # Filo di Arianna Stadio 4: multi-distro, LUKS2, krill/Calamares/SELinux ed ecosistema statico
 ├── build.sh                         # Build release multi-arch e installazione locale di eggs-setup
 ├── go.mod
 ├── LICENSE
 ├── Makefile                         # Build statica (eggs, chef, wizard) e packaging auto-contenuto eggs-setup
-├── MAPPA.md                         # Mappa completa dei package e grafo delle dipendenze interne
 ├── README.md
 ├── testdata/
 │   └── roots/                       # 10 profili filesystem simulati (alpine, arch, debian, devuan, fedora, garuda, manjaro, openkylin, opensuse, ubuntu)
@@ -137,7 +139,7 @@ Con la riscrittura in Go puro (`CGO_ENABLED=0`) questo intero livello di comples
 Rilevare il profilo del sistema locale (`/`):
 
 ```bash
-go run ./src/cmd
+go run ./src/cmd detect
 ```
 
 Rilevare il profilo di un chroot o di uno dei 10 profili simulati (senza bisogno di permessi speciali per il solo `Detect`):
@@ -179,14 +181,14 @@ go vet ./...
 
 ## Roadmap "scatola per scatola"
 
-- [x] **Stadio 1 — Il rilevamento (`Detect`)** → vedi [DOCS/STEP1.md](./DOCS/STEP1.md)  
-  Contratti `PackageManager` e `InitramfsDriver`, rilevatori per i 4 gestori pacchetti (`apt`, `pacman`, `dnf`, `zypper`) e i 6 framework initramfs, CLI minimale e test sui 9 profili simulati.
-- [x] **Stadio 2 — Il guscio Low-level (Go puro, `CGO_ENABLED=0`)** → vedi [DOCS/STEP2.md](./DOCS/STEP2.md)  
+- [x] **Stadio 1 — Il rilevamento (`src/detect/`)** → vedi [DOCS/STEP1.md](./DOCS/STEP1.md)  
+  Contratti `PackageManager` e `InitramfsDriver`, rilevatori per i 5 gestori pacchetti (`apt`, `pacman`, `dnf`, `zypper`, `apk`), i 7 framework initramfs + SELinux, CLI `detect` e test sui 10 profili simulati.
+- [x] **Stadio 2 — Il guscio Low-level (`src/sys/` e `src/ovary/`, `CGO_ENABLED=0`)** → vedi [DOCS/STEP2.md](./DOCS/STEP2.md)  
   Primitive a basso livello senza dipendenze C esterne: `Eternit` (smontaggio bottom-up da `/proc/mounts` con retry `EBUSY`, fallback `MNT_DETACH` e guardia automatica su `SIGINT`/`SIGTERM`/`SIGHUP` + `defer`), bootstrap `liveroot` in `OverlayFS`, `mksquashfs` e generazione ISO ibrida BIOS/UEFI con `xorriso`.
-- [x] **Stadio 3 — Primo ciclo completo su Debian (`produce`)** → vedi [DOCS/STEP3.md](./DOCS/STEP3.md)  
-  Pipeline completa da host a ISO ibrida BIOS/UEFI avviabile: preflight `--dry-run`, sanitizzazione utenti + `$6$` SHA-512 in Go puro, autologin TTY1/GUI, `mkinitramfs` anti-diversione Debian con moduli `virtio`/`overlay`, staging bootloader + `efi.img` FAT, compressione `mksquashfs` e packing `xorriso` sotto protezione Eternit.
-- [ ] **Stadio 4 — Espansione controllata**  
-  Attivare e verificare uno alla volta gli altri driver (`casper`, `archiso`, `miso`, `dracut`, `openkylin`) e agganciare infine i livelli superiori (installer `krill`/Calamares e GUI).
+- [x] **Stadio 3 — Primo ciclo completo su Debian (`produce` / `src/ovary/`)** → vedi [DOCS/STEP3.md](./DOCS/STEP3.md)  
+  Pipeline completa da host a ISO ibrida BIOS/UEFI avviabile: preflight `--dry-run`, sanitizzazione utenti (`bleach.go`) + `$6$` SHA-512 in Go puro (`sys/exec.go`), autologin TTY1/GUI, `mkinitramfs` anti-diversione Debian con moduli `virtio`/`overlay`, staging bootloader + `efi.img` FAT, compressione `mksquashfs` e packing `xorriso` sotto protezione Eternit.
+- [x] **Stadio 4 — Espansione multi-distro ed ecosistema completo (`krill`, `chef`, `wizard`, `eggs-setup`)** → vedi [DOCS/STEP4.md](./DOCS/STEP4.md)  
+  Driver multi-distro (`casper`, `archiso`, `miso`, `alpine`, `dracut`, `openkylin`) e cifratura LUKS2 (`ovary/luks.go`), installer `krill` TUI/unattended con integrazione dinamica Calamares e ripristino SELinux (`src/krill/`), motore ricette YAML `chef` (`src/chef/`), plancia TUI `wizard` (`src/wizard/`), telemetria `census`, server `mcp` e installer statico universale `eggs-setup`.
 
 ---
 
