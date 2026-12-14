@@ -50,7 +50,7 @@ func runExport(args []string) int {
 			return 2
 		}
 		if err := exportLatestISO(*host, *dest, *prefix, *clean); err != nil {
-			fmt.Fprintf(os.Stderr, "Errore export iso: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Error in export iso: %v\n", err)
 			return 1
 		}
 		return 0
@@ -81,7 +81,7 @@ func runExport(args []string) int {
 			err = exportSetupPackage(*binFlag, *host, *dest, *clean)
 		}
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Errore export pkg: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Error in export pkg: %v\n", err)
 			return 1
 		}
 		return 0
@@ -117,7 +117,7 @@ func runExport(args []string) int {
 			targetDir = *dirShort
 		}
 		if err := exportLogs(u+"@"+targetIP, targetDir); err != nil {
-			fmt.Fprintf(os.Stderr, "Errore export log: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Error in export log: %v\n", err)
 			return 1
 		}
 		return 0
@@ -157,7 +157,7 @@ func exportLatestISO(remoteHost, remoteDir, prefixOverride string, clean bool) e
 		return err
 	}
 
-	fmt.Printf("==> Ultima ISO rilevata: %s\n", latestFile)
+	fmt.Printf("==> Latest ISO detected: %s\n", latestFile)
 	socketPath := fmt.Sprintf("/tmp/eggs-ssh-mux-%d", os.Getpid())
 	_ = exec.Command("ssh", "-M", "-f", "-N", "-o", "ControlPath="+socketPath, remoteHost).Run()
 	defer func() {
@@ -167,18 +167,18 @@ func exportLatestISO(remoteHost, remoteDir, prefixOverride string, clean bool) e
 
 	if clean {
 		displayTarget, rmCmd := buildRemoteCleanISOCommand(remoteDir, pattern)
-		fmt.Printf("==> Pulizia versioni precedenti su %s (%s)...\n", remoteHost, displayTarget)
+		fmt.Printf("==> Cleaning previous versions on %s (%s)...\n", remoteHost, displayTarget)
 		_ = exec.Command("ssh", "-o", "ControlPath="+socketPath, remoteHost, rmCmd).Run()
 	}
 
-	fmt.Printf("==> Trasferimento %s -> %s:%s...\n", filepath.Base(latestFile), remoteHost, remoteDir)
+	fmt.Printf("==> Transferring %s -> %s:%s...\n", filepath.Base(latestFile), remoteHost, remoteDir)
 	scp := exec.Command("scp", "-o", "ControlPath="+socketPath, latestFile, remoteHost+":"+remoteDir)
 	scp.Stdout = os.Stdout
 	scp.Stderr = os.Stderr
 	if err := scp.Run(); err != nil {
-		return fmt.Errorf("scp fallito: %w", err)
+		return fmt.Errorf("scp failed: %w", err)
 	}
-	fmt.Println("==> Export ISO completato con successo.")
+	fmt.Println("==> ISO export completed successfully.")
 	return nil
 }
 
@@ -216,7 +216,7 @@ func findLatestLocalISO(searchDirs []string, pattern string) (string, error) {
 		}
 	}
 	if latestFile == "" {
-		return "", fmt.Errorf("nessuna ISO trovata con pattern %q in %v", pattern, searchDirs)
+		return "", fmt.Errorf("no ISO found matching pattern %q in %v", pattern, searchDirs)
 	}
 	return latestFile, nil
 }
@@ -268,9 +268,9 @@ func isKnownSetupArch(arch string) bool {
 	}
 }
 
-// parseSetupPackageName riconosce sia i pacchetti versionati "eggs-setup-<version>-<arch>"
-// (es. "eggs-setup-26.12.12-amd64") sia il formato legacy "eggs-setup-<arch>",
-// scartando file ausiliari come ".sha256", ".sig" o backup "~".
+// parseSetupPackageName recognizes both versioned packages "eggs-setup-<version>-<arch>"
+// (e.g. "eggs-setup-26.12.12-amd64") and the legacy format "eggs-setup-<arch>",
+// ignoring auxiliary files such as ".sha256", ".sig", or "~" backups.
 func parseSetupPackageName(base string) (version, arch string, ok bool) {
 	prefix := exportPkgDefaultName + "-"
 	if !strings.HasPrefix(base, prefix) || strings.HasSuffix(base, "~") {
@@ -467,7 +467,7 @@ func resolveSetupPackage(binOverride string) (pkgBinaryTarget, error) {
 	if trimmed != "" {
 		st, err := os.Stat(trimmed)
 		if err != nil {
-			return pkgBinaryTarget{}, fmt.Errorf("percorso specificato non trovato (%s): %w", trimmed, err)
+			return pkgBinaryTarget{}, fmt.Errorf("specified path not found (%s): %w", trimmed, err)
 		}
 		if !st.IsDir() {
 			localPath := trimmed
@@ -483,7 +483,7 @@ func resolveSetupPackage(binOverride string) (pkgBinaryTarget, error) {
 		if target, ok := resolveSetupPackageFromDir(trimmed); ok {
 			return target, nil
 		}
-		return pkgBinaryTarget{}, fmt.Errorf("pacchetto %q (o %q) non trovato nella directory %s (compilalo con 'make release' o 'make setup')", archPattern, exportPkgDefaultName, trimmed)
+		return pkgBinaryTarget{}, fmt.Errorf("package %q (or %q) not found in directory %s (build it with 'make release' or 'make setup')", archPattern, exportPkgDefaultName, trimmed)
 	}
 
 	searchDirs := collectPkgSearchDirs()
@@ -517,7 +517,7 @@ func resolveSetupPackage(binOverride string) (pkgBinaryTarget, error) {
 		return pkgBinaryTarget{Name: exportPkgDefaultName, LocalPath: found}, nil
 	}
 
-	return pkgBinaryTarget{}, fmt.Errorf("pacchetto %q non trovato (compilalo con 'make release' o 'make setup', oppure passa --bin <percorso>)", archPattern)
+	return pkgBinaryTarget{}, fmt.Errorf("package %q not found (build it with 'make release' or 'make setup', or pass --bin <path>)", archPattern)
 }
 
 func resolveAllSetupPackages(binOverride string) ([]pkgBinaryTarget, error) {
@@ -525,14 +525,14 @@ func resolveAllSetupPackages(binOverride string) ([]pkgBinaryTarget, error) {
 	if trimmed != "" {
 		st, err := os.Stat(trimmed)
 		if err != nil {
-			return nil, fmt.Errorf("percorso specificato non trovato (%s): %w", trimmed, err)
+			return nil, fmt.Errorf("specified path not found (%s): %w", trimmed, err)
 		}
 		if !st.IsDir() {
-			return nil, fmt.Errorf("--bin %s punta a un singolo file: con --all specifica una directory (es. --bin ./dist) o ometti --bin", trimmed)
+			return nil, fmt.Errorf("--bin %s points to a single file: with --all specify a directory (e.g. --bin ./dist) or omit --bin", trimmed)
 		}
 		targets := findArchSetupPackagesInDir(trimmed)
 		if len(targets) == 0 {
-			return nil, fmt.Errorf("nessun pacchetto %q trovato nella directory %s (compila tutte le architetture con 'make release')", exportPkgDefaultName+"-<ver>-<arch>", trimmed)
+			return nil, fmt.Errorf("no %q package found in directory %s (build all architectures with 'make release')", exportPkgDefaultName+"-<ver>-<arch>", trimmed)
 		}
 		return targets, nil
 	}
@@ -543,7 +543,7 @@ func resolveAllSetupPackages(binOverride string) ([]pkgBinaryTarget, error) {
 		}
 	}
 
-	return nil, fmt.Errorf("nessun pacchetto %q trovato (compila tutte le architetture con 'make release' o passa --bin <directory>)", exportPkgDefaultName+"-<ver>-<arch>")
+	return nil, fmt.Errorf("no %q package found (build all architectures with 'make release' or pass --bin <directory>)", exportPkgDefaultName+"-<ver>-<arch>")
 }
 
 func normalizeRemotePkgDir(remoteDir string) string {
@@ -600,12 +600,12 @@ func exportAllSetupPackages(binOverride, remoteHost, remoteDir string, clean boo
 
 func transferSetupPackages(targets []pkgBinaryTarget, remoteHost, remoteDir string, clean bool) error {
 	if len(targets) == 0 {
-		return fmt.Errorf("nessun pacchetto da esportare")
+		return fmt.Errorf("no packages to export")
 	}
 
 	cleanRemoteDir, remotePrep := buildRemotePrepPkgCommand(remoteDir, clean)
 	for _, target := range targets {
-		fmt.Printf("==> Pacchetto %s rilevato: %s\n", target.Name, target.LocalPath)
+		fmt.Printf("==> Detected package %s: %s\n", target.Name, target.LocalPath)
 	}
 
 	socketPath := fmt.Sprintf("/tmp/eggs-ssh-mux-pkg-%d", os.Getpid())
@@ -616,36 +616,36 @@ func transferSetupPackages(targets []pkgBinaryTarget, remoteHost, remoteDir stri
 	}()
 
 	if clean {
-		fmt.Printf("==> Pulizia versioni precedenti su %s (%s)...\n", remoteHost, cleanRemoteDir)
+		fmt.Printf("==> Cleaning previous versions on %s (%s)...\n", remoteHost, cleanRemoteDir)
 	}
 	prepArgs := append(append([]string{}, muxArgs...), remoteHost, remotePrep)
 	if err := exec.Command("ssh", prepArgs...).Run(); err != nil {
-		return fmt.Errorf("preparazione directory remota %s:%s fallita: %w", remoteHost, cleanRemoteDir, err)
+		return fmt.Errorf("failed to prepare remote directory %s:%s: %w", remoteHost, cleanRemoteDir, err)
 	}
 
 	var remoteNames []string
 	for _, target := range targets {
 		remoteFile := cleanRemoteDir + "/" + target.Name
-		fmt.Printf("==> Invio %s -> %s:%s...\n", target.LocalPath, remoteHost, remoteFile)
+		fmt.Printf("==> Uploading %s -> %s:%s...\n", target.LocalPath, remoteHost, remoteFile)
 		scpArgs := append(append([]string{}, muxArgs...), target.LocalPath, remoteHost+":"+remoteFile)
 		scp := exec.Command("scp", scpArgs...)
 		scp.Stdout = os.Stdout
 		scp.Stderr = os.Stderr
 		if err := scp.Run(); err != nil {
-			return fmt.Errorf("trasferimento %s fallito: %w", target.LocalPath, err)
+			return fmt.Errorf("failed to transfer %s: %w", target.LocalPath, err)
 		}
 		remoteNames = append(remoteNames, target.Name)
 	}
 
 	chmodArgs := append(append([]string{}, muxArgs...), remoteHost, buildRemoteChmodPkgCommand(cleanRemoteDir, remoteNames...))
 	if err := exec.Command("ssh", chmodArgs...).Run(); err != nil {
-		return fmt.Errorf("impostazione permessi pacchetto remoto fallita: %w", err)
+		return fmt.Errorf("failed to set permissions on remote package(s): %w", err)
 	}
 
 	if len(remoteNames) == 1 {
-		fmt.Printf("==> Export pacchetto (%s) completato.\n", remoteNames[0])
+		fmt.Printf("==> Package export (%s) completed.\n", remoteNames[0])
 	} else {
-		fmt.Printf("==> Export pacchetti (%s) completato.\n", strings.Join(remoteNames, ", "))
+		fmt.Printf("==> Packages export (%s) completed.\n", strings.Join(remoteNames, ", "))
 	}
 	return nil
 }
@@ -667,11 +667,11 @@ func exportLogs(remoteHost, remoteDir string) error {
 	for _, c := range candidates {
 		if st, err := os.Stat(c.localPath); err == nil && !st.IsDir() {
 			valid = append(valid, c)
-			fmt.Printf("==> Trovato: %s -> %s\n", c.localPath, c.remoteName)
+			fmt.Printf("==> Found: %s -> %s\n", c.localPath, c.remoteName)
 		}
 	}
 	if len(valid) == 0 {
-		return fmt.Errorf("nessun file di log o configurazione trovato da esportare")
+		return fmt.Errorf("no log or configuration files found to export")
 	}
 
 	var script strings.Builder
@@ -702,6 +702,6 @@ func exportLogs(remoteHost, remoteDir string) error {
 	if err := sshCmd.Wait(); err != nil {
 		return err
 	}
-	fmt.Printf("==> %d file esportati in %s:%s.\n", len(valid), remoteHost, remoteDir)
+	fmt.Printf("==> %d file(s) exported to %s:%s.\n", len(valid), remoteHost, remoteDir)
 	return nil
 }

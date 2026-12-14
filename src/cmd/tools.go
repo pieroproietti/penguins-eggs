@@ -33,7 +33,7 @@ func runTools(args []string) int {
 			return 2
 		}
 		if err := tools.CleanHost(*verbose || *verboseShort, os.Stdout); err != nil {
-			fmt.Fprintf(os.Stderr, "Errore tools clean: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Error in tools clean: %v\n", err)
 			return 1
 		}
 		return 0
@@ -69,7 +69,7 @@ func runTools(args []string) int {
 			return 2
 		}
 		if err := tools.GenerateGrub40(isoArg, AppVersion, *write || *writeShort, os.Stdout); err != nil {
-			fmt.Fprintf(os.Stderr, "Errore tools grub40: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Error in tools grub40: %v\n", err)
 			return 1
 		}
 		return 0
@@ -93,7 +93,7 @@ func runTools(args []string) int {
 			targetUser = *userShort
 		}
 		if err := tools.SyncSkel(targetUser, os.Stdout); err != nil {
-			fmt.Fprintf(os.Stderr, "Errore tools skel: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Error in tools skel: %v\n", err)
 			return 1
 		}
 		return 0

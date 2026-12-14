@@ -19,7 +19,7 @@ func (a *AptManager) Detect(rootDir string) bool {
 }
 
 func (a *AptManager) CleanCache(rootDir string) error {
-	// Ignora eventuali errori di apt-get se il chroot non ha rete o lock attivi
+	// Ignore apt-get errors if the chroot lacks network access or has active locks
 	_ = sys.RunCmd(rootDir, "apt-get", "clean")
 
 	cacheDirs := []string{
@@ -56,7 +56,7 @@ func (a *AptManager) Install(rootDir string, pkgs ...string) error {
 	if len(pkgs) == 0 {
 		return nil
 	}
-	// Su VM o container vergini /var/lib/apt/lists può essere vuota: aggiorna gli indici se necessario
+	// On virgin VMs or containers /var/lib/apt/lists may be empty: refresh package indexes if needed
 	if !hasAptLists(rootDir) {
 		_ = sys.RunCmd(rootDir, "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "update")
 	}

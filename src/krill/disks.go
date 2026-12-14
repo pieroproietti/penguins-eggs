@@ -17,14 +17,14 @@ import (
 
 const espGPTGuid = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
 
-// DiskInfo descrive un disco fisico candidato all'installazione.
+// DiskInfo describes a physical disk candidate for installation.
 type DiskInfo struct {
-	Path      string // es. /dev/sda, /dev/vda, /dev/nvme0n1
-	Name      string // es. sda
-	Model     string // Modello hardware (se riportato da lsblk)
-	Size      string // Dimensione leggibile, es. "32.0G"
+	Path      string // e.g. /dev/sda, /dev/vda, /dev/nvme0n1
+	Name      string // e.g. sda
+	Model     string // Hardware model (if reported by lsblk)
+	Size      string // Human-readable size, e.g. "32.0G"
 	SizeBytes int64
-	IsLive    bool // true se ospita il supporto live corrente
+	IsLive    bool // true if hosting the active live medium
 }
 
 func (d DiskInfo) Label() string {
@@ -34,7 +34,7 @@ func (d DiskInfo) Label() string {
 	return fmt.Sprintf("%s (%s)", d.Path, d.Size)
 }
 
-// PartitionInfo descrive una partizione rilevata sui dischi del sistema.
+// PartitionInfo describes a partition detected on system disks.
 type PartitionInfo struct {
 	Disk       string
 	Path       string
@@ -69,7 +69,7 @@ func (p PartitionInfo) DisplayString() string {
 	return fmt.Sprintf("%s (%s)", p.Path, strings.Join(parts, " - "))
 }
 
-// SystemDefaults raccoglie i valori predefiniti rilevati dall'ambiente live corrente.
+// SystemDefaults collects default values detected from the running live environment.
 type SystemDefaults struct {
 	ProductName string
 	DistroID    string
@@ -90,13 +90,13 @@ type SystemDefaults struct {
 	NetDNS      string
 }
 
-// IsUEFI restituisce true quando il sistema è avviato in modalità UEFI.
+// IsUEFI returns true when the system is booted in UEFI mode.
 func IsUEFI() bool {
 	st, err := os.Stat("/sys/firmware/efi")
 	return err == nil && st.IsDir()
 }
 
-// DefaultTableType restituisce "gpt" su UEFI e "msdos" su BIOS Legacy.
+// DefaultTableType returns "gpt" on UEFI and "msdos" on Legacy BIOS.
 func DefaultTableType() string {
 	if IsUEFI() {
 		return "gpt"
@@ -104,8 +104,8 @@ func DefaultTableType() string {
 	return "msdos"
 }
 
-// AvailableFilesystems restituisce i filesystem formattabili sul sistema corrente.
-// Su BIOS Legacy (msdos) abilita ext4, btrfs e xfs (supportati da GRUB i386-pc), escludendo f2fs.
+// AvailableFilesystems returns the filesystems that can be formatted on the current system.
+// On Legacy BIOS (msdos) it enables ext4, btrfs, and xfs (supported by GRUB i386-pc), excluding f2fs.
 func AvailableFilesystems() []string {
 	candidates := []string{"ext4", "btrfs", "xfs"}
 	if IsUEFI() {
@@ -142,10 +142,10 @@ type lsblkDevice struct {
 	Children    []lsblkDevice   `json:"children"`
 }
 
-// DetectStorage interroga lsblk in JSON (con fallback nativo Go su /sys/block + /proc/mounts
-// quando lsblk manca o è l'applet minimale BusyBox privo di -J/-o) e restituisce i dischi fisici
-// installabili (escludendo loop, zram, cdrom, dischi < 1 GB e dischi con il supporto live montato)
-// insieme all'inventario completo delle partizioni.
+// DetectStorage queries lsblk in JSON (with a native Go fallback on /sys/block + /proc/mounts
+// when lsblk is missing or is the minimal BusyBox applet lacking -J/-o) and returns installable
+// physical disks (excluding loop, zram, cdrom, disks < 1 GB, and disks hosting the live medium)
+// along with the full partition inventory.
 func DetectStorage() ([]DiskInfo, []PartitionInfo, error) {
 	var lsblkErr error
 	if lsblkBin, err := lookupSystemBin("lsblk"); err == nil {
@@ -157,24 +157,24 @@ func DetectStorage() ([]DiskInfo, []PartitionInfo, error) {
 			}
 			lsblkErr = parseErr
 		} else {
-			lsblkErr = fmt.Errorf("esecuzione lsblk fallita: %w", runErr)
+			lsblkErr = fmt.Errorf("lsblk execution failed: %w", runErr)
 		}
 	} else {
-		lsblkErr = fmt.Errorf("lsblk non disponibile: %w", err)
+		lsblkErr = fmt.Errorf("lsblk unavailable: %w", err)
 	}
 
 	disks, parts, sysErr := DetectStorageFromSysfs("/sys/block", "/proc/mounts")
 	if sysErr == nil {
 		return disks, parts, nil
 	}
-	return nil, nil, fmt.Errorf("%v; fallback sysfs: %w", lsblkErr, sysErr)
+	return nil, nil, fmt.Errorf("%v; sysfs fallback: %w", lsblkErr, sysErr)
 }
 
-// ParseLsblkStorage analizza l'output JSON di lsblk (esposto anche per i test unitari).
+// ParseLsblkStorage parses lsblk JSON output (also exported for unit testing).
 func ParseLsblkStorage(rawJSON []byte) ([]DiskInfo, []PartitionInfo, error) {
 	var tree lsblkJSON
 	if err := json.Unmarshal(rawJSON, &tree); err != nil {
-		return nil, nil, fmt.Errorf("parsing JSON lsblk: %w", err)
+		return nil, nil, fmt.Errorf("parsing lsblk JSON: %w", err)
 	}
 	disks, parts := buildStorageFromDevices(tree.BlockDevices)
 	return disks, parts, nil
@@ -207,7 +207,7 @@ func buildStorageFromDevices(devices []lsblkDevice) ([]DiskInfo, []PartitionInfo
 			model = strings.TrimSpace(*dev.Model)
 		}
 
-		// Dischi candidati a "Erase Disk": escludiamo dischi read-only o che ospitano il media live
+		// Candidate disks for "Erase Disk": exclude read-only disks or disks hosting the live medium
 		if !dev.ReadOnly && !deviceTreeHasLiveMount(dev) {
 			disks = append(disks, DiskInfo{
 				Path:      diskPath,
@@ -225,13 +225,13 @@ func buildStorageFromDevices(devices []lsblkDevice) ([]DiskInfo, []PartitionInfo
 	return disks, parts
 }
 
-// DetectStorageFromSysfs scansiona in Go puro /sys/block e /proc/mounts (arricchendo le partizioni
-// con blkid se disponibile sul sistema reale), garantendo il funzionamento di Krill anche su Alpine /
-// BusyBox quando lsblk di util-linux non è installato.
+// DetectStorageFromSysfs scans /sys/block and /proc/mounts in pure Go (enriching partitions
+// with blkid when available on the live system), keeping Krill functional on Alpine /
+// BusyBox when util-linux lsblk is not installed.
 func DetectStorageFromSysfs(sysBlockDir, procMountsPath string) ([]DiskInfo, []PartitionInfo, error) {
 	entries, err := os.ReadDir(sysBlockDir)
 	if err != nil {
-		return nil, nil, fmt.Errorf("lettura %s: %w", sysBlockDir, err)
+		return nil, nil, fmt.Errorf("reading %s: %w", sysBlockDir, err)
 	}
 
 	mountsByDev, fsByDev := readProcMountsMap(procMountsPath)
@@ -253,7 +253,7 @@ func DetectStorageFromSysfs(sysBlockDir, procMountsPath string) ([]DiskInfo, []P
 		if stErr != nil || !st.IsDir() {
 			continue
 		}
-		// Esclude volumi virtuali device-mapper / mdraid eventualmente rinominati
+		// Exclude virtual device-mapper / mdraid volumes even if renamed
 		if pathExists(filepath.Join(diskSysDir, "dm")) || pathExists(filepath.Join(diskSysDir, "md")) {
 			continue
 		}
@@ -464,7 +464,7 @@ func parseLsblkBytes(raw json.RawMessage) (int64, string) {
 	return 0, "?"
 }
 
-// IsLiveMountPoint riconosce i punti di mount del media ISO/USB live.
+// IsLiveMountPoint identifies live ISO/USB medium mount points.
 func IsLiveMountPoint(mp string) bool {
 	if mp == "/" {
 		return true
@@ -564,7 +564,7 @@ func isEFIPartition(fsType, label, partLabel, partType string, mounts []string) 
 	return false
 }
 
-// IsWindowsPartition protegge NTFS, BitLocker, MSR e Windows Recovery dalla sovrascrittura accidentale.
+// IsWindowsPartition protects NTFS, BitLocker, MSR, and Windows Recovery partitions from accidental overwrite.
 func IsWindowsPartition(fs, partType, label, partLabel string) bool {
 	fsLower := strings.ToLower(fs)
 	if fsLower == "ntfs" || fsLower == "bitlocker" {
@@ -587,7 +587,7 @@ func IsWindowsPartition(fs, partType, label, partLabel string) bool {
 	return false
 }
 
-// CandidateRootPartitions filtra le partizioni idonee alla modalità "Replace Partition" (>= 4 GiB, non EFI/Windows/swap/occupate).
+// CandidateRootPartitions filters partitions eligible for "Replace Partition" mode (>= 4 GiB, non-EFI/Windows/swap/busy).
 func CandidateRootPartitions(all []PartitionInfo) []PartitionInfo {
 	var out []PartitionInfo
 	for _, p := range all {
@@ -605,7 +605,7 @@ func CandidateRootPartitions(all []PartitionInfo) []PartitionInfo {
 	return out
 }
 
-// CandidateEFIPartitions estrae le partizioni ESP utilizzabili su sistemi UEFI pre-partizionati.
+// CandidateEFIPartitions extracts usable ESP partitions on pre-partitioned UEFI systems.
 func CandidateEFIPartitions(all []PartitionInfo) []PartitionInfo {
 	var out []PartitionInfo
 	for _, p := range all {
@@ -616,7 +616,7 @@ func CandidateEFIPartitions(all []PartitionInfo) []PartitionInfo {
 	return out
 }
 
-// CandidateHomePartitions filtra eventuali partizioni Linux esistenti utilizzabili come /home preservata senza formattazione.
+// CandidateHomePartitions filters existing Linux partitions usable as a preserved unformatted /home.
 func CandidateHomePartitions(all []PartitionInfo, rootPartPath, espPartPath string) []PartitionInfo {
 	var out []PartitionInfo
 	for _, p := range all {
@@ -634,7 +634,7 @@ func CandidateHomePartitions(all []PartitionInfo, rootPartPath, espPartPath stri
 	return out
 }
 
-// DetectSystemDefaults rileva nome distribuzione, lingua, fuso orario, tastiera, gruppi e rete dal sistema live.
+// DetectSystemDefaults detects distro name, locale, timezone, keyboard, groups, and network from the live system.
 func DetectSystemDefaults(liveUser string) SystemDefaults {
 	d := SystemDefaults{
 		ProductName: "Linux",
@@ -648,7 +648,7 @@ func DetectSystemDefaults(liveUser string) SystemDefaults {
 		AdminGroup:  "wheel",
 	}
 
-	// 1. /etc/os-release (con fallback /usr/lib/os-release)
+	// 1. /etc/os-release (with /usr/lib/os-release fallback)
 	osRel := sys.ReadOSRelease("/")
 	if v := osRel.DisplayName(""); v != "" {
 		d.ProductName = v
@@ -671,7 +671,7 @@ func DetectSystemDefaults(liveUser string) SystemDefaults {
 		d.Hostname = d.DistroID
 	}
 
-	// 3. Lingua
+	// 3. Language
 	if lang := strings.TrimSpace(os.Getenv("LANG")); lang != "" && lang != "C" && lang != "POSIX" {
 		d.Language = lang
 	}
@@ -690,7 +690,7 @@ func DetectSystemDefaults(liveUser string) SystemDefaults {
 		}
 	}
 
-	// 5. Tastiera
+	// 5. Keyboard
 	if raw, err := os.ReadFile("/etc/default/keyboard"); err == nil {
 		for _, ln := range strings.Split(string(raw), "\n") {
 			k, v, ok := strings.Cut(strings.TrimSpace(ln), "=")
@@ -735,18 +735,18 @@ func DetectSystemDefaults(liveUser string) SystemDefaults {
 		}
 	}
 
-	// 6. Gruppi utente e gruppo amministratore (sudo vs wheel)
+	// 6. User groups and admin group (sudo vs wheel)
 	d.UserGroups, d.AdminGroup = detectUserGroups(liveUser)
 
-	// 7. Rete attuale
+	// 7. Current network
 	d.NetIface, d.NetAddress, d.NetNetmask, d.NetGateway, d.NetDNS = detectLiveNetwork()
 	d.NetIfaces = DetectNetworkInterfaces(d.NetIface)
 
 	return d
 }
 
-// DetectNetworkInterfaces elenca le interfacce di rete non-loopback presenti sul sistema,
-// posizionando per prima l'interfaccia predefinita (se rilevata).
+// DetectNetworkInterfaces lists non-loopback network interfaces present on the system,
+// placing the preferred default interface first (when detected).
 func DetectNetworkInterfaces(preferred string) []string {
 	var list []string
 	seen := make(map[string]bool)
@@ -764,7 +764,7 @@ func DetectNetworkInterfaces(preferred string) []string {
 			if ifc.Flags&net.FlagLoopback != 0 {
 				continue
 			}
-			// Ignora bridge/veth effimeri virtuali se non sono l'interfaccia preferita
+			// Ignore ephemeral virtual bridges/veths unless explicitly preferred
 			if strings.HasPrefix(ifc.Name, "veth") || strings.HasPrefix(ifc.Name, "virbr") || strings.HasPrefix(ifc.Name, "docker") {
 				continue
 			}

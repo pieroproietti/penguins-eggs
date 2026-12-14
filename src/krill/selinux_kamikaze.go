@@ -16,9 +16,9 @@ const (
 	kamikazeWantRel    = "etc/systemd/system/multi-user.target.wants/krill-selinux-cleanup.service"
 )
 
-// canArmSELinuxKamikaze verifica se il sistema target installato possiede tutti i requisiti
-// per eseguire il ciclo automatico in due fasi (autorelabel al primo boot in permissive mode
-// + servizio Kamikaze systemd che ripulisce GRUB e riavvia in modalità enforcing).
+// canArmSELinuxKamikaze checks whether the installed target system meets all requirements
+// to run the two-phase automatic cycle (first-boot autorelabel in permissive mode
+// + Kamikaze systemd service that cleans up GRUB and reboots into enforcing mode).
 func canArmSELinuxKamikaze(prof *TargetProfile) bool {
 	if prof == nil || !prof.SELinux.NeedsTargetRelabel() || !prof.SELinux.HasAutorelabel {
 		return false
@@ -27,7 +27,7 @@ func canArmSELinuxKamikaze(prof *TargetProfile) bool {
 	if !prof.IsUEFI && runtime.GOARCH == "riscv64" {
 		return false
 	}
-	// Esclude target Arch/Pacman configurati con systemd-boot anziché GRUB
+	// Exclude Arch/Pacman targets configured with systemd-boot instead of GRUB
 	if prof.IsUEFI && prof.PkgManagerName == "pacman" && (pathExists(filepath.Join(root, "boot/loader/loader.conf")) ||
 		pathExists(filepath.Join(root, "boot/efi/loader/loader.conf")) ||
 		(!hasTargetBin(root, "grub-install") && hasTargetBin(root, "bootctl"))) {
@@ -43,11 +43,11 @@ func canArmSELinuxKamikaze(prof *TargetProfile) bool {
 	return hasSystemd
 }
 
-// injectKamikazeGrubDefaults prepara /etc/default/grub per la Fase 1 del ciclo Kamikaze:
-//   - inietta `enforcing=0` in GRUB_CMDLINE_LINUX (o GRUB_CMDLINE_LINUX_DEFAULT se assente),
-//     rimuovendo eventuali `selinux=0` che impedirebbero il caricamento della policy durante il relabel;
-//   - riduce temporaneamente `GRUB_TIMEOUT=1` per velocizzare i riavvii tecnici, restituendo
-//     il timeout originale da ripristinare in Fase 2 (default "5").
+// injectKamikazeGrubDefaults prepares /etc/default/grub for Phase 1 of the Kamikaze cycle:
+//   - injects `enforcing=0` into GRUB_CMDLINE_LINUX (or GRUB_CMDLINE_LINUX_DEFAULT if absent),
+//     removing any `selinux=0` token that would prevent policy loading during relabeling;
+//   - temporarily lowers `GRUB_TIMEOUT=1` to speed up intermediate reboots, returning
+//     the original timeout to restore in Phase 2 (default "5").
 func injectKamikazeGrubDefaults(grubDefaultPath string) string {
 	origTimeout := "5"
 	raw, err := os.ReadFile(grubDefaultPath)
@@ -95,10 +95,10 @@ func injectKamikazeGrubDefaults(grubDefaultPath string) string {
 	return origTimeout
 }
 
-// installKamikazeSELinuxService installa e abilita nel target lo script e l'unità systemd
-// di Fase 2 (`krill-selinux-cleanup.service`), che scatta automaticamente al boot successivo
-// alla rimozione di `/.autorelabel` (`ConditionPathExists=!/.autorelabel`), ripulisce
-// `enforcing=0` da GRUB, ripristina il timeout originale, si auto-disabilita e riavvia.
+// installKamikazeSELinuxService installs and enables the Phase 2 script and systemd unit
+// (`krill-selinux-cleanup.service`) in the target, which triggers automatically on the boot
+// following `/.autorelabel` removal (`ConditionPathExists=!/.autorelabel`), strips
+// `enforcing=0` from GRUB, restores the original timeout, disables itself, and reboots.
 func installKamikazeSELinuxService(prof *TargetProfile, origTimeout string, out io.Writer) error {
 	if _, err := strconv.Atoi(origTimeout); err != nil || origTimeout == "" {
 		origTimeout = "5"
@@ -162,7 +162,7 @@ systemctl reboot
 
 	serviceBody := `[Unit]
 Description=Krill SELinux Post-Install Cleanup
-# Scatta solo dopo che selinux-autorelabel ha completato il relabeling e rimosso /.autorelabel
+# Runs only after selinux-autorelabel completes relabeling and removes /.autorelabel
 ConditionPathExists=!/.autorelabel
 After=multi-user.target
 
@@ -193,9 +193,9 @@ WantedBy=multi-user.target
 	return nil
 }
 
-// disableTargetSELinuxFallback disabilita SELinux sul sistema installato quando SELinux risulta
-// attivo nella configurazione ma manca il servizio `selinux-autorelabel` (o GRUB/systemd)
-// necessario per rietichettare in sicurezza il filesystem estratto dallo SquashFS `-no-xattrs`.
+// disableTargetSELinuxFallback disables SELinux on the installed system when SELinux is
+// enabled in configuration but the `selinux-autorelabel` service (or GRUB/systemd) required
+// to safely relabel the `-no-xattrs` SquashFS-extracted filesystem is missing.
 func disableTargetSELinuxFallback(targetRoot string) {
 	_ = os.Remove(filepath.Join(targetRoot, ".autorelabel"))
 

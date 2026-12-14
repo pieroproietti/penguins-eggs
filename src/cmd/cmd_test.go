@@ -17,15 +17,15 @@ import (
 
 func TestDispatchSubcommands(t *testing.T) {
 	if code := dispatch(nil); code != 0 {
-		t.Fatalf("dispatch(nil) = %d, atteso 0", code)
+		t.Fatalf("dispatch(nil) = %d, expected 0", code)
 	}
 	if code := dispatch([]string{"version"}); code != 0 {
-		t.Fatalf("dispatch(version) = %d, atteso 0", code)
+		t.Fatalf("dispatch(version) = %d, expected 0", code)
 	}
 	if code := dispatch([]string{"--help"}); code != 0 {
-		t.Fatalf("dispatch(--help) = %d, atteso 0", code)
+		t.Fatalf("dispatch(--help) = %d, expected 0", code)
 	}
-	// Verifica che 'prerequisites' sia nascosto dall'help pubblico ma ancora invocabile direttamente
+	// Verify that 'prerequisites' is hidden from public help while still directly callable
 	origStdout := os.Stdout
 	rPipe, wPipe, pipeErr := os.Pipe()
 	if pipeErr != nil {
@@ -39,16 +39,16 @@ func TestDispatchSubcommands(t *testing.T) {
 	_, _ = io.Copy(&helpBuf, rPipe)
 	_ = rPipe.Close()
 	if helpCode != 0 {
-		t.Fatalf("dispatch(--help) = %d, atteso 0", helpCode)
+		t.Fatalf("dispatch(--help) = %d, expected 0", helpCode)
 	}
 	if strings.Contains(helpBuf.String(), "prerequisites") {
-		t.Fatalf("printUsage() non deve mostrare il comando nascosto 'prerequisites':\n%s", helpBuf.String())
+		t.Fatalf("printUsage() must not display hidden command 'prerequisites':\n%s", helpBuf.String())
 	}
 	if strings.Contains(helpBuf.String(), "completion") {
-		t.Fatalf("printUsage() non deve mostrare il comando nascosto 'completion':\n%s", helpBuf.String())
+		t.Fatalf("printUsage() must not display hidden command 'completion':\n%s", helpBuf.String())
 	}
 	if strings.Contains(helpBuf.String(), "detect") {
-		t.Fatalf("printUsage() non deve mostrare il comando nascosto 'detect':\n%s", helpBuf.String())
+		t.Fatalf("printUsage() must not display hidden command 'detect':\n%s", helpBuf.String())
 	}
 	for _, sub := range []string{
 		"adapt", "completion", "config", "destroy", "detect", "export",
@@ -56,84 +56,84 @@ func TestDispatchSubcommands(t *testing.T) {
 		"tools", "cleanup",
 	} {
 		if code := dispatch([]string{"help", sub}); code != 0 {
-			t.Fatalf("dispatch(help %s) = %d, atteso 0", sub, code)
+			t.Fatalf("dispatch(help %s) = %d, expected 0", sub, code)
 		}
 	}
 	for _, sh := range []string{"bash", "zsh", "fish"} {
 		if code := dispatch([]string{"completion", sh}); code != 0 {
-			t.Fatalf("dispatch(completion %s) = %d, atteso 0", sh, code)
+			t.Fatalf("dispatch(completion %s) = %d, expected 0", sh, code)
 		}
 	}
 	tmpRoot := t.TempDir()
 	if code := dispatch([]string{"completion", "--install", "--root", tmpRoot}); code != 0 {
-		t.Fatalf("dispatch(completion --install --root) = %d, atteso 0", code)
+		t.Fatalf("dispatch(completion --install --root) = %d, expected 0", code)
 	}
 	if _, err := os.Stat(filepath.Join(tmpRoot, "usr/share/bash-completion/completions/eggs")); err != nil {
-		t.Fatalf("file bash completion non installato: %v", err)
+		t.Fatalf("bash completion file not installed: %v", err)
 	}
 	for _, toolSub := range []string{"clean", "grub40", "skel"} {
 		if code := dispatch([]string{"tools", toolSub, "--help"}); code != 0 {
-			t.Fatalf("dispatch(tools %s --help) = %d, atteso 0", toolSub, code)
+			t.Fatalf("dispatch(tools %s --help) = %d, expected 0", toolSub, code)
 		}
 	}
 	if code := dispatch([]string{"tools", "build"}); code != 2 {
-		t.Fatalf("dispatch(tools build) doveva essere rimosso (exit 2), got %d", code)
+		t.Fatalf("dispatch(tools build) should have been removed (exit 2), got %d", code)
 	}
 	if code := dispatch([]string{"tools", "repo"}); code != 2 {
-		t.Fatalf("dispatch(tools repo) doveva essere rimosso (exit 2), got %d", code)
+		t.Fatalf("dispatch(tools repo) should have been removed (exit 2), got %d", code)
 	}
 	if code := dispatch([]string{"remaster"}); code != 2 {
-		t.Fatalf("dispatch(remaster) doveva essere rimosso (exit 2), got %d", code)
+		t.Fatalf("dispatch(remaster) should have been removed (exit 2), got %d", code)
 	}
 	if code := dispatch([]string{"wizard"}); code != 2 {
-		t.Fatalf("dispatch(wizard) doveva essere rimosso (exit 2), got %d", code)
+		t.Fatalf("dispatch(wizard) should have been removed (exit 2), got %d", code)
 	}
 	if code := dispatch([]string{"kill"}); code != 2 {
-		t.Fatalf("dispatch(kill) doveva essere rimosso (exit 2), got %d", code)
+		t.Fatalf("dispatch(kill) should have been removed (exit 2), got %d", code)
 	}
 	if code := dispatch([]string{"produce", "--wizard"}); code != 2 {
-		t.Fatalf("dispatch(produce --wizard) doveva essere rimosso (exit 2), got %d", code)
+		t.Fatalf("dispatch(produce --wizard) should have been removed (exit 2), got %d", code)
 	}
 	if code := dispatch([]string{"produce", "--clone", "--crypted"}); code != 2 {
-		t.Fatalf("dispatch(produce --clone --crypted) doveva fallire per mutua esclusione (exit 2), got %d", code)
+		t.Fatalf("dispatch(produce --clone --crypted) should fail due to mutual exclusion (exit 2), got %d", code)
 	}
 	for _, expSub := range []string{"iso", "pkg", "log"} {
 		if code := dispatch([]string{"export", expSub, "--help"}); code != 0 {
-			t.Fatalf("dispatch(export %s --help) = %d, atteso 0", expSub, code)
+			t.Fatalf("dispatch(export %s --help) = %d, expected 0", expSub, code)
 		}
 	}
 	if code := dispatch([]string{"config", "--show"}); code != 0 {
-		t.Fatalf("dispatch(config --show) = %d, atteso 0", code)
+		t.Fatalf("dispatch(config --show) = %d, expected 0", code)
 	}
 	if code := dispatch([]string{"config", "--json"}); code != 0 {
-		t.Fatalf("dispatch(config --json) = %d, atteso 0", code)
+		t.Fatalf("dispatch(config --json) = %d, expected 0", code)
 	}
 	if code := dispatch([]string{"mcp", "status"}); code != 0 {
-		t.Fatalf("dispatch(mcp status) = %d, atteso 0", code)
+		t.Fatalf("dispatch(mcp status) = %d, expected 0", code)
 	}
-	if code := dispatch([]string{"comando-inesistente"}); code != 2 {
-		t.Fatalf("dispatch(comando-inesistente) = %d, atteso 2", code)
+	if code := dispatch([]string{"nonexistent-command"}); code != 2 {
+		t.Fatalf("dispatch(nonexistent-command) = %d, expected 2", code)
 	}
 }
 
 func TestDispatchDetectOnSimulatedRoots(t *testing.T) {
 	garudaRoot := filepath.Join("..", "..", "testdata", "roots", "garuda")
 	if _, err := os.Stat(garudaRoot); err != nil {
-		t.Skipf("testdata non trovato in %s", garudaRoot)
+		t.Skipf("testdata not found in %s", garudaRoot)
 	}
 
 	if code := dispatch([]string{"detect", garudaRoot}); code != 0 {
-		t.Fatalf("dispatch(detect garuda) = %d, atteso 0", code)
+		t.Fatalf("dispatch(detect garuda) = %d, expected 0", code)
 	}
 	if code := dispatch([]string{"detect", "--root", garudaRoot}); code != 0 {
-		t.Fatalf("dispatch(detect --root garuda) = %d, atteso 0", code)
+		t.Fatalf("dispatch(detect --root garuda) = %d, expected 0", code)
 	}
 	if code := dispatch([]string{"detect", "--json", "--root", garudaRoot}); code != 0 {
-		t.Fatalf("dispatch(detect --json --root garuda) = %d, atteso 0", code)
+		t.Fatalf("dispatch(detect --json --root garuda) = %d, expected 0", code)
 	}
-	// Compatibilità posizionale diretta `eggs <rootDir>`
+	// Direct positional compatibility `eggs <rootDir>`
 	if code := dispatch([]string{garudaRoot}); code != 0 {
-		t.Fatalf("dispatch(garudaRoot) = %d, atteso 0", code)
+		t.Fatalf("dispatch(garudaRoot) = %d, expected 0", code)
 	}
 }
 
@@ -143,8 +143,8 @@ func TestDispatchSysinstallDryRunWithKrill(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verifica sia `eggs sysinstall krill --unattended --dry-run ...`
-	// sia `eggs sysinstall --unattended --dry-run ... krill`
+	// Test both `eggs sysinstall krill --unattended --dry-run ...`
+	// and `eggs sysinstall --unattended --dry-run ... krill`
 	args1 := []string{
 		"sysinstall", "krill",
 		"--unattended",
@@ -154,7 +154,7 @@ func TestDispatchSysinstallDryRunWithKrill(t *testing.T) {
 		"--hostname", "colibri",
 	}
 	if code := dispatch(args1); code != 0 {
-		t.Fatalf("dispatch(sysinstall krill --unattended --dry-run) = %d, atteso 0", code)
+		t.Fatalf("dispatch(sysinstall krill --unattended --dry-run) = %d, expected 0", code)
 	}
 
 	args2 := []string{
@@ -167,17 +167,17 @@ func TestDispatchSysinstallDryRunWithKrill(t *testing.T) {
 		"krill",
 	}
 	if code := dispatch(args2); code != 0 {
-		t.Fatalf("dispatch(sysinstall --unattended ... krill) = %d, atteso 0", code)
+		t.Fatalf("dispatch(sysinstall --unattended ... krill) = %d, expected 0", code)
 	}
 }
 
 func TestDispatchSysinstallFinalizeDryRun(t *testing.T) {
 	garudaRoot := filepath.Join("..", "..", "testdata", "roots", "garuda")
 	if _, err := os.Stat(garudaRoot); err != nil {
-		t.Skipf("testdata non trovato in %s", garudaRoot)
+		t.Skipf("testdata not found in %s", garudaRoot)
 	}
 
-	// Simula l'invocazione esatta eseguita da Calamares shellprocess@eggs-finalizer
+	// Simulate the exact invocation run by Calamares shellprocess@eggs-finalizer
 	args := []string{
 		"sysinstall",
 		"--finalize",
@@ -188,7 +188,7 @@ func TestDispatchSysinstallFinalizeDryRun(t *testing.T) {
 		"--device", "/dev/vda2",
 	}
 	if code := dispatch(args); code != 0 {
-		t.Fatalf("dispatch(sysinstall --finalize --initramfs dracut --dry-run) = %d, atteso 0", code)
+		t.Fatalf("dispatch(sysinstall --finalize --initramfs dracut --dry-run) = %d, expected 0", code)
 	}
 }
 
@@ -199,17 +199,17 @@ func TestResolveAndExportSetupPackage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Risoluzione da directory esplicita (--bin <dir>) contenente eggs-setup
+	// 1. Resolve from explicit directory (--bin <dir>) containing eggs-setup
 	targetFromDir, err := resolveSetupPackage(suiteDir)
 	if err != nil {
-		t.Fatalf("resolveSetupPackage(dir) fallita: %v", err)
+		t.Fatalf("resolveSetupPackage(dir) failed: %v", err)
 	}
 	if targetFromDir.Name != "eggs-setup" || targetFromDir.LocalPath != setupPath {
-		t.Fatalf("targetFromDir = %+v, atteso Name=eggs-setup LocalPath=%q", targetFromDir, setupPath)
+		t.Fatalf("targetFromDir = %+v, expected Name=eggs-setup LocalPath=%q", targetFromDir, setupPath)
 	}
 
-	// 2. Risoluzione da directory contenente pacchetti versionati (es. dist/):
-	// seleziona l'ultima versione disponibile per runtime.GOARCH preservando il nome file versionato.
+	// 2. Resolve from directory containing versioned packages (e.g. dist/):
+	// selects the latest version available for runtime.GOARCH while preserving the versioned filename.
 	distDir := t.TempDir()
 	legacyArchFile := filepath.Join(distDir, "eggs-setup-"+runtime.GOARCH)
 	oldVerArchFile := filepath.Join(distDir, "eggs-setup-26.12.12-0945-"+runtime.GOARCH)
@@ -221,52 +221,52 @@ func TestResolveAndExportSetupPackage(t *testing.T) {
 	}
 	targetFromDist, err := resolveSetupPackage(distDir)
 	if err != nil {
-		t.Fatalf("resolveSetupPackage(distDir) fallita: %v", err)
+		t.Fatalf("resolveSetupPackage(distDir) failed: %v", err)
 	}
 	wantHostName := "eggs-setup-26.12.12-1040-" + runtime.GOARCH
 	if targetFromDist.Name != wantHostName || targetFromDist.LocalPath != newVerArchFile {
-		t.Fatalf("targetFromDist = %+v, atteso Name=%s LocalPath=%q", targetFromDist, wantHostName, newVerArchFile)
+		t.Fatalf("targetFromDist = %+v, expected Name=%s LocalPath=%q", targetFromDist, wantHostName, newVerArchFile)
 	}
 
-	// 3. Risoluzione da file esplicito (--bin <file>) preserva il basename (es. eggs-setup-26.12.12-1040-arm64)
+	// 3. Resolve from explicit file (--bin <file>) preserves basename (e.g. eggs-setup-26.12.12-1040-arm64)
 	armFile := filepath.Join(distDir, "eggs-setup-26.12.12-1040-arm64")
 	if err := os.WriteFile(armFile, []byte("arm64-pkg"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	targetFromFile, err := resolveSetupPackage(armFile)
 	if err != nil {
-		t.Fatalf("resolveSetupPackage(file) fallita: %v", err)
+		t.Fatalf("resolveSetupPackage(file) failed: %v", err)
 	}
 	if targetFromFile.Name != "eggs-setup-26.12.12-1040-arm64" || targetFromFile.LocalPath != armFile {
-		t.Fatalf("targetFromFile = %+v, atteso Name=eggs-setup-26.12.12-1040-arm64 LocalPath=%q", targetFromFile, armFile)
+		t.Fatalf("targetFromFile = %+v, expected Name=eggs-setup-26.12.12-1040-arm64 LocalPath=%q", targetFromFile, armFile)
 	}
 
-	// 4. Directory priva di eggs-setup o file inesistente -> errore esplicito
+	// 4. Directory missing eggs-setup or nonexistent file -> explicit error
 	emptyDir := t.TempDir()
 	if _, err := resolveSetupPackage(emptyDir); err == nil {
-		t.Fatal("resolveSetupPackage su directory vuota doveva fallire")
+		t.Fatal("resolveSetupPackage on empty directory should have failed")
 	}
-	if _, err := resolveSetupPackage(filepath.Join(emptyDir, "non-esiste")); err == nil {
-		t.Fatal("resolveSetupPackage su file inesistente doveva fallire")
+	if _, err := resolveSetupPackage(filepath.Join(emptyDir, "does-not-exist")); err == nil {
+		t.Fatal("resolveSetupPackage on nonexistent file should have failed")
 	}
 
-	// 5. Comandi remoti di preparazione (--clean) e chmod
+	// 5. Remote preparation (--clean) and chmod commands
 	cleanDir, prepNoClean := buildRemotePrepPkgCommand("/eggs/", false)
 	if cleanDir != "/eggs" || prepNoClean != "mkdir -p /eggs" {
-		t.Errorf("prepNoClean = (%q, %q), atteso (/eggs, mkdir -p /eggs)", cleanDir, prepNoClean)
+		t.Errorf("prepNoClean = (%q, %q), expected (/eggs, mkdir -p /eggs)", cleanDir, prepNoClean)
 	}
 	_, prepClean := buildRemotePrepPkgCommand("/eggs/", true)
 	wantClean := "mkdir -p /eggs && rm -f /eggs/eggs-setup /eggs/eggs-setup-* /eggs/eggs /eggs/chef /eggs/wizard /eggs/penguins-eggs*"
 	if prepClean != wantClean {
-		t.Errorf("prepClean = %q, atteso %q", prepClean, wantClean)
+		t.Errorf("prepClean = %q, expected %q", prepClean, wantClean)
 	}
 	gotChmod := buildRemoteChmodPkgCommand("/eggs/", "eggs-setup")
 	wantChmod := "chmod 0755 /eggs/eggs-setup"
 	if gotChmod != wantChmod {
-		t.Errorf("chmodCmd = %q, atteso %q", gotChmod, wantChmod)
+		t.Errorf("chmodCmd = %q, expected %q", gotChmod, wantChmod)
 	}
 
-	// 6. Esecuzione completa exportSetupPackage con mock ssh e scp
+	// 6. Full exportSetupPackage execution with mocked ssh and scp
 	mockBin := t.TempDir()
 	logFile := filepath.Join(t.TempDir(), "calls.log")
 	mockScript := "#!/bin/sh\nprintf '%s %s\\n' \"$(basename \"$0\")\" \"$*\" >> " + logFile + "\n"
@@ -279,7 +279,7 @@ func TestResolveAndExportSetupPackage(t *testing.T) {
 	t.Setenv("PATH", mockBin+":"+os.Getenv("PATH"))
 
 	if err := exportSetupPackage(suiteDir, "root@192.168.1.2", "/eggs/", true); err != nil {
-		t.Fatalf("exportSetupPackage con mock ssh/scp fallita: %v", err)
+		t.Fatalf("exportSetupPackage with mocked ssh/scp failed: %v", err)
 	}
 	rawLog, err := os.ReadFile(logFile)
 	if err != nil {
@@ -292,7 +292,7 @@ func TestResolveAndExportSetupPackage(t *testing.T) {
 		"chmod 0755 /eggs/eggs-setup",
 	} {
 		if !containsSubstring(calls, expected) {
-			t.Errorf("log chiamate ssh/scp non contiene %q:\n%s", expected, calls)
+			t.Errorf("ssh/scp call log missing %q:\n%s", expected, calls)
 		}
 	}
 	for _, forbidden := range []string{
@@ -301,23 +301,23 @@ func TestResolveAndExportSetupPackage(t *testing.T) {
 		"root@192.168.1.2:/eggs/wizard",
 	} {
 		if containsSubstring(calls, forbidden) {
-			t.Errorf("log chiamate ssh/scp non deve trasferire i tre binari separati (%q):\n%s", forbidden, calls)
+			t.Errorf("ssh/scp call log must not transfer the three separate binaries (%q):\n%s", forbidden, calls)
 		}
 	}
 
-	// 7. Risoluzione ed export multi-architettura versionato (eggs export pkg --all)
+	// 7. Versioned multi-architecture resolution and export (eggs export pkg --all)
 	allDir := t.TempDir()
 	for _, name := range []string{
-		"eggs-setup-amd64",                           // legacy non versionato (sostituito dalla versione più recente)
-		"eggs-setup-26.12.11-1040-amd64",             // giorno precedente
-		"eggs-setup-26.12.12-0930-amd64",             // build precedente stesso giorno
-		"eggs-setup-26.12.12-1040-amd64",             // ultima versione amd64
-		"eggs-setup-26.12.11-1040-arm64",             // versione precedente arm64
-		"eggs-setup-26.12.12-1040-arm64",             // ultima versione arm64
-		"eggs-setup-26.12.12-1040-riscv64",           // ultima versione riscv64
-		"eggs-setup",                                 // non deve duplicare il binario senza suffisso arch
-		"eggs-setup-26.12.12-1040-amd64.sha256",      // i file ausiliari con estensione devono essere ignorati
-		"eggs-setup-26.12.12-1040-amd64~",            // backup da ignorare
+		"eggs-setup-amd64",                      // unversioned legacy (superseded by newer version)
+		"eggs-setup-26.12.11-1040-amd64",        // previous day
+		"eggs-setup-26.12.12-0930-amd64",        // earlier build on the same day
+		"eggs-setup-26.12.12-1040-amd64",        // latest amd64 version
+		"eggs-setup-26.12.11-1040-arm64",        // previous arm64 version
+		"eggs-setup-26.12.12-1040-arm64",        // latest arm64 version
+		"eggs-setup-26.12.12-1040-riscv64",      // latest riscv64 version
+		"eggs-setup",                            // must not duplicate binary without arch suffix
+		"eggs-setup-26.12.12-1040-amd64.sha256", // auxiliary files with extensions must be ignored
+		"eggs-setup-26.12.12-1040-amd64~",       // backup file to ignore
 	} {
 		if err := os.WriteFile(filepath.Join(allDir, name), []byte("pkg-"+name), 0755); err != nil {
 			t.Fatal(err)
@@ -326,7 +326,7 @@ func TestResolveAndExportSetupPackage(t *testing.T) {
 
 	allTargets, err := resolveAllSetupPackages(allDir)
 	if err != nil {
-		t.Fatalf("resolveAllSetupPackages(allDir) fallita: %v", err)
+		t.Fatalf("resolveAllSetupPackages(allDir) failed: %v", err)
 	}
 	wantNames := []string{
 		"eggs-setup-26.12.12-1040-amd64",
@@ -334,19 +334,19 @@ func TestResolveAndExportSetupPackage(t *testing.T) {
 		"eggs-setup-26.12.12-1040-riscv64",
 	}
 	if len(allTargets) != len(wantNames) {
-		t.Fatalf("len(allTargets) = %d (%+v), attesi %d (%v)", len(allTargets), allTargets, len(wantNames), wantNames)
+		t.Fatalf("len(allTargets) = %d (%+v), expected %d (%v)", len(allTargets), allTargets, len(wantNames), wantNames)
 	}
 	for i, want := range wantNames {
 		if allTargets[i].Name != want {
-			t.Errorf("allTargets[%d].Name = %q, atteso %q", i, allTargets[i].Name, want)
+			t.Errorf("allTargets[%d].Name = %q, expected %q", i, allTargets[i].Name, want)
 		}
 	}
 
 	if _, err := resolveAllSetupPackages(emptyDir); err == nil {
-		t.Fatal("resolveAllSetupPackages su directory priva di eggs-setup-* doveva fallire")
+		t.Fatal("resolveAllSetupPackages on directory without eggs-setup-* should have failed")
 	}
 	if _, err := resolveAllSetupPackages(setupPath); err == nil {
-		t.Fatal("resolveAllSetupPackages su singolo file --bin doveva fallire")
+		t.Fatal("resolveAllSetupPackages on single --bin file should have failed")
 	}
 
 	allLogFile := filepath.Join(t.TempDir(), "calls-all.log")
@@ -357,7 +357,7 @@ func TestResolveAndExportSetupPackage(t *testing.T) {
 		}
 	}
 	if code := dispatch([]string{"export", "pkg", "--all", "--clean", "--bin", allDir}); code != 0 {
-		t.Fatalf("dispatch(export pkg --all --clean --bin ...) = %d, atteso 0", code)
+		t.Fatalf("dispatch(export pkg --all --clean --bin ...) = %d, expected 0", code)
 	}
 	rawAllLog, err := os.ReadFile(allLogFile)
 	if err != nil {
@@ -371,7 +371,7 @@ func TestResolveAndExportSetupPackage(t *testing.T) {
 		"chmod 0755 /eggs/eggs-setup-26.12.12-1040-amd64 /eggs/eggs-setup-26.12.12-1040-arm64 /eggs/eggs-setup-26.12.12-1040-riscv64",
 	} {
 		if !containsSubstring(allCalls, expected) {
-			t.Errorf("log chiamate ssh/scp (--all) non contiene %q:\n%s", expected, allCalls)
+			t.Errorf("ssh/scp (--all) call log missing %q:\n%s", expected, allCalls)
 		}
 	}
 }
@@ -403,23 +403,23 @@ func TestConfigBubbleTeaModelTabs(t *testing.T) {
 		m.tab = tab
 		v := m.View()
 		if v == "" {
-			t.Fatalf("View() vuota per tab %d", tab)
+			t.Fatalf("empty View() for tab %d", tab)
 		}
 	}
 	built := m.buildSettings()
 	if built.User != "artisan" || built.CompressionAlgo != "zstd" || built.Installer != "krill" {
-		t.Fatalf("buildSettings inatteso: %+v", built)
+		t.Fatalf("unexpected buildSettings result: %+v", built)
 	}
 
 	if err := applyConfigSetPairs(&built, []string{"compression=xz", "level=0", "anonymous=true", "ram_mode=false"}); err != nil {
-		t.Fatalf("applyConfigSetPairs fallito: %v", err)
+		t.Fatalf("applyConfigSetPairs failed: %v", err)
 	}
 	if built.CompressionAlgo != "xz" || !built.Anonymous || built.RamMode {
-		t.Fatalf("applyConfigSetPairs valori inattesi: %+v", built)
+		t.Fatalf("unexpected applyConfigSetPairs values: %+v", built)
 	}
 	var dummy DetectReportJSON
 	if raw, err := json.Marshal(dummy); err != nil || len(raw) == 0 {
-		t.Fatalf("marshal DetectReportJSON fallito: %v", err)
+		t.Fatalf("marshal DetectReportJSON failed: %v", err)
 	}
 }
 
@@ -433,7 +433,7 @@ func TestExportISOSearchAndRemoteCleanScoping(t *testing.T) {
 	}
 	pattern := ovary.FormatISOSearchPattern(hostID, "")
 
-	// Crea ISO di altri host/distro più recenti: NON devono essere selezionate
+	// Create newer ISOs from other hosts/distros: they MUST NOT be selected
 	otherHostISO := filepath.Join(workDir, "egg-of-debian-trixie-naked-amd64-2026-12-11_0959.iso")
 	otherDistroISO := filepath.Join(workDir, "egg-of-ubuntu-noble-colibri-amd64-2026-12-11_0959.iso")
 	oldMatchingISO := filepath.Join(workDir, "egg-of-debian-trixie-colibri-amd64-2026-12-10_0800.iso")
@@ -453,18 +453,18 @@ func TestExportISOSearchAndRemoteCleanScoping(t *testing.T) {
 
 	gotLatest, err := findLatestLocalISO([]string{workDir}, pattern)
 	if err != nil {
-		t.Fatalf("findLatestLocalISO fallita: %v", err)
+		t.Fatalf("findLatestLocalISO failed: %v", err)
 	}
 	if gotLatest != newMatchingCloneISO {
-		t.Errorf("findLatestLocalISO = %q, atteso %q", gotLatest, newMatchingCloneISO)
+		t.Errorf("findLatestLocalISO = %q, expected %q", gotLatest, newMatchingCloneISO)
 	}
 
 	displayTarget, rmCmd := buildRemoteCleanISOCommand("/var/lib/vz/template/iso/", pattern)
 	wantTarget := "/var/lib/vz/template/iso/egg-of-debian-trixie-colibri*-amd64-*.iso"
 	if displayTarget != wantTarget {
-		t.Errorf("displayTarget = %q, atteso %q", displayTarget, wantTarget)
+		t.Errorf("displayTarget = %q, expected %q", displayTarget, wantTarget)
 	}
 	if rmCmd != "rm -f "+wantTarget {
-		t.Errorf("rmCmd = %q, atteso %q", rmCmd, "rm -f "+wantTarget)
+		t.Errorf("rmCmd = %q, expected %q", rmCmd, "rm -f "+wantTarget)
 	}
 }

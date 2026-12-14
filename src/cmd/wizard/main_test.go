@@ -12,22 +12,22 @@ func TestWizardCLIVersionHelpAndDryRun(t *testing.T) {
 	var out, errOut bytes.Buffer
 
 	if code := dispatch([]string{"version"}, &out, &errOut); code != 0 {
-		t.Fatalf("dispatch(version) = %d, atteso 0", code)
+		t.Fatalf("dispatch(version) = %d, expected 0", code)
 	}
 	if !strings.Contains(out.String(), "penguins-wizard (wizard)") {
-		t.Fatalf("output version inatteso: %q", out.String())
+		t.Fatalf("unexpected version output: %q", out.String())
 	}
 
 	out.Reset()
 	if code := dispatch([]string{"--help"}, &out, &errOut); code != 0 {
-		t.Fatalf("dispatch(--help) = %d, atteso 0", code)
+		t.Fatalf("dispatch(--help) = %d, expected 0", code)
 	}
 	if !strings.Contains(out.String(), "eggs produce") {
-		t.Fatalf("output help atteso focalizzato su eggs produce: %q", out.String())
+		t.Fatalf("expected help output focused on eggs produce: %q", out.String())
 	}
 	for _, removed := range []string{"install", "config", "--view", "chef"} {
 		if strings.Contains(strings.ToLower(out.String()), removed) {
-			t.Fatalf("output help non deve contenere %q:\n%s", removed, out.String())
+			t.Fatalf("help output must not contain %q:\n%s", removed, out.String())
 		}
 	}
 
@@ -44,13 +44,13 @@ func TestWizardCLIVersionHelpAndDryRun(t *testing.T) {
 	if code := dispatch([]string{"--dry-run"}, &out, &errOut); code != 0 {
 		t.Fatalf("dispatch(--dry-run) = %d (%s)", code, errOut.String())
 	}
-	for _, want := range []string{"Debian GNU/Linux 13", "Desktop", "amd64", "Binario eggs:", "eggs produce"} {
+	for _, want := range []string{"Debian GNU/Linux 13", "Desktop", "amd64", "Eggs binary:", "eggs produce"} {
 		if !strings.Contains(out.String(), want) {
-			t.Fatalf("dry-run privo di %q:\n%s", want, out.String())
+			t.Fatalf("dry-run output missing %q:\n%s", want, out.String())
 		}
 	}
 
-	// Le vecchie viste rimosse e argomenti sconosciuti devono essere rifiutati con codice 2
+	// Removed legacy views and unknown arguments must be rejected with exit code 2
 	for _, invalid := range [][]string{
 		{"install"},
 		{"config"},
@@ -62,7 +62,7 @@ func TestWizardCLIVersionHelpAndDryRun(t *testing.T) {
 		out.Reset()
 		errOut.Reset()
 		if code := dispatch(invalid, &out, &errOut); code != 2 {
-			t.Fatalf("dispatch(%v) = %d, atteso 2", invalid, code)
+			t.Fatalf("dispatch(%v) = %d, expected 2", invalid, code)
 		}
 	}
 }

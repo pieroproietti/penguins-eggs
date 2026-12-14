@@ -17,16 +17,16 @@ const (
 	humanUIDMax = 59999
 )
 
-// LiveUserOptions configura la creazione dell'utente live e la pulizia delle credenziali host.
+// LiveUserOptions configures live user creation and host credential cleanup.
 type LiveUserOptions struct {
 	Username string // Default: "live"
 	Password string // Default: "evolution"
-	Hostname string // Default: mantiene hostname host o "live"
+	Hostname string // Default: keeps host hostname or "live"
 }
 
-// WriteSquashfsExcludeFile genera il file di esclusioni (-ef) per mksquashfs dentro workDir,
-// escludendo pseudo-filesystem, identità univoche dell'host, cache pacchetti/container
-// e l'area di lavoro stessa per impedire ricorsioni infinite.
+// WriteSquashfsExcludeFile generates the exclusion file (-ef) for mksquashfs inside workDir,
+// excluding pseudo-filesystems, unique host identities, package/container caches,
+// and the workspace itself to prevent infinite recursion.
 func WriteSquashfsExcludeFile(workDir string, mode sys.RemasterMode) (string, error) {
 	cleanWork, err := sys.ValidateWorkDir(workDir)
 	if err != nil {
@@ -36,7 +36,7 @@ func WriteSquashfsExcludeFile(workDir string, mode sys.RemasterMode) (string, er
 	relWork := strings.TrimPrefix(cleanWork, "/")
 
 	excludes := []string{
-		// 1. Filesystem virtuali e directory temporanee
+		// 1. Virtual filesystems and temporary directories
 		"dev/*",
 		"proc/*",
 		"sys/*",
@@ -48,14 +48,14 @@ func WriteSquashfsExcludeFile(workDir string, mode sys.RemasterMode) (string, er
 		"media",
 		"lost+found",
 
-		// 2. Autoesclusione dell'area di build (evita ricorsione su squashfs/ISO/overlay)
+		// 2. Self-exclusion of the build area (prevents recursion over squashfs/ISO/overlay)
 		relWork,
 		filepath.Join(relWork, "*"),
 		filepath.Join(relWork, ".overlay") + "/*",
 		filepath.Join(relWork, "isodir") + "/*",
 		filepath.Join(relWork, "liveroot"),
 
-		// 3. Stato hardware, rete e identità macchina (rigenerati al boot live)
+		// 3. Hardware, network, and machine identity state (regenerated at live boot)
 		"boot/efi/EFI",
 		"boot/eggs-initrd.img",
 		"boot/initramfs-0-rescue-*.img",
@@ -81,7 +81,7 @@ func WriteSquashfsExcludeFile(workDir string, mode sys.RemasterMode) (string, er
 		"etc/openkylin-installer/*",
 		"swapfile",
 
-		// 4. Cache gestori pacchetti e log volatili
+		// 4. Package manager caches and volatile logs
 		"var/cache/apt/archives/*",
 		"var/cache/apt/*.bin",
 		"var/lib/apt/lists/*",
@@ -97,7 +97,7 @@ func WriteSquashfsExcludeFile(workDir string, mode sys.RemasterMode) (string, er
 		"var/mail/*",
 		"var/spool/mail/*",
 
-		// 5. Storage container / VM pesanti sull'host
+		// 5. Heavy container / VM storage on the host
 		"var/lib/docker/*",
 		"var/lib/containerd/*",
 		"var/lib/containers/*",
@@ -110,10 +110,10 @@ func WriteSquashfsExcludeFile(workDir string, mode sys.RemasterMode) (string, er
 		"snap/*",
 	}
 
-	// File di swap aggiuntivi eventualmente dichiarati nell'/etc/fstab dell'host
+	// Additional swap files declared in the host's /etc/fstab
 	excludes = append(excludes, detectHostSwapFiles("/etc/fstab")...)
 
-	// Pattern personalizzati definiti dall'utente in /etc/penguins-eggs.d/custom.exclude.list
+	// Custom patterns defined by the user in /etc/penguins-eggs.d/custom.exclude.list
 	excludes = append(excludes, readCustomExcludeFile("/etc/penguins-eggs.d/custom.exclude.list")...)
 
 	if mode != sys.ModeClone && mode != sys.ModeCrypted {
@@ -178,7 +178,7 @@ func readCustomExcludeFile(path string) []string {
 	return custom
 }
 
-// SanitizeLiveSystem ripulisce fstab, crypttab e file base in liveroot prima di generare initramfs/squashfs.
+// SanitizeLiveSystem cleans fstab, crypttab, and base files in liveroot before generating initramfs/squashfs.
 func SanitizeLiveSystem(liveRoot string, hostname string) error {
 	etcDir := filepath.Join(liveRoot, "etc")
 	if err := os.MkdirAll(etcDir, 0755); err != nil {
@@ -192,12 +192,12 @@ func SanitizeLiveSystem(liveRoot string, hostname string) error {
 		return err
 	}
 
-	// Rimuove hook OEM installer di openKylin e drop-in LUKS host-specifico di Calamares/Garuda
+	// Remove openKylin OEM installer hook and Calamares/Garuda host-specific LUKS drop-in
 	_ = os.Remove(filepath.Join(etcDir, "grub.d", "42_openkylin_multiboot"))
 	_ = os.RemoveAll(filepath.Join(etcDir, "openkylin-installer"))
 	_ = os.Remove(filepath.Join(etcDir, "dracut.conf.d", "calamares-luks.conf"))
 
-	// Evita prompt interattivi di systemd-firstboot su sistemi minimali (naked)
+	// Prevent interactive systemd-firstboot prompts on minimal (naked) systems
 	localtime := filepath.Join(etcDir, "localtime")
 	if _, err := os.Lstat(localtime); os.IsNotExist(err) {
 		_ = os.Symlink("/usr/share/zoneinfo/UTC", localtime)
@@ -221,8 +221,8 @@ func SanitizeLiveSystem(liveRoot string, hostname string) error {
 	return nil
 }
 
-// ConfigureStandardLiveUser rimuove gli utenti umani dell'host da /etc/{passwd,shadow,group,gshadow,subuid,subgid},
-// inietta l'utente live (UID/GID 1000) con home popolata da /etc/skel, abilita sudo NOPASSWD e autologin (TTY + GUI).
+// ConfigureStandardLiveUser removes human host users from /etc/{passwd,shadow,group,gshadow,subuid,subgid},
+// injects the live user (UID/GID 1000) with a home directory populated from /etc/skel, and enables NOPASSWD sudo and autologin (TTY + GUI).
 func ConfigureStandardLiveUser(liveRoot string, opts LiveUserOptions) error {
 	user := strings.TrimSpace(opts.Username)
 	if user == "" {
@@ -246,25 +246,25 @@ func ConfigureStandardLiveUser(liveRoot string, opts LiveUserOptions) error {
 	subuidPath := filepath.Join(etcDir, "subuid")
 	subgidPath := filepath.Join(etcDir, "subgid")
 
-	// 1. Sanitizza file account rimuovendo gli utenti umani dell'host (1000..59999)
+	// 1. Sanitize account files by removing human host users (1000..59999)
 	keptUsers, err := filterIDRangeFile(passwdPath, humanUIDMin, humanUIDMax, user)
 	if err != nil {
-		return fmt.Errorf("sanitizzazione passwd: %w", err)
+		return fmt.Errorf("sanitize passwd: %w", err)
 	}
 	keptGroups, err := filterIDRangeFile(groupPath, humanUIDMin, humanUIDMax, user)
 	if err != nil {
-		return fmt.Errorf("sanitizzazione group: %w", err)
+		return fmt.Errorf("sanitize group: %w", err)
 	}
 	if err := filterByAllowedNames(shadowPath, keptUsers, 0640); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("sanitizzazione shadow: %w", err)
+		return fmt.Errorf("sanitize shadow: %w", err)
 	}
 	if err := filterByAllowedNames(gshadowPath, keptGroups, 0640); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("sanitizzazione gshadow: %w", err)
+		return fmt.Errorf("sanitize gshadow: %w", err)
 	}
 	_ = filterByAllowedNames(subuidPath, keptUsers, 0644)
 	_ = filterByAllowedNames(subgidPath, keptUsers, 0644)
 
-	// 2. Aggiunge l'utente live (1000:1000) e allinea eventuale password di root se abilitata sull'host
+	// 2. Add the live user (1000:1000) and sync the root password if enabled on the host
 	shell := "/bin/bash"
 	if !sys.FileExists(liveRoot, "bin/bash") && !sys.FileExists(liveRoot, "usr/bin/bash") {
 		if sys.FileExists(liveRoot, "bin/ash") {
@@ -292,7 +292,7 @@ func ConfigureStandardLiveUser(liveRoot string, opts LiveUserOptions) error {
 		return err
 	}
 
-	// 3. Iscrive l'utente live ai gruppi standard presenti nella distro
+	// 3. Add the live user to standard distro groups
 	standardGroups := []string{
 		"sudo", "wheel", "adm", "dialout", "cdrom", "floppy",
 		"audio", "dip", "video", "plugdev", "netdev", "users", "lpadmin",
@@ -301,7 +301,7 @@ func ConfigureStandardLiveUser(liveRoot string, opts LiveUserOptions) error {
 		return err
 	}
 
-	// 4. Crea /home/<user> popolandola da /etc/skel con permessi 1000:1000
+	// 4. Create /home/<user> populated from /etc/skel with 1000:1000 ownership
 	liveHome := filepath.Join(liveRoot, homeRel)
 	_ = os.RemoveAll(liveHome)
 	if err := os.MkdirAll(liveHome, 0755); err != nil {
@@ -310,12 +310,12 @@ func ConfigureStandardLiveUser(liveRoot string, opts LiveUserOptions) error {
 	skelDir := filepath.Join(etcDir, "skel")
 	if info, err := os.Stat(skelDir); err == nil && info.IsDir() {
 		if err := sys.CopyTreePreserving(skelDir, liveHome); err != nil {
-			return fmt.Errorf("popolamento home da /etc/skel: %w", err)
+			return fmt.Errorf("populate home from /etc/skel: %w", err)
 		}
 	}
 	_ = chownRecursive(liveHome, 1000, 1000)
 
-	// 5. Sudoers NOPASSWD per la sessione live
+	// 5. NOPASSWD sudoers for the live session
 	sudoersDir := filepath.Join(etcDir, "sudoers.d")
 	if err := os.MkdirAll(sudoersDir, 0755); err != nil {
 		return err
@@ -328,7 +328,7 @@ func ConfigureStandardLiveUser(liveRoot string, opts LiveUserOptions) error {
 		return err
 	}
 
-	// Supporto doas NOPASSWD per Alpine Linux / sistemi con OpenDoas
+	// NOPASSWD doas support for Alpine Linux / systems with OpenDoas
 	if sys.FileExists(liveRoot, "usr/bin/doas") || sys.FileExists(liveRoot, "etc/doas.conf") {
 		doasDir := filepath.Join(etcDir, "doas.d")
 		if err := os.MkdirAll(doasDir, 0755); err == nil {
@@ -337,7 +337,7 @@ func ConfigureStandardLiveUser(liveRoot string, opts LiveUserOptions) error {
 		}
 	}
 
-	// 6. Autologin su console TTY1 (fondamentale per Debian naked!) e Display Manager se installato
+	// 6. Autologin on TTY1 console (essential for naked Debian!) and Display Manager if installed
 	if err := configureAutologin(liveRoot, user); err != nil {
 		return err
 	}

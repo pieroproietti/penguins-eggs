@@ -8,12 +8,12 @@ import (
 	"strings"
 )
 
-// OSRelease contiene i metadati normalizzati letti da /etc/os-release
-// (con fallback automatico a /usr/lib/os-release secondo la specifica freedesktop.org).
+// OSRelease holds normalized metadata read from /etc/os-release
+// (automatically falling back to /usr/lib/os-release per the freedesktop.org specification).
 type OSRelease struct {
 	Raw             map[string]string
-	ID              string   // ID minuscolo e trimmed (es. "debian", "opensuse-slowroll")
-	IDLike          []string // Token minuscoli estratti da ID_LIKE (o fallback LIKE_ID)
+	ID              string   // Lowercase, trimmed ID (e.g., "debian", "opensuse-slowroll")
+	IDLike          []string // Lowercase tokens extracted from ID_LIKE (or LIKE_ID fallback)
 	Name            string   // NAME
 	PrettyName      string   // PRETTY_NAME
 	VersionID       string   // VERSION_ID
@@ -31,8 +31,8 @@ var osReleaseUnescaper = strings.NewReplacer(
 	"\\`", "`",
 )
 
-// ReadOSRelease legge <rootDir>/etc/os-release ripiegando su <rootDir>/usr/lib/os-release
-// se il primo è assente o vuoto. Se rootDir è vuoto usa "/".
+// ReadOSRelease reads <rootDir>/etc/os-release, falling back to <rootDir>/usr/lib/os-release
+// if the former is missing or empty. Uses "/" when rootDir is empty.
 func ReadOSRelease(rootDir string) OSRelease {
 	if rootDir == "" {
 		rootDir = "/"
@@ -44,7 +44,7 @@ func ReadOSRelease(rootDir string) OSRelease {
 	return rel
 }
 
-// ReadOSReleaseFile legge e parsa un singolo file in formato os-release.
+// ReadOSReleaseFile reads and parses a single os-release file.
 func ReadOSReleaseFile(path string) OSRelease {
 	f, err := os.Open(path)
 	if err != nil {
@@ -54,7 +54,7 @@ func ReadOSReleaseFile(path string) OSRelease {
 	return ParseOSRelease(f)
 }
 
-// ParseOSRelease parsa un contenuto key=value conforme a os-release(5).
+// ParseOSRelease parses key=value content conforming to os-release(5).
 func ParseOSRelease(r io.Reader) OSRelease {
 	raw := make(map[string]string)
 	if r == nil {
@@ -80,7 +80,7 @@ func ParseOSRelease(r io.Reader) OSRelease {
 	return OSReleaseFromMap(raw)
 }
 
-// OSReleaseFromMap costruisce un OSRelease normalizzato a partire da una mappa key/value.
+// OSReleaseFromMap builds a normalized OSRelease from a key/value map.
 func OSReleaseFromMap(m map[string]string) OSRelease {
 	raw := make(map[string]string, len(m))
 	for k, v := range m {
@@ -115,22 +115,22 @@ func unquoteOSReleaseValue(v string) string {
 	return strings.Trim(v, `"'`)
 }
 
-// Empty riporta true se non è stata letta alcuna chiave valida.
+// Empty reports true if no valid keys were read.
 func (o OSRelease) Empty() bool {
 	return len(o.Raw) == 0
 }
 
-// Get restituisce il valore grezzo associato a key.
+// Get returns the raw value associated with key.
 func (o OSRelease) Get(key string) string {
 	return o.Raw[key]
 }
 
-// HasID riporta true se almeno ID o ID_LIKE sono valorizzati.
+// HasID reports true if at least ID or ID_LIKE is populated.
 func (o OSRelease) HasID() bool {
 	return o.ID != "" || len(o.IDLike) > 0
 }
 
-// DisplayName restituisce PRETTY_NAME se presente, altrimenti NAME, altrimenti fallback.
+// DisplayName returns PRETTY_NAME if present, otherwise NAME, otherwise fallback.
 func (o OSRelease) DisplayName(fallback string) string {
 	if o.PrettyName != "" {
 		return o.PrettyName
@@ -141,7 +141,7 @@ func (o OSRelease) DisplayName(fallback string) string {
 	return fallback
 }
 
-// CodenameOrVersion restituisce VERSION_CODENAME se presente, altrimenti VERSION_ID.
+// CodenameOrVersion returns VERSION_CODENAME if present, otherwise VERSION_ID.
 func (o OSRelease) CodenameOrVersion() string {
 	if o.VersionCodename != "" {
 		return o.VersionCodename
@@ -149,7 +149,7 @@ func (o OSRelease) CodenameOrVersion() string {
 	return o.VersionID
 }
 
-// HasToken verifica (case-insensitive) se ID o uno dei token di ID_LIKE coincide con uno dei token richiesti.
+// HasToken checks (case-insensitively) whether ID or any token in ID_LIKE matches any of the requested tokens.
 func (o OSRelease) HasToken(tokens ...string) bool {
 	if !o.HasID() {
 		return false
@@ -171,8 +171,8 @@ func (o OSRelease) HasToken(tokens ...string) bool {
 	return false
 }
 
-// DistroFamily classifica la distribuzione nella famiglia canonica granulare:
-// "debian", "alpine", "manjaro", "arch", "fedora", "opensuse" oppure "" se non riconosciuta.
+// DistroFamily classifies the distribution into a granular canonical family:
+// "debian", "alpine", "manjaro", "arch", "fedora", "opensuse", or "" if unrecognized.
 func (o OSRelease) DistroFamily() string {
 	candidates := make([]string, 0, 1+len(o.IDLike))
 	if o.ID != "" {

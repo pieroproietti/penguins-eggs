@@ -30,7 +30,7 @@ func TestVersionDoesNotRequireRoot(t *testing.T) {
 		t.Fatalf("expected exit code 0, got %d (stderr: %s)", code, errOut.String())
 	}
 	expectedArch := runtime.GOOS + "/" + runtime.GOARCH
-	if !strings.Contains(out.String(), expectedArch) || !strings.Contains(out.String(), "completo") {
+	if !strings.Contains(out.String(), expectedArch) || !strings.Contains(out.String(), "complete") {
 		t.Fatalf("unexpected version output: %q", out.String())
 	}
 }
@@ -86,7 +86,7 @@ func TestAtomicInstallOverwritesAndRunsCompletions(t *testing.T) {
 					return "", err
 				}
 			}
-			return "==> Completion installata per " + base, nil
+			return "==> Installed completion for " + base, nil
 		},
 		rootDir:        tmpRoot,
 		defaultPrefix:  binDir,
@@ -174,7 +174,7 @@ func TestMissingPayloadFailsCleanlyOnCleanRepo(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("expected code 1 on incomplete payload, got %d", code)
 	}
-	if !strings.Contains(errOut.String(), "payload incompleto") {
+	if !strings.Contains(errOut.String(), "incomplete payload") {
 		t.Fatalf("expected clear incomplete payload error, got %q", errOut.String())
 	}
 }

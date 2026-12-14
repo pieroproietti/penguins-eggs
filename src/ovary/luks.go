@@ -12,22 +12,22 @@ import (
 	"penguins-eggs/src/sys"
 )
 
-// DefaultLuksPassphrase è la passphrase di default proposta da eggs produce --crypted.
+// DefaultLuksPassphrase is the default passphrase suggested by eggs produce --crypted.
 const DefaultLuksPassphrase = "evolution"
 
-// LuksCryptoConfig definisce i parametri crittografici per cryptsetup luksFormat.
+// LuksCryptoConfig defines cryptographic parameters for cryptsetup luksFormat.
 type LuksCryptoConfig struct {
 	Cipher        string // Default: "aes-xts-plain64"
 	KeySize       int    // Default: 512 (AES-256-XTS)
 	Hash          string // Default: "sha256"
-	SectorSize    int    // Default: 512 (compatibile con loop device)
+	SectorSize    int    // Default: 512 (compatible with loop devices)
 	Pbkdf         string // Default: "argon2id" ("argon2id", "argon2i", "pbkdf2")
-	PbkdfMemory   int    // KiB per argon2 (default: 524288 = 512 MiB)
-	PbkdfParallel int    // Thread per argon2 (default: 4)
-	IterTime      int    // Millisecondi per pbkdf2 (default: 2000)
+	PbkdfMemory   int    // KiB for argon2 (default: 524288 = 512 MiB)
+	PbkdfParallel int    // Threads for argon2 (default: 4)
+	IterTime      int    // Milliseconds for pbkdf2 (default: 2000)
 }
 
-// DefaultLuksCryptoConfig restituisce il profilo LUKS2 di massima sicurezza raccomandato.
+// DefaultLuksCryptoConfig returns the recommended maximum-security LUKS2 profile.
 func DefaultLuksCryptoConfig() LuksCryptoConfig {
 	return LuksCryptoConfig{
 		Cipher:        "aes-xts-plain64",
@@ -41,7 +41,7 @@ func DefaultLuksCryptoConfig() LuksCryptoConfig {
 	}
 }
 
-// Normalized applica valori di default sicuri ai campi eventualmente lasciati a zero.
+// Normalized applies safe default values to any zeroed fields.
 func (c LuksCryptoConfig) Normalized() LuksCryptoConfig {
 	def := DefaultLuksCryptoConfig()
 	if strings.TrimSpace(c.Cipher) == "" {
@@ -53,7 +53,7 @@ func (c LuksCryptoConfig) Normalized() LuksCryptoConfig {
 	if strings.TrimSpace(c.Hash) == "" {
 		c.Hash = def.Hash
 	}
-	// Sui loop device di boot live il sector-size 512 garantisce compatibilità universale
+	// On live-boot loop devices, a 512-byte sector size ensures universal compatibility
 	if c.SectorSize != 512 && c.SectorSize != 4096 {
 		c.SectorSize = 512
 	}
@@ -72,7 +72,7 @@ func (c LuksCryptoConfig) Normalized() LuksCryptoConfig {
 	return c
 }
 
-// FormatCryptsetupArgs genera la lista di flag per `cryptsetup luksFormat`.
+// FormatCryptsetupArgs generates the flag list for `cryptsetup luksFormat`.
 func (c LuksCryptoConfig) FormatCryptsetupArgs() []string {
 	n := c.Normalized()
 	args := []string{
@@ -95,9 +95,9 @@ func (c LuksCryptoConfig) FormatCryptsetupArgs() []string {
 	return args
 }
 
-// bellPremountScript è lo script initramfs-tools live-premount (BELL: Boot Encrypted Linux Live)
-// che individua /live/root.img sul supporto ISO/USB, lo sblocca in sola lettura su
-// /dev/mapper/live-root (via Plymouth o console) e cede il controllo a live-boot.
+// bellPremountScript is the initramfs-tools live-premount script (BELL: Boot Encrypted Linux Live)
+// that locates /live/root.img on the ISO/USB medium, unlocks it read-only at
+// /dev/mapper/live-root (via Plymouth or console), and hands control over to live-boot.
 const bellPremountScript = `#!/bin/sh
 # /scripts/live-premount/boot-encrypted-root.sh
 # BELL: Boot Encrypted Linux Live
@@ -215,9 +215,9 @@ echo "BELL: /dev/mapper/live-root ready. Handing off to live-boot."
 exit 0
 `
 
-// bellInitramfsHook forza l'inclusione nell'initrd di cryptsetup, losetup, librerie
-// di supporto (libgcc_s, provider OpenSSL) e moduli kernel dm-crypt/crypto anche quando
-// l'hook host cryptroot viene disinnescato per evitare l'errore su root OverlayFS.
+// bellInitramfsHook forces inclusion of cryptsetup, losetup, support libraries
+// (libgcc_s, OpenSSL providers), and dm-crypt/crypto kernel modules into the initrd even when
+// the host cryptroot hook is temporarily disabled to prevent errors on an OverlayFS root.
 const bellInitramfsHook = `#!/bin/sh
 PREREQ=""
 case "$1" in
@@ -255,8 +255,8 @@ copy_modules_dir kernel/crypto 2>/dev/null || true
 exit 0
 `
 
-// BuildBellEncryptedInitramfs genera l'initramfs LUKS2 (BELL) dentro liveroot per Debian/Devuan (live-boot),
-// disinnescando temporaneamente l'hook host cryptroot e ripristinando liveroot pulito al termine.
+// BuildBellEncryptedInitramfs builds the LUKS2 (BELL) initramfs inside liveroot for Debian/Devuan (live-boot),
+// temporarily disabling the host cryptroot hook and restoring a clean liveroot upon completion.
 func BuildBellEncryptedInitramfs(liveRoot string, kernelVersion string, outputPath string) error {
 	initToolsDir := filepath.Join(liveRoot, "etc/initramfs-tools")
 	confDir := filepath.Join(initToolsDir, "conf.d")
@@ -301,13 +301,13 @@ func BuildBellEncryptedInitramfs(liveRoot string, kernelVersion string, outputPa
 	}()
 
 	if err := os.WriteFile(premountFile, []byte(bellPremountScript), 0755); err != nil {
-		return fmt.Errorf("scrittura script BELL live-premount: %w", err)
+		return fmt.Errorf("write BELL live-premount script: %w", err)
 	}
 	if err := os.WriteFile(hookFile, []byte(bellInitramfsHook), 0755); err != nil {
-		return fmt.Errorf("scrittura hook initramfs BELL: %w", err)
+		return fmt.Errorf("write BELL initramfs hook: %w", err)
 	}
 	if err := os.WriteFile(crypttabFile, []byte("# Dummy entry for BELL encrypted live initrd\ncryptroot UUID=none none luks\n"), 0644); err != nil {
-		return fmt.Errorf("scrittura /etc/crypttab temporaneo: %w", err)
+		return fmt.Errorf("write temporary /etc/crypttab: %w", err)
 	}
 
 	if _, err := os.Stat(cryptrootHook); err == nil {
@@ -331,23 +331,23 @@ func BuildBellEncryptedInitramfs(liveRoot string, kernelVersion string, outputPa
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("mkinitramfs LUKS fallito (%s): %w", kernelVersion, err)
+		return fmt.Errorf("LUKS mkinitramfs failed (%s): %w", kernelVersion, err)
 	}
 
 	return sys.CopyFileStreaming(hostTmp, outputPath)
 }
 
-// LuksWrapOptions configura l'incapsulamento di filesystem.squashfs nel container LUKS2 root.img.
+// LuksWrapOptions configures wrapping filesystem.squashfs inside the LUKS2 root.img container.
 type LuksWrapOptions struct {
-	SquashfsPath string           // Es. "<isodir>/live/filesystem.squashfs"
-	DestRootImg  string           // Es. "<isodir>/live/root.img"
-	InnerLiveDir string           // Directory interna nel container ext4 (default: "live")
-	Passphrase   string           // Passphrase LUKS2 (mai scritta su disco, passata via stdin)
-	Crypto       LuksCryptoConfig // Parametri algoritmici LUKS2
+	SquashfsPath string           // e.g., "<isodir>/live/filesystem.squashfs"
+	DestRootImg  string           // e.g., "<isodir>/live/root.img"
+	InnerLiveDir string           // Inner directory inside the ext4 container (default: "live")
+	Passphrase   string           // LUKS2 passphrase (never written to disk, passed via stdin)
+	Crypto       LuksCryptoConfig // LUKS2 cipher parameters
 }
 
-// ComputeLuksContainerSize calcola la dimensione allineata a 4 MiB per contenere uno SquashFS
-// di sqfsBytes byte più overhead ext4 (4%), header LUKS2 (32 MiB) e margine di sicurezza (120 MiB).
+// ComputeLuksContainerSize computes the 4 MiB-aligned container size to hold a SquashFS
+// of sqfsBytes plus ext4 overhead (4%), LUKS2 header (32 MiB), and safety margin (120 MiB).
 func ComputeLuksContainerSize(sqfsBytes int64) int64 {
 	const (
 		luksHeader = int64(32 * 1024 * 1024)
@@ -359,15 +359,15 @@ func ComputeLuksContainerSize(sqfsBytes int64) int64 {
 	return ((total + align - 1) / align) * align
 }
 
-// WrapSquashfsInLuks incapsula SquashfsPath dentro un volume LUKS2 formattato ext4
-// e salva il container finale in DestRootImg (rimuovendo lo SquashFS in chiaro dalla ISO).
+// WrapSquashfsInLuks wraps SquashfsPath inside an ext4-formatted LUKS2 volume
+// and saves the final container to DestRootImg (removing the plaintext SquashFS from the ISO).
 func WrapSquashfsInLuks(opts LuksWrapOptions) error {
 	if strings.TrimSpace(opts.Passphrase) == "" {
-		return fmt.Errorf("passphrase LUKS vuota")
+		return fmt.Errorf("empty LUKS passphrase")
 	}
 	st, err := os.Stat(opts.SquashfsPath)
 	if err != nil {
-		return fmt.Errorf("squashfs non trovato (%s): %w", opts.SquashfsPath, err)
+		return fmt.Errorf("squashfs not found (%s): %w", opts.SquashfsPath, err)
 	}
 
 	innerDir := strings.Trim(strings.TrimSpace(opts.InnerLiveDir), "/")
@@ -401,7 +401,7 @@ func WrapSquashfsInLuks(opts LuksWrapOptions) error {
 
 	f, err := os.OpenFile(tmpImg, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0600)
 	if err != nil {
-		return fmt.Errorf("creazione container temporaneo %s: %w", tmpImg, err)
+		return fmt.Errorf("create temporary container %s: %w", tmpImg, err)
 	}
 	if tErr := f.Truncate(containerSize); tErr != nil {
 		f.Close()
@@ -411,38 +411,38 @@ func WrapSquashfsInLuks(opts LuksWrapOptions) error {
 
 	fmtArgs := append([]string{"luksFormat", "--batch-mode"}, opts.Crypto.FormatCryptsetupArgs()...)
 	fmtArgs = append(fmtArgs, "--key-file", "-", tmpImg)
-	fmt.Println("    [LUKS2] Formattazione volume cifrato (cryptsetup luksFormat)...")
+	fmt.Println("    [LUKS2] Formatting encrypted volume (cryptsetup luksFormat)...")
 	luksFmt := exec.Command("cryptsetup", fmtArgs...)
 	luksFmt.Stdin = strings.NewReader(opts.Passphrase)
 	luksFmt.Stdout = os.Stdout
 	luksFmt.Stderr = os.Stderr
 	if err := luksFmt.Run(); err != nil {
-		return fmt.Errorf("cryptsetup luksFormat fallito: %w", err)
+		return fmt.Errorf("cryptsetup luksFormat failed: %w", err)
 	}
 
-	fmt.Printf("    [LUKS2] Apertura container -> %s...\n", mapperDev)
+	fmt.Printf("    [LUKS2] Opening container -> %s...\n", mapperDev)
 	luksOpen := exec.Command("cryptsetup", "luksOpen", "--key-file", "-", tmpImg, mapperName)
 	luksOpen.Stdin = strings.NewReader(opts.Passphrase)
 	luksOpen.Stdout = os.Stdout
 	luksOpen.Stderr = os.Stderr
 	if err := luksOpen.Run(); err != nil {
-		return fmt.Errorf("cryptsetup luksOpen fallito: %w", err)
+		return fmt.Errorf("cryptsetup luksOpen failed: %w", err)
 	}
 	opened = true
 
-	fmt.Println("    [LUKS2] Creazione filesystem ext4 interno (label: live-root)...")
+	fmt.Println("    [LUKS2] Creating inner ext4 filesystem (label: live-root)...")
 	mkfs := exec.Command("mkfs.ext4", "-q", "-m", "0", "-O", "^has_journal", "-L", "live-root", mapperDev)
 	mkfs.Stdout = os.Stdout
 	mkfs.Stderr = os.Stderr
 	if err := mkfs.Run(); err != nil {
-		return fmt.Errorf("mkfs.ext4 su %s fallito: %w", mapperDev, err)
+		return fmt.Errorf("mkfs.ext4 on %s failed: %w", mapperDev, err)
 	}
 
 	if err := os.MkdirAll(mntDir, 0700); err != nil {
 		return err
 	}
 	if err := syscall.Mount(mapperDev, mntDir, "ext4", 0, ""); err != nil {
-		return fmt.Errorf("mount %s su %s fallito: %w", mapperDev, mntDir, err)
+		return fmt.Errorf("mount %s on %s failed: %w", mapperDev, mntDir, err)
 	}
 	mounted = true
 
@@ -451,19 +451,19 @@ func WrapSquashfsInLuks(opts LuksWrapOptions) error {
 		return err
 	}
 	innerSquash := filepath.Join(innerTargetDir, filepath.Base(opts.SquashfsPath))
-	fmt.Println("    [LUKS2] Trasferimento SquashFS dentro il container cifrato...")
+	fmt.Println("    [LUKS2] Moving SquashFS into encrypted container...")
 	if err := moveFileAcrossFS(opts.SquashfsPath, innerSquash); err != nil {
-		return fmt.Errorf("trasferimento squashfs nel container LUKS: %w", err)
+		return fmt.Errorf("move squashfs into LUKS container: %w", err)
 	}
 	syscall.Sync()
 
 	if err := syscall.Unmount(mntDir, 0); err != nil {
-		return fmt.Errorf("umount container LUKS fallito: %w", err)
+		return fmt.Errorf("unmount LUKS container failed: %w", err)
 	}
 	mounted = false
 
 	if err := exec.Command("cryptsetup", "close", mapperName).Run(); err != nil {
-		return fmt.Errorf("chiusura mapper LUKS %s fallita: %w", mapperName, err)
+		return fmt.Errorf("close LUKS mapper %s failed: %w", mapperName, err)
 	}
 	opened = false
 
@@ -471,10 +471,10 @@ func WrapSquashfsInLuks(opts LuksWrapOptions) error {
 		return err
 	}
 	if err := moveFileAcrossFS(tmpImg, opts.DestRootImg); err != nil {
-		return fmt.Errorf("spostamento root.img in %s fallito: %w", opts.DestRootImg, err)
+		return fmt.Errorf("move root.img to %s failed: %w", opts.DestRootImg, err)
 	}
 	_ = os.Chmod(opts.DestRootImg, 0644)
-	fmt.Printf("    [LUKS2] Container cifrato pronto: %s\n", opts.DestRootImg)
+	fmt.Printf("    [LUKS2] Encrypted container ready: %s\n", opts.DestRootImg)
 	return nil
 }
 

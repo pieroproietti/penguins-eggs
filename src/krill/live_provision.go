@@ -46,17 +46,17 @@ NoDisplay=true
 X-GNOME-Autostart-enabled=true
 `
 
-// ProvisionLiveInstaller prepara dentro liveroot tutto il necessario affinché
-// `sudo eggs sysinstall` funzioni immediatamente una volta avviata la ISO live:
-//  1. scrive /etc/penguins-eggs.d/live.conf (mode + live_user);
-//  2. copia il binario `eggs` corrente in /usr/bin/eggs dentro liveroot;
-//  3. se è presente un ambiente grafico, installa il launcher Desktop `Install System`.
+// ProvisionLiveInstaller prepares everything inside liveroot so that
+// `sudo eggs sysinstall` works out of the box once the live ISO boots:
+//  1. writes /etc/penguins-eggs.d/live.conf (mode + live_user);
+//  2. copies the current `eggs` binary to /usr/bin/eggs inside liveroot;
+//  3. if a desktop environment is present, installs the `Install System` desktop launcher.
 func ProvisionLiveInstaller(liveRoot string, meta LiveMetadata) error {
 	if err := WriteLiveMetadata(liveRoot, meta); err != nil {
-		return fmt.Errorf("scrittura metadati live: %w", err)
+		return fmt.Errorf("writing live metadata: %w", err)
 	}
 
-	// Copia l'eseguibile corrente in /usr/bin/eggs dentro liveroot (ignorando i binari go test)
+	// Copy the running executable to /usr/bin/eggs inside liveroot (skipping go test binaries)
 	if exe, err := os.Executable(); err == nil && !strings.HasSuffix(exe, ".test") {
 		if realExe, rErr := filepath.EvalSymlinks(exe); rErr == nil {
 			exe = realExe
@@ -71,7 +71,7 @@ func ProvisionLiveInstaller(liveRoot string, meta LiveMetadata) error {
 
 	if hasDesktopSession(liveRoot) {
 		if err := installDesktopLauncher(liveRoot); err != nil {
-			return fmt.Errorf("installazione launcher desktop: %w", err)
+			return fmt.Errorf("installing desktop launcher: %w", err)
 		}
 	}
 	return nil
@@ -111,11 +111,8 @@ func installDesktopLauncher(liveRoot string) error {
 Type=Application
 Version=1.0
 Name=Install System
-Name[it]=Installa il Sistema
 GenericName=System Installer
-GenericName[it]=Installatore di Sistema
 Comment=Install this live system to disk
-Comment[it]=Installa questo sistema live su disco fisso
 Exec=%s
 Icon=%s
 Terminal=%s

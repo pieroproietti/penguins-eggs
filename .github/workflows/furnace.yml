@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       os:
-        description: 'Distribuzione target da avviare su Proxmox'
+        description: 'Target distribution to boot on Proxmox'
         required: true
         default: 'debian'
         type: choice
@@ -19,7 +19,7 @@ on:
           - opensuse
           - ubuntu
       release_tag:
-        description: 'Tag Release GitHub da installare (default: latest, o local per /eggs su Proxmox)'
+        description: 'GitHub Release tag to install (default: latest, or local for /eggs on Proxmox)'
         required: false
         default: 'latest'
         type: string
@@ -47,7 +47,7 @@ on:
 
 jobs:
   bake:
-    name: "🏭 Build ISO su ${{ inputs.os }}"
+    name: "🏭 Build ISO on ${{ inputs.os }}"
     runs-on: self-hosted
     concurrency:
       group: proxmox-furnace-${{ inputs.os }}
@@ -82,7 +82,7 @@ jobs:
               opensuse)  VMID=308 ;;
               ubuntu)    VMID=309 ;;
               *)
-                echo "❌ Distro '${{ inputs.os }}' non riconosciuta e nessun vmid specificato!" >&2
+                echo "❌ Unrecognized distro '${{ inputs.os }}' and no vmid specified!" >&2
                 exit 1
                 ;;
             esac
@@ -97,7 +97,7 @@ jobs:
           echo "PVE_PASS=$PROXMOX_PASSWD" >> "$GITHUB_ENV"
           echo "PVE_HOST=$PVE_HOST" >> "$GITHUB_ENV"
 
-      - name: 📥 Recupera eggs-setup (${{ inputs.os }}, ${{ inputs.release_tag || 'latest' }})
+      - name: 📥 Fetch eggs-setup (${{ inputs.os }}, ${{ inputs.release_tag || 'latest' }})
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -113,11 +113,11 @@ jobs:
           mkdir -p "$PKG_DIR"
 
           if [ "${RELEASE_TAG}" = "local" ]; then
-            echo "📥 Prelievo eggs-setup locale da ${PVE_HOST}:/eggs/..."
+            echo "📥 Fetching local eggs-setup from ${PVE_HOST}:/eggs/..."
             REMOTE_BIN=$(sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER}@${PVE_HOST}" \
               "ls -1t /eggs/eggs-setup*-${TARGET_ARCH} /eggs/eggs-setup 2>/dev/null | head -n 1" || true)
             if [ -z "$REMOTE_BIN" ]; then
-              echo "❌ Nessun eggs-setup per '${TARGET_ARCH}' trovato in ${PVE_HOST}:/eggs/ (esegui 'eggs export pkg')." >&2
+              echo "❌ No eggs-setup for '${TARGET_ARCH}' found in ${PVE_HOST}:/eggs/ (run 'eggs export pkg')." >&2
               exit 1
             fi
             sshpass -e scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER}@${PVE_HOST}:${REMOTE_BIN}" "${PKG_DIR}/eggs-setup"
@@ -172,12 +172,12 @@ jobs:
                   print(a["name"])
                   print(a["browser_download_url"])
                   sys.exit(0)
-          sys.exit(f"❌ Nessun asset eggs-setup per '{arch}' trovato su {repo} (tag: {tag}).")
+          sys.exit(f"❌ No eggs-setup asset for '{arch}' found on {repo} (tag: {tag}).")
           PY
             )
             ASSET_NAME=$(printf '%s\n' "$ASSET_INFO" | sed -n '1p')
             ASSET_URL=$(printf '%s\n' "$ASSET_INFO" | sed -n '2p')
-            echo "📥 Download ${ASSET_NAME}..."
+            echo "📥 Downloading ${ASSET_NAME}..."
             curl -fsSL --retry 3 -o "${PKG_DIR}/${ASSET_NAME}" "${ASSET_URL}"
             case "$ASSET_NAME" in
               *.zip)          unzip -qo "${PKG_DIR}/${ASSET_NAME}" -d "${PKG_DIR}/" && rm -f "${PKG_DIR}/${ASSET_NAME}" ;;
@@ -188,10 +188,10 @@ jobs:
               mv -f "$SETUP_FOUND" "${PKG_DIR}/eggs-setup"
             fi
           fi
-          python3 -c 'import sys; assert open(sys.argv[1],"rb").read(4)==b"\x7fELF", "Binario ELF non valido"' "${PKG_DIR}/eggs-setup"
+          python3 -c 'import sys; assert open(sys.argv[1],"rb").read(4)==b"\x7fELF", "Invalid ELF binary"' "${PKG_DIR}/eggs-setup"
           chmod 0755 "${PKG_DIR}/eggs-setup"
 
-      - name: 🔄 Boot VM e Attesa SSH
+      - name: 🔄 Boot VM and Wait for SSH
         env:
           SSHPASS_PVE: ${{ env.PVE_PASS }}
           SSHPASS_VM: ${{ env.VM_PASS }}
@@ -213,10 +213,10 @@ jobs:
             sleep 2
           done
 
-          # Sgancia eventuali ISO rimaste nel CD-ROM virtuale (es. ISO eliminate da local:iso che bloccherebbero qm start)
+          # Eject any stale ISO attached to virtual CD-ROM drives (e.g. deleted local:iso files that would block qm start)
           for DRIVE in $(qm config "$VMID" --current | awk -F: '/^(ide|sata|scsi)[0-9]+:.*media=cdrom/ {print $1}'); do
             if ! qm config "$VMID" --current | grep -q "^${DRIVE}:[[:space:]]*none,"; then
-              echo "💿 Sgancio ISO dal lettore CD-ROM (${DRIVE}) su VM ${VMID}..." >&2
+              echo "💿 Ejecting ISO from CD-ROM drive (${DRIVE}) on VM ${VMID}..." >&2
               qm set "$VMID" "--${DRIVE}" "none,media=cdrom" >&2
             fi
           done
@@ -224,7 +224,7 @@ jobs:
           qm start "$VMID" >&2
 
           MAC=$(qm config "$VMID" | grep "net0" | grep -oE "([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}" | tr "[:upper:]" "[:lower:]")
-          echo "Rilevamento IP per VM ${VMID} (MAC ${MAC}) su ${SUBNET}.x..." >&2
+          echo "Detecting IP for VM ${VMID} (MAC ${MAC}) on ${SUBNET}.x..." >&2
 
           for _ in $(seq 1 90); do
             if qm agent "$VMID" ping >/dev/null 2>&1; then
@@ -245,11 +245,11 @@ jobs:
             fi
             sleep 2
           done
-          echo "❌ Timeout rilevamento IP per VM ${VMID}!" >&2
+          echo "❌ Timed out detecting IP for VM ${VMID}!" >&2
           exit 1
           EOF
           )
-          echo "✅ IP VM (${VMID}): $IP"
+          echo "✅ VM IP (${VMID}): $IP"
           echo "VM_IP=$IP" >> "$GITHUB_ENV"
 
           WAITED=0
@@ -257,13 +257,13 @@ jobs:
             sleep 2
             WAITED=$((WAITED + 2))
             if [ "$WAITED" -ge 300 ]; then
-              echo "❌ Timeout attesa SSH iniziale su ${IP}!" >&2
+              echo "❌ Timed out waiting for initial SSH on ${IP}!" >&2
               exit 1
             fi
           done
-          echo "✅ SSH pronto!"
+          echo "✅ SSH ready!"
 
-      - name: 📦 Aggiornamento pacchetti, eggs-setup e Riavvio (${{ inputs.os }})
+      - name: 📦 Upgrade Packages, Install eggs-setup, and Reboot (${{ inputs.os }})
         env:
           SSHPASS: ${{ env.VM_PASS }}
           VM_PASS: ${{ env.VM_PASS }}
@@ -280,7 +280,7 @@ jobs:
           set -eu
           run_sudo() { printf '%s\n' "$VM_PASS" | sudo -S "$@"; }
 
-          echo "📦 Aggiornamento pacchetti di sistema (auto-detect package manager)..."
+          echo "📦 Upgrading system packages (auto-detecting package manager)..."
           run_sudo rm -f /etc/apt/sources.list.d/penguins-* /etc/yum.repos.d/penguins-* /etc/zypp/repos.d/penguins-*
 
           if command -v apk >/dev/null 2>&1; then
@@ -310,11 +310,11 @@ jobs:
           elif command -v zypper >/dev/null 2>&1; then
             run_sudo sh -c 'zypper -n refresh && zypper -n update -y && zypper -n install sshpass'
           else
-            echo "❌ Nessun package manager supportato trovato sulla VM!" >&2
+            echo "❌ No supported package manager found on the VM!" >&2
             exit 1
           fi
 
-          echo "⚙️ Aggiornamento penguins-eggs tramite eggs-setup..."
+          echo "⚙️ Updating penguins-eggs via eggs-setup..."
           run_sudo rm -f /usr/local/bin/eggs /usr/local/bin/chef /usr/local/bin/wizard
           chmod 0755 /tmp/eggs-setup
           run_sudo /tmp/eggs-setup --usr-bin
@@ -322,7 +322,7 @@ jobs:
           eggs --version
           EOF
 
-          echo "🔄 Riavvio VM..."
+          echo "🔄 Rebooting VM..."
           sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${VM_USER}@${VM_IP}" \
             "printf '%s\n' '$VM_PASS' | sudo -S reboot" || true
           sleep 10
@@ -332,13 +332,13 @@ jobs:
             sleep 2
             WAITED=$((WAITED + 2))
             if [ "$WAITED" -ge 300 ]; then
-              echo "❌ Timeout attesa SSH post-reboot su ${VM_IP}!" >&2
+              echo "❌ Timed out waiting for post-reboot SSH on ${VM_IP}!" >&2
               exit 1
             fi
           done
-          echo "✅ VM riavviata e pronta!"
+          echo "✅ VM rebooted and ready!"
 
-      - name: 💿 Destroy, Clean, Produce ed Export ISO
+      - name: 💿 Destroy, Clean, Produce, and Export ISO
         env:
           SSHPASS: ${{ env.VM_PASS }}
           VM_PASS: ${{ env.VM_PASS }}
@@ -353,22 +353,22 @@ jobs:
 
           run_sudo setenforce 0 2>/dev/null || true
 
-          echo "🧹 Pulizia nido (sudo eggs destroy)..."
+          echo "🧹 Cleaning workspace (sudo eggs destroy)..."
           run_sudo eggs destroy
 
-          echo "🧼 Pulizia cache e log (sudo eggs tools clean)..."
+          echo "🧼 Cleaning caches and logs (sudo eggs tools clean)..."
           run_sudo eggs tools clean
 
-          echo "💿 Produzione Live ISO (sudo eggs produce -y)..."
+          echo "💿 Producing Live ISO (sudo eggs produce -y)..."
           run_sudo eggs produce -y
 
-          echo "🚀 Export ISO verso Proxmox (eggs export iso --clean)..."
+          echo "🚀 Exporting ISO to Proxmox (eggs export iso --clean)..."
           mkdir -p "/home/${VM_USER}/.ssh"
           printf 'Host *\n    StrictHostKeyChecking no\n    UserKnownHostsFile /dev/null\n' > "/home/${VM_USER}/.ssh/config"
           chmod 600 "/home/${VM_USER}/.ssh/config"
           SSHPASS="$PVE_PASS" sshpass -e eggs export iso --clean
 
-          echo "🧹 Rimozione nido post-export (sudo eggs destroy)..."
+          echo "🧹 Removing workspace post-export (sudo eggs destroy)..."
           run_sudo eggs destroy
           EOF
 

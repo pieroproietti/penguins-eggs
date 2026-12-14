@@ -22,30 +22,30 @@ func TestMCPInitializeAndToolsList(t *testing.T) {
 	var out bytes.Buffer
 	srv := NewServerWithIO("26.12.9-test", strings.NewReader(input), &out)
 	if err := srv.Start(); err != nil {
-		t.Fatalf("srv.Start fallita: %v", err)
+		t.Fatalf("srv.Start failed: %v", err)
 	}
 
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	if len(lines) != 4 {
-		t.Fatalf("attese 4 risposte JSON-RPC (la notifica non deve produrre risposta), ottenute %d:\n%s", len(lines), out.String())
+		t.Fatalf("expected 4 JSON-RPC responses (notification must not produce a response), got %d:\n%s", len(lines), out.String())
 	}
 
 	var initResp JSONRPCResponse
 	if err := json.Unmarshal([]byte(lines[0]), &initResp); err != nil {
-		t.Fatalf("json init non valido: %v", err)
+		t.Fatalf("invalid init JSON: %v", err)
 	}
 	for _, expectedTool := range []string{"eggs_detect", "eggs_prerequisites", "eggs_produce", "eggs_sysinstall", "eggs_tools", "chef_cook"} {
 		if !strings.Contains(lines[1], expectedTool) {
-			t.Errorf("tools/list priva di %s: %s", expectedTool, lines[1])
+			t.Errorf("tools/list missing %s: %s", expectedTool, lines[1])
 		}
 	}
 	for _, expectedRes := range []string{"eggs://config", "eggs://status", "eggs://status-json"} {
 		if !strings.Contains(lines[2], expectedRes) {
-			t.Errorf("resources/list priva di %s: %s", expectedRes, lines[2])
+			t.Errorf("resources/list missing %s: %s", expectedRes, lines[2])
 		}
 	}
 	if !strings.Contains(lines[3], "resourceTemplates") {
-		t.Errorf("resources/templates/list non valida: %s", lines[3])
+		t.Errorf("invalid resources/templates/list response: %s", lines[3])
 	}
 }
 
@@ -57,10 +57,10 @@ func TestClientMCPConfigUpsertAndRemove(t *testing.T) {
 	node := map[string]interface{}{"command": "/usr/local/bin/eggs", "args": []string{"mcp", "start"}}
 
 	if !upsertClientMCPNode(cfgFile, node) {
-		t.Fatal("upsertClientMCPNode fallita")
+		t.Fatal("upsertClientMCPNode failed")
 	}
 	if !hasClientMCPNode(cfgFile) {
-		t.Fatal("hasClientMCPNode doveva restituire true")
+		t.Fatal("hasClientMCPNode should have returned true")
 	}
 
 	raw, err := os.ReadFile(cfgFile)
@@ -68,21 +68,21 @@ func TestClientMCPConfigUpsertAndRemove(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(raw), `"other"`) {
-		t.Fatalf("upsertClientMCPNode ha rimosso altri server esistenti: %s", string(raw))
+		t.Fatalf("upsertClientMCPNode removed other existing servers: %s", string(raw))
 	}
 
 	if !removeClientMCPNode(cfgFile) {
-		t.Fatal("removeClientMCPNode fallita")
+		t.Fatal("removeClientMCPNode failed")
 	}
 	if hasClientMCPNode(cfgFile) {
-		t.Fatal("hasClientMCPNode doveva restituire false dopo rimozione")
+		t.Fatal("hasClientMCPNode should have returned false after removal")
 	}
 }
 
 func TestClientMCPConfigPreservesJSONCAndZedSchema(t *testing.T) {
 	tmp := t.TempDir()
 
-	// 1. File con commenti JSONC (tipico di Zed settings.json): NON deve mai essere sovrascritto
+	// 1. File with JSONC comments (typical for Zed settings.json): MUST NEVER be overwritten
 	jsoncFile := filepath.Join(tmp, "zed_jsonc.json")
 	origJSONC := "// User Zed config with comments\n{\n  \"theme\": \"One Dark\"\n}\n"
 	if err := os.WriteFile(jsoncFile, []byte(origJSONC), 0644); err != nil {
@@ -97,34 +97,34 @@ func TestClientMCPConfigPreservesJSONCAndZedSchema(t *testing.T) {
 	}
 	ok, uErr := upsertClientMCPNodeWithKey(jsoncFile, zedTarget.serversKey(), zedTarget.buildNode("/usr/local/bin/eggs"))
 	if ok || uErr == nil {
-		t.Fatalf("atteso errore non distruttivo su file JSONC, ottenuto ok=%v err=%v", ok, uErr)
+		t.Fatalf("expected non-destructive error on JSONC file, got ok=%v err=%v", ok, uErr)
 	}
 	afterJSONC, err := os.ReadFile(jsoncFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(afterJSONC) != origJSONC {
-		t.Fatalf("il file JSONC dell'utente è stato alterato!\natteso:\n%s\nottenuto:\n%s", origJSONC, string(afterJSONC))
+		t.Fatalf("user's JSONC file was modified!\nexpected:\n%s\ngot:\n%s", origJSONC, string(afterJSONC))
 	}
 
-	// 2. File Zed JSON valido: usa context_servers e command.path
+	// 2. Valid Zed JSON file: uses context_servers and command.path
 	zedJSONFile := filepath.Join(tmp, "zed_valid.json")
 	if err := os.WriteFile(zedJSONFile, []byte(`{"theme":"One Dark"}`), 0644); err != nil {
 		t.Fatal(err)
 	}
 	ok, uErr = upsertClientMCPNodeWithKey(zedJSONFile, zedTarget.serversKey(), zedTarget.buildNode("/usr/local/bin/eggs"))
 	if !ok || uErr != nil {
-		t.Fatalf("upsert Zed JSON valido fallita: ok=%v err=%v", ok, uErr)
+		t.Fatalf("valid Zed JSON upsert failed: ok=%v err=%v", ok, uErr)
 	}
 	if !hasClientMCPNodeWithKey(zedJSONFile, "context_servers") {
-		t.Fatal("hasClientMCPNodeWithKey(context_servers) doveva restituire true")
+		t.Fatal("hasClientMCPNodeWithKey(context_servers) should have returned true")
 	}
 	rawZed, _ := os.ReadFile(zedJSONFile)
 	if !strings.Contains(string(rawZed), `"theme": "One Dark"`) || !strings.Contains(string(rawZed), `"path": "/usr/local/bin/eggs"`) {
-		t.Fatalf("contenuto Zed inatteso:\n%s", string(rawZed))
+		t.Fatalf("unexpected Zed config content:\n%s", string(rawZed))
 	}
 	if !removeClientMCPNodeWithKey(zedJSONFile, "context_servers") {
-		t.Fatal("removeClientMCPNodeWithKey(context_servers) fallita")
+		t.Fatal("removeClientMCPNodeWithKey(context_servers) failed")
 	}
 }
 
@@ -140,35 +140,35 @@ func TestEnsureAntigravityConfigDirAndSudoers(t *testing.T) {
 
 	ensureAntigravityConfigDir(userHome, true, 0, 0)
 	if st, err := os.Stat(filepath.Join(userHome, ".gemini", "config")); err != nil || !st.IsDir() {
-		t.Fatalf("attesa creazione ~/.gemini/config per l'utente primario: %v", err)
+		t.Fatalf("expected ~/.gemini/config to be created for primary user: %v", err)
 	}
 
-	// Per /root secondario senza ~/.gemini preesistente non deve creare directory inutili
+	// For secondary /root without a pre-existing ~/.gemini, must not create unnecessary directories
 	ensureAntigravityConfigDir(rootHome, false, 0, 0)
 	if _, err := os.Stat(filepath.Join(rootHome, ".gemini")); !os.IsNotExist(err) {
-		t.Fatalf("non doveva creare /root/.gemini quando assente")
+		t.Fatalf("should not have created /root/.gemini when absent")
 	}
 
-	sudoers := buildSudoersContent("/usr/local/bin/eggs", "/tmp/go-build12345/b001/exe/cmd", "/opt/custom/eggs", "/percorso con spazi/eggs")
+	sudoers := buildSudoersContent("/usr/local/bin/eggs", "/tmp/go-build12345/b001/exe/cmd", "/opt/custom/eggs", "/path with spaces/eggs")
 	if strings.Count(sudoers, "/usr/local/bin/eggs") != 1 {
-		t.Errorf("duplicato /usr/local/bin/eggs in sudoers:\n%s", sudoers)
+		t.Errorf("duplicate /usr/local/bin/eggs in sudoers:\n%s", sudoers)
 	}
-	if strings.Contains(sudoers, "go-build") || strings.Contains(sudoers, "con spazi") {
-		t.Errorf("percorso effimero o non sicuro finito in sudoers:\n%s", sudoers)
+	if strings.Contains(sudoers, "go-build") || strings.Contains(sudoers, "with spaces") {
+		t.Errorf("ephemeral or unsafe path leaked into sudoers:\n%s", sudoers)
 	}
 	if !strings.Contains(sudoers, "/opt/custom/eggs") || !strings.Contains(sudoers, "/usr/local/bin/chef") {
-		t.Errorf("mancano /opt/custom/eggs o /usr/local/bin/chef in sudoers:\n%s", sudoers)
+		t.Errorf("missing /opt/custom/eggs or /usr/local/bin/chef in sudoers:\n%s", sudoers)
 	}
 }
 
 func TestBuildToolCommandAndSudoRules(t *testing.T) {
-	// 1. eggs_detect --json senza sudo
+	// 1. eggs_detect --json without sudo
 	tgt, sudo, args, rpcErr := buildToolCommand(ToolCallParams{
 		Name:      "eggs_detect",
 		Arguments: map[string]interface{}{"json": true, "root": "testdata/roots/debian"},
 	})
 	if rpcErr != nil || tgt != targetEggs || sudo {
-		t.Fatalf("eggs_detect inatteso: tgt=%v sudo=%v err=%v", tgt, sudo, rpcErr)
+		t.Fatalf("unexpected eggs_detect result: tgt=%v sudo=%v err=%v", tgt, sudo, rpcErr)
 	}
 	if want := []string{"detect", "--json", "testdata/roots/debian"}; !reflect.DeepEqual(args, want) {
 		t.Errorf("args = %v, want %v", args, want)
@@ -177,32 +177,32 @@ func TestBuildToolCommandAndSudoRules(t *testing.T) {
 	// 2. eggs_prerequisites dry-run vs install
 	_, sudo, args, rpcErr = buildToolCommand(ToolCallParams{Name: "eggs_prerequisites"})
 	if rpcErr != nil || sudo || !reflect.DeepEqual(args, []string{"prerequisites", "--dry-run"}) {
-		t.Errorf("eggs_prerequisites check inatteso: sudo=%v args=%v err=%v", sudo, args, rpcErr)
+		t.Errorf("unexpected eggs_prerequisites check: sudo=%v args=%v err=%v", sudo, args, rpcErr)
 	}
 	_, sudo, args, rpcErr = buildToolCommand(ToolCallParams{
 		Name:      "eggs_prerequisites",
 		Arguments: map[string]interface{}{"install": true},
 	})
 	if rpcErr != nil || !sudo || !reflect.DeepEqual(args, []string{"prerequisites", "-y"}) {
-		t.Errorf("eggs_prerequisites install inatteso: sudo=%v args=%v err=%v", sudo, args, rpcErr)
+		t.Errorf("unexpected eggs_prerequisites install: sudo=%v args=%v err=%v", sudo, args, rpcErr)
 	}
 
-	// 3. eggs_produce: clone e crypted mutuamente esclusivi
+	// 3. eggs_produce: clone and crypted are mutually exclusive
 	_, _, _, rpcErr = buildToolCommand(ToolCallParams{
 		Name:      "eggs_produce",
 		Arguments: map[string]interface{}{"clone": true, "crypted": true},
 	})
 	if rpcErr == nil || rpcErr.Code != ErrCodeInvalidParams {
-		t.Errorf("atteso ErrCodeInvalidParams per clone+crypted, ottenuto %v", rpcErr)
+		t.Errorf("expected ErrCodeInvalidParams for clone+crypted, got %v", rpcErr)
 	}
 
-	// 4. eggs_sysinstall: blocca krill TUI interattiva su MCP, consente unattended
+	// 4. eggs_sysinstall: block interactive Krill TUI over MCP, allow unattended
 	_, _, _, rpcErr = buildToolCommand(ToolCallParams{
 		Name:      "eggs_sysinstall",
 		Arguments: map[string]interface{}{"installer": "krill"},
 	})
 	if rpcErr == nil || rpcErr.Code != ErrCodeInvalidParams {
-		t.Errorf("atteso ErrCodeInvalidParams per krill interattivo su MCP, ottenuto %v", rpcErr)
+		t.Errorf("expected ErrCodeInvalidParams for interactive krill over MCP, got %v", rpcErr)
 	}
 	_, sudo, args, rpcErr = buildToolCommand(ToolCallParams{
 		Name: "eggs_sysinstall",
@@ -216,25 +216,25 @@ func TestBuildToolCommandAndSudoRules(t *testing.T) {
 	})
 	wantSys := []string{"sysinstall", "krill", "--unattended", "--no-countdown", "--device", "/dev/vda", "--fstype", "btrfs", "--no-poweroff"}
 	if rpcErr != nil || !sudo || !reflect.DeepEqual(args, wantSys) {
-		t.Errorf("eggs_sysinstall unattended inatteso: sudo=%v args=%v err=%v", sudo, args, rpcErr)
+		t.Errorf("unexpected unattended eggs_sysinstall: sudo=%v args=%v err=%v", sudo, args, rpcErr)
 	}
 
-	// 5. chef_cook dry-run (senza sudo) e reale (con sudo)
+	// 5. chef_cook dry-run (without sudo) and live execution (with sudo)
 	tgt, sudo, args, rpcErr = buildToolCommand(ToolCallParams{
 		Name:      "chef_cook",
 		Arguments: map[string]interface{}{"recipe": "base", "dry_run": true},
 	})
 	if rpcErr != nil || tgt != targetChef || sudo || !reflect.DeepEqual(args, []string{"cook", "--dry-run", "base"}) {
-		t.Errorf("chef_cook dry-run inatteso: tgt=%v sudo=%v args=%v err=%v", tgt, sudo, args, rpcErr)
+		t.Errorf("unexpected chef_cook dry-run: tgt=%v sudo=%v args=%v err=%v", tgt, sudo, args, rpcErr)
 	}
 
-	// 6. eggs_exec: quote parsing, sudo selettivo e blocco ricorsione mcp
+	// 6. eggs_exec: quote parsing, selective sudo, and mcp recursion block
 	_, sudo, args, rpcErr = buildToolCommand(ToolCallParams{
 		Name:      "eggs_exec",
 		Arguments: map[string]interface{}{"command": `tools grub40 "/home/eggs/my live.iso"`},
 	})
 	if rpcErr != nil || sudo || !reflect.DeepEqual(args, []string{"tools", "grub40", "/home/eggs/my live.iso"}) {
-		t.Errorf("eggs_exec grub40 con quote inatteso: sudo=%v args=%v err=%v", sudo, args, rpcErr)
+		t.Errorf("unexpected quoted eggs_exec grub40: sudo=%v args=%v err=%v", sudo, args, rpcErr)
 	}
 
 	_, sudo, _, rpcErr = buildToolCommand(ToolCallParams{
@@ -242,7 +242,7 @@ func TestBuildToolCommandAndSudoRules(t *testing.T) {
 		Arguments: map[string]interface{}{"command": "export iso --clean"},
 	})
 	if rpcErr != nil || sudo {
-		t.Errorf("eggs_exec export non deve forzare sudo: sudo=%v err=%v", sudo, rpcErr)
+		t.Errorf("eggs_exec export must not force sudo: sudo=%v err=%v", sudo, rpcErr)
 	}
 
 	_, sudo, _, rpcErr = buildToolCommand(ToolCallParams{
@@ -250,7 +250,7 @@ func TestBuildToolCommandAndSudoRules(t *testing.T) {
 		Arguments: map[string]interface{}{"command": "config --json"},
 	})
 	if rpcErr != nil || sudo {
-		t.Errorf("eggs_exec 'config --json' non deve forzare sudo: sudo=%v err=%v", sudo, rpcErr)
+		t.Errorf("eggs_exec 'config --json' must not force sudo: sudo=%v err=%v", sudo, rpcErr)
 	}
 
 	_, _, _, rpcErr = buildToolCommand(ToolCallParams{
@@ -258,6 +258,6 @@ func TestBuildToolCommandAndSudoRules(t *testing.T) {
 		Arguments: map[string]interface{}{"command": "mcp start"},
 	})
 	if rpcErr == nil {
-		t.Error("atteso rifiuto invocazione ricorsiva 'eggs mcp'")
+		t.Error("expected recursive 'eggs mcp' invocation to be rejected")
 	}
 }

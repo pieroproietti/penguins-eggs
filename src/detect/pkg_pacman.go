@@ -21,7 +21,7 @@ func (p *PacmanManager) CleanCache(rootDir string) error {
 	pkgCache := filepath.Join(rootDir, "var/cache/pacman/pkg")
 	entries, err := os.ReadDir(pkgCache)
 	if err != nil {
-		return nil // La directory potrebbe non esistere su sistemi minimali
+		return nil // Directory may not exist on minimal systems
 	}
 
 	for _, entry := range entries {

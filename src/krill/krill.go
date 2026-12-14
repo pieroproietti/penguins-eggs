@@ -25,13 +25,13 @@ const (
 	DefaultKrillLog    = "/var/log/krill.log"
 )
 
-// InstallPlan descrive tutte le scelte di installazione per il motore Krill.
+// InstallPlan describes all installation settings for the Krill engine.
 type InstallPlan struct {
-	Mode            string // "erase" (disco intero) | "replace" (partizione esistente)
-	Device          string // es. /dev/vda, /dev/sda, /dev/nvme0n1
-	TargetPartition string // usata in modalità "replace"
-	EspPartition    string // usata in modalità "replace" su UEFI
-	HomePartition   string // partizione /home opzionale preservata senza formattazione
+	Mode            string // "erase" (whole disk) | "replace" (existing partition)
+	Device          string // e.g. /dev/vda, /dev/sda, /dev/nvme0n1
+	TargetPartition string // used in "replace" mode
+	EspPartition    string // used in "replace" mode on UEFI
+	HomePartition   string // optional /home partition preserved without formatting
 	TableType       string // "gpt" | "msdos"
 	FsType          string // "ext4" | "btrfs" | "xfs" | "f2fs"
 	Swap            string // "none" | "small" | "suspend" | "file"
@@ -71,7 +71,7 @@ type InstallPlan struct {
 	Anonymous  bool
 }
 
-// ProgressEvent notifica l'avanzamento dei passi di installazione alla TUI o alla console.
+// ProgressEvent reports installation step progress to the TUI or console.
 type ProgressEvent struct {
 	Step    int
 	Total   int
@@ -92,40 +92,40 @@ type engineCtx struct {
 	log  *os.File
 }
 
-// ValidatePlan esegue i controlli di sicurezza prima di toccare i dischi.
+// ValidatePlan runs safety checks before modifying any disk.
 func ValidatePlan(plan *InstallPlan) error {
 	if plan == nil {
-		return fmt.Errorf("piano di installazione nullo")
+		return fmt.Errorf("nil installation plan")
 	}
 	if plan.UnpackSource == "" {
-		return fmt.Errorf("percorso immagine SquashFS mancante")
+		return fmt.Errorf("missing SquashFS image path")
 	}
 	if st, err := os.Stat(plan.UnpackSource); err != nil || st.IsDir() {
-		return fmt.Errorf("immagine SquashFS non trovata: %s", plan.UnpackSource)
+		return fmt.Errorf("SquashFS image not found: %s", plan.UnpackSource)
 	}
 	switch plan.Mode {
 	case "", "erase":
 		if strings.TrimSpace(plan.Device) == "" {
-			return fmt.Errorf("nessun disco di destinazione selezionato")
+			return fmt.Errorf("no target disk selected")
 		}
 	case "replace":
 		if strings.TrimSpace(plan.TargetPartition) == "" {
-			return fmt.Errorf("nessuna partizione root selezionata per la modalità replace")
+			return fmt.Errorf("no root partition selected for replace mode")
 		}
 		if IsUEFI() && runtime.GOARCH != "riscv64" && strings.TrimSpace(plan.EspPartition) == "" {
-			return fmt.Errorf("nessuna partizione EFI (ESP) selezionata per il boot UEFI")
+			return fmt.Errorf("no EFI (ESP) partition selected for UEFI boot")
 		}
 	default:
-		return fmt.Errorf("modalità di partizionamento non valida: %q", plan.Mode)
+		return fmt.Errorf("invalid partitioning mode: %q", plan.Mode)
 	}
 
 	if plan.LiveMeta.Mode == sys.ModeStandard {
 		login := strings.TrimSpace(plan.Login)
 		if login == "" || login == "root" || login == "nobody" {
-			return fmt.Errorf("nome utente non valido: %q", plan.Login)
+			return fmt.Errorf("invalid username: %q", plan.Login)
 		}
 		if plan.UserPass == "" {
-			return fmt.Errorf("la password utente non può essere vuota")
+			return fmt.Errorf("user password cannot be empty")
 		}
 	}
 
@@ -135,26 +135,26 @@ func ValidatePlan(plan *InstallPlan) error {
 	return nil
 }
 
-// ValidateNetworkPlan verifica la coerenza dei parametri IPv4 quando è richiesta la rete statica.
+// ValidateNetworkPlan validates IPv4 parameters when static networking is configured.
 func ValidateNetworkPlan(plan *InstallPlan) error {
 	if plan == nil || plan.NetType != "static" {
 		return nil
 	}
 	if strings.TrimSpace(plan.NetIface) == "" {
-		return fmt.Errorf("interfaccia di rete mancante per la configurazione statica")
+		return fmt.Errorf("missing network interface for static configuration")
 	}
 	addr := strings.TrimSpace(plan.NetAddress)
 	if ip := net.ParseIP(addr); ip == nil || ip.To4() == nil {
-		return fmt.Errorf("indirizzo IPv4 statico non valido o mancante: %q", plan.NetAddress)
+		return fmt.Errorf("invalid or missing static IPv4 address: %q", plan.NetAddress)
 	}
 	if mask := strings.TrimSpace(plan.NetNetmask); mask != "" {
 		if _, ok := parseIPv4Prefix(mask); !ok {
-			return fmt.Errorf("netmask IPv4 non valida: %q (es. 255.255.255.0 oppure /24)", plan.NetNetmask)
+			return fmt.Errorf("invalid IPv4 netmask: %q (e.g. 255.255.255.0 or /24)", plan.NetNetmask)
 		}
 	}
 	if gw := strings.TrimSpace(plan.NetGateway); gw != "" {
 		if ip := net.ParseIP(gw); ip == nil || ip.To4() == nil {
-			return fmt.Errorf("gateway IPv4 non valido: %q", plan.NetGateway)
+			return fmt.Errorf("invalid IPv4 gateway: %q", plan.NetGateway)
 		}
 	}
 	for _, d := range strings.FieldsFunc(plan.NetDNS, func(r rune) bool { return r == ',' || r == ' ' || r == ';' }) {
@@ -163,13 +163,13 @@ func ValidateNetworkPlan(plan *InstallPlan) error {
 			continue
 		}
 		if ip := net.ParseIP(d); ip == nil {
-			return fmt.Errorf("server DNS non valido: %q", d)
+			return fmt.Errorf("invalid DNS server: %q", d)
 		}
 	}
 	return nil
 }
 
-// RunInstall esegue l'intera catena di installazione su disco sotto protezione Eternit.
+// RunInstall executes the full disk installation pipeline under Eternit mount protection.
 func RunInstall(plan *InstallPlan, onProgress func(ProgressEvent)) error {
 	if plan.Mode == "" {
 		plan.Mode = "erase"
@@ -215,11 +215,11 @@ func RunInstall(plan *InstallPlan, onProgress func(ProgressEvent)) error {
 	}
 	logFile, err := os.Create(plan.LogPath)
 	if err != nil {
-		return fmt.Errorf("impossibile creare log %s: %w", plan.LogPath, err)
+		return fmt.Errorf("cannot create log %s: %w", plan.LogPath, err)
 	}
 	defer logFile.Close()
 
-	// Attiva Eternit sul mount point target per garantire lo smontaggio anche su errore o Ctrl+C
+	// Enable Eternit on the target mount point to guarantee safe unmounting on error or Ctrl+C
 	guard, err := sys.StartEternitGuard(plan.TargetRoot)
 	if err != nil {
 		return err
@@ -229,7 +229,7 @@ func RunInstall(plan *InstallPlan, onProgress func(ProgressEvent)) error {
 	_ = sys.EternitDecontaminate(plan.TargetRoot)
 
 	c := &engineCtx{plan: plan, log: logFile}
-	c.logf("=== Avvio installazione Krill: mode=%s device=%s part=%s esp=%s fs=%s swap=%s live_mode=%s ===",
+	c.logf("=== Starting Krill installation: mode=%s device=%s part=%s esp=%s fs=%s swap=%s live_mode=%s ===",
 		plan.Mode, plan.Device, plan.TargetPartition, plan.EspPartition, plan.FsType, plan.Swap, plan.LiveMeta.Mode)
 
 	type stepDef struct {
@@ -239,31 +239,31 @@ func RunInstall(plan *InstallPlan, onProgress func(ProgressEvent)) error {
 	}
 
 	steps := []stepDef{
-		{"partition", "Partizionamento e formattazione disco", stepPartition},
-		{"mount", "Montaggio filesystem target", stepMount},
-		{"unpackfs", "Estrazione sistema SquashFS (può richiedere alcuni minuti)", stepUnpackfs},
-		{"machineid", "Generazione nuovo machine-id", stepMachineID},
-		{"fstab", "Scrittura /etc/fstab", stepFstab},
-		{"locale", "Configurazione lingua e fuso orario", stepLocale},
-		{"keyboard", "Configurazione tastiera", stepKeyboard},
-		{"networkcfg", "Configurazione rete", stepNetwork},
+		{"partition", "Partitioning and formatting disk", stepPartition},
+		{"mount", "Mounting target filesystems", stepMount},
+		{"unpackfs", "Extracting SquashFS system (may take several minutes)", stepUnpackfs},
+		{"machineid", "Generating new machine-id", stepMachineID},
+		{"fstab", "Writing /etc/fstab", stepFstab},
+		{"locale", "Configuring locale and timezone", stepLocale},
+		{"keyboard", "Configuring keyboard", stepKeyboard},
+		{"networkcfg", "Configuring network", stepNetwork},
 	}
 
 	if plan.LiveMeta.Mode == sys.ModeStandard {
 		steps = append(steps,
-			stepDef{"removeuser", "Rimozione utente temporaneo live", stepRemoveLiveUser},
-			stepDef{"users", "Creazione utente e hostname", stepUsers},
-			stepDef{"displaymanager", "Configurazione autologin Display Manager", stepDisplayManager},
+			stepDef{"removeuser", "Removing temporary live user", stepRemoveLiveUser},
+			stepDef{"users", "Creating user account and hostname", stepUsers},
+			stepDef{"displaymanager", "Configuring Display Manager autologin", stepDisplayManager},
 		)
 	} else {
 		steps = append(steps,
-			stepDef{"hostname", "Allineamento hostname (modalità clone)", stepCloneHostname},
+			stepDef{"hostname", "Aligning hostname (clone mode)", stepCloneHostname},
 		)
 	}
 
 	steps = append(steps,
-		stepDef{"finalizer", "Rigenerazione initramfs e installazione bootloader", stepFinalizer},
-		stepDef{"umount", "Sincronizzazione e smontaggio sicuro (Eternit)", stepUmount},
+		stepDef{"finalizer", "Regenerating initramfs and installing bootloader", stepFinalizer},
+		stepDef{"umount", "Syncing and safely unmounting (Eternit)", stepUmount},
 	)
 
 	total := len(steps)
@@ -273,16 +273,16 @@ func RunInstall(plan *InstallPlan, onProgress func(ProgressEvent)) error {
 		}
 		c.logf("--- [%d/%d] %s: %s ---", i+1, total, s.name, s.label)
 		if err := s.fn(c); err != nil {
-			c.logf("ERRORE in %s: %v", s.name, err)
+			c.logf("ERROR in %s: %v", s.name, err)
 			_ = sys.EternitDecontaminate(plan.TargetRoot)
-			return fmt.Errorf("passo %s fallito: %w (dettagli in %s)", s.name, err, plan.LogPath)
+			return fmt.Errorf("step %s failed: %w (details in %s)", s.name, err, plan.LogPath)
 		}
 	}
 
 	if onProgress != nil {
-		onProgress(ProgressEvent{Step: total, Total: total, Module: "done", Message: "Installazione completata con successo"})
+		onProgress(ProgressEvent{Step: total, Total: total, Module: "done", Message: "Installation completed successfully"})
 	}
-	c.logf("=== Installazione Krill completata ===")
+	c.logf("=== Krill installation completed ===")
 	return nil
 }
 
@@ -357,7 +357,7 @@ func computeLayout(plan *InstallPlan) partitionLayout {
 	return l
 }
 
-// MakePartPath calcola il percorso della partizione n-esima (/dev/sda1 vs /dev/nvme0n1p1).
+// MakePartPath builds the n-th partition device path (/dev/sda1 vs /dev/nvme0n1p1).
 func MakePartPath(device string, n int) string {
 	if device == "" {
 		return ""
@@ -548,10 +548,10 @@ func ensureDeviceNotMounted(dev string) error {
 		if len(fields) >= 2 {
 			src := fields[0]
 			if src == dev || strings.HasPrefix(src, dev) {
-				// Evita falsi positivi tipo /dev/sda vs /dev/sdaa
+				// Avoid false positives such as /dev/sda vs /dev/sdaa
 				rest := strings.TrimPrefix(src, dev)
 				if rest == "" || (rest[0] >= '0' && rest[0] <= '9') || (len(rest) > 1 && rest[0] == 'p' && rest[1] >= '0' && rest[1] <= '9') {
-					return fmt.Errorf("il dispositivo %s (o una sua partizione: %s su %s) è attualmente montato", dev, src, fields[1])
+					return fmt.Errorf("device %s (or partition %s on %s) is currently mounted", dev, src, fields[1])
 				}
 			}
 		}
@@ -687,9 +687,9 @@ func (c *engineCtx) ensureChrootVirtualMounts() error {
 			return err
 		}
 		if err := c.run("mount", append(vm.args, vm.dir)...); err != nil {
-			// efivarfs può essere già read-only o non montabile in alcuni container/VM: tolleriamo solo efivarfs
+			// efivarfs may already be read-only or unmountable in some containers/VMs: tolerate efivarfs only
 			if strings.HasSuffix(vm.dir, "efivars") {
-				c.logf("avviso: mount efivarfs saltato: %v", err)
+				c.logf("warning: efivarfs mount skipped: %v", err)
 				continue
 			}
 			return err
@@ -752,7 +752,7 @@ func stepFstab(c *engineCtx) error {
 	p := c.plan
 	l := computeLayout(p)
 
-	lines := []string{"# /etc/fstab - generato da penguins-eggs (krill)"}
+	lines := []string{"# /etc/fstab - generated by penguins-eggs (krill)"}
 	rootUUID := c.blkidValue(l.Root, "UUID")
 	rootSpec := l.Root
 	if rootUUID != "" {
@@ -839,7 +839,7 @@ func (c *engineCtx) blkidValue(device, tag string) string {
 			return v
 		}
 	}
-	// Fallback per BusyBox blkid (che non supporta -s / -o e stampa: /dev/vda2: UUID="..." TYPE="...")
+	// Fallback for BusyBox blkid (which lacks -s / -o and prints: /dev/vda2: UUID="..." TYPE="...")
 	rawOut, err := exec.Command(blkidBin, device).Output()
 	if err != nil {
 		return ""
@@ -903,7 +903,7 @@ func stepLocale(c *engineCtx) error {
 		}
 		if pathExists(c.tpath("usr/sbin/locale-gen")) || pathExists(c.tpath("usr/bin/locale-gen")) {
 			if err := c.chroot("locale-gen"); err != nil {
-				c.logf("avviso locale-gen per %s: %v", lang, err)
+				c.logf("warning: locale-gen for %s: %v", lang, err)
 			}
 		}
 	}
@@ -942,8 +942,8 @@ func stepKeyboard(c *engineCtx) error {
 	}
 	_ = os.WriteFile(c.tpath("etc/vconsole.conf"), []byte("KEYMAP="+layout+"\n"), 0644)
 
-	// Alpine Linux / OpenRC: configura direttamente /etc/keymap/*.bmap.gz e /etc/conf.d/loadkmap
-	// in Go puro (evitando setup-keymap che invoca apk in rete e va in loop infinito su stdin EOF).
+	// Alpine Linux / OpenRC: directly configure /etc/keymap/*.bmap.gz and /etc/conf.d/loadkmap
+	// in pure Go (avoiding setup-keymap, which invokes apk over the network and loops endlessly on stdin EOF).
 	if isAlpineKeymapTarget(c.plan.TargetRoot) {
 		configureAlpineKeymap(c.plan.TargetRoot, layout, variant)
 	}
@@ -1025,7 +1025,7 @@ func configureAlpineKeymap(targetRoot, layout, variant string) {
 		}
 	}
 
-	// Fallback offline se kbd-bkeymaps non era presente nella ISO ma la mappa è già in /etc/keymap
+	// Offline fallback when kbd-bkeymaps was absent from the ISO but the keymap already exists in /etc/keymap
 	if selectedName == "" {
 		etcKeymapDir := filepath.Join(targetRoot, "etc/keymap")
 		for _, cand := range candidates {
@@ -1189,7 +1189,7 @@ func stepRemoveLiveUser(c *engineCtx) error {
 		}
 		args = append(args, liveUser)
 		if err := c.chroot(args...); err != nil {
-			c.logf("avviso userdel %s: %v", liveUser, err)
+			c.logf("warning: userdel %s: %v", liveUser, err)
 		}
 		return nil
 	}
@@ -1200,7 +1200,7 @@ func stepRemoveLiveUser(c *engineCtx) error {
 		}
 		args = append(args, liveUser)
 		if err := c.chroot(args...); err != nil {
-			c.logf("avviso deluser %s: %v", liveUser, err)
+			c.logf("warning: deluser %s: %v", liveUser, err)
 		}
 	}
 	return nil
@@ -1242,7 +1242,7 @@ func stepUsers(c *engineCtx) error {
 			return err
 		}
 	} else {
-		// Fallback BusyBox adduser / addgroup (Alpine minimale senza pacchetto shadow)
+		// BusyBox adduser / addgroup fallback (minimal Alpine without the shadow package)
 		args := []string{"adduser", "-D", "-s", shell, "-g", fullname}
 		if homeExisted {
 			args = append(args, "-H")
@@ -1265,7 +1265,7 @@ func stepUsers(c *engineCtx) error {
 		rootPass = p.UserPass
 	}
 
-	// Imposta password utente e root (chpasswd o fallback nativo Go $6$ SHA-512)
+	// Set user and root passwords (chpasswd or native Go $6$ SHA-512 fallback)
 	if err := c.setAccountPassword(p.Login, p.UserPass); err != nil {
 		return err
 	}
@@ -1299,7 +1299,7 @@ func (c *engineCtx) setAccountPassword(username, plainPass string) error {
 	if err := c.chrootInput(username+":"+plainPass+"\n", "chpasswd"); err == nil {
 		return nil
 	}
-	// Fallback in pura stdlib Go ($6$ SHA-512) direttamente su /etc/shadow del target
+	// Pure Go stdlib fallback ($6$ SHA-512) directly on the target's /etc/shadow
 	hash, err := sys.HashShadowPassword(plainPass)
 	if err != nil {
 		return err
@@ -1323,7 +1323,7 @@ func (c *engineCtx) setAccountPassword(username, plainPass string) error {
 		}
 	}
 	if !updated {
-		return fmt.Errorf("account %s non trovato in %s", username, shadowPath)
+		return fmt.Errorf("account %s not found in %s", username, shadowPath)
 	}
 	return os.WriteFile(shadowPath, []byte(strings.Join(lines, "\n")), 0640)
 }
@@ -1349,7 +1349,7 @@ func filterExistingTargetGroups(groupFile string, groups []string) []string {
 }
 
 func stepDisplayManager(c *engineCtx) error {
-	// Rimuoviamo sempre i vecchi autologin della live prima di configurare (o disattivare) il nuovo utente
+	// Always remove stale live autologin configs before configuring (or disabling) the new user
 	_ = os.Remove(c.tpath("etc/lightdm/lightdm.conf.d/99-eggs-autologin.conf"))
 	_ = os.Remove(c.tpath("etc/sddm.conf.d/99-eggs-autologin.conf"))
 	for _, gdm := range []string{"etc/gdm3/daemon.conf", "etc/gdm3/custom.conf", "etc/gdm/custom.conf"} {
@@ -1432,10 +1432,10 @@ func dispatchKrillCensus(plan *InstallPlan) {
 	})
 }
 
-// DispatchSysinstallCensus invia l'evento census "sysinstall" prima dello smontaggio del target
-// in Calamares (`eggs sysinstall --finalize`), rispettando --crypted, --anonymous e idempotenza.
-// Rifiuta l'invio se il target installato non è montato/risolvibile, evitando di registrare il
-// machine-id volatile della sessione live o invii spuri alla chiusura anticipata della GUI.
+// DispatchSysinstallCensus sends the "sysinstall" census event before target unmounting
+// in Calamares (`eggs sysinstall --finalize`), honoring --crypted, --anonymous, and idempotency.
+// It refuses to dispatch if the installed target is not mounted or resolvable, preventing
+// leaks of the live session's volatile machine-id or spurious sends on early GUI exit.
 func DispatchSysinstallCensus(targetRoot string, squashPath string, appVersion string, anonymous bool) {
 	resolvedRoot, err := ResolveTargetRoot(targetRoot)
 	if err != nil || resolvedRoot == "" {

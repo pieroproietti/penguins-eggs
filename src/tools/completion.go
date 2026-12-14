@@ -14,8 +14,8 @@ const (
 	FishCompletionSystemPath = "/usr/share/fish/vendor_completions.d/eggs.fish"
 )
 
-// BashCompletionScript restituisce lo script completo di autocompletamento Bash
-// per tutti i comandi, sottocomandi, flag, valori enum e percorsi file/directory di eggs.
+// BashCompletionScript returns the complete Bash autocompletion script
+// for all eggs commands, subcommands, flags, enum values, and file/directory paths.
 func BashCompletionScript() string {
 	return `# bash completion for penguins-eggs (eggs)
 # Load dynamically with: source <(eggs completion bash)
@@ -60,7 +60,7 @@ _eggs_completions() {
 
     local top_cmds="adapt cleanup config destroy export help krill mcp produce sysinstall tools version"
 
-    # Individua comando principale (cmd) ed eventuale sottocomando (subcmd)
+    # Identify primary command (cmd) and optional subcommand (subcmd)
     cmd=""
     subcmd=""
     for (( i=1; i < COMP_CWORD; i++ )); do
@@ -74,7 +74,7 @@ _eggs_completions() {
         fi
     done
 
-    # 1. Nessun comando ancora selezionato: completa i comandi top-level (o flag globali)
+    # 1. No command selected yet: complete top-level commands (or global flags)
     if [[ -z "${cmd}" ]]; then
         if [[ "${cur}" == -* ]]; then
             COMPREPLY=( $(compgen -W "--help -h --version -v" -- "${cur}") )
@@ -84,7 +84,7 @@ _eggs_completions() {
         return 0
     fi
 
-    # 2. Completamento argomenti dei flag che richiedono un valore
+    # 2. Complete arguments for flags that take a value
     case "${prev}" in
         --work-dir|--path|--target-dir|-t|--root|--target-root|--dir|-d)
             _eggs_complete_dirs "${cur}"
@@ -131,7 +131,7 @@ _eggs_completions() {
             ;;
     esac
 
-    # 3. Completamento specifico per comando e sottocomando
+    # 3. Command- and subcommand-specific completion
     case "${cmd}" in
         help)
             COMPREPLY=( $(compgen -W "${top_cmds}" -- "${cur}") )
@@ -276,7 +276,7 @@ complete -F _eggs_completions eggs
 `
 }
 
-// ZshCompletionScript restituisce lo script di completamento Zsh per eggs.
+// ZshCompletionScript returns the Zsh completion script for eggs.
 func ZshCompletionScript() string {
 	return `#compdef eggs
 
@@ -391,7 +391,7 @@ _eggs "$@"
 `
 }
 
-// FishCompletionScript restituisce lo script di completamento Fish per eggs.
+// FishCompletionScript returns the Fish completion script for eggs.
 func FishCompletionScript() string {
 	return `# fish completion for penguins-eggs (eggs)
 complete -c eggs -f
@@ -446,7 +446,7 @@ complete -c eggs -n "__fish_seen_subcommand_from sysinstall krill" -l dry-run -d
 `
 }
 
-// WriteShellCompletions scrive gli script di completamento (bash, zsh, fish) sotto rootDir.
+// WriteShellCompletions writes completion scripts (bash, zsh, fish) under rootDir.
 func WriteShellCompletions(rootDir string) error {
 	targets := []struct {
 		relPath string
@@ -468,14 +468,14 @@ func WriteShellCompletions(rootDir string) error {
 	return nil
 }
 
-// InstallSystemCompletions installa gli script di autocompletamento nel sistema ("/")
-// per bash (e, se richiesto con allShells=true, anche zsh e fish).
+// InstallSystemCompletions installs shell autocompletion scripts into the system ("/")
+// for bash, zsh, and fish (or a specific shell when requested).
 func InstallSystemCompletions(shell string, rootDir string, out io.Writer) error {
 	if rootDir == "" {
 		rootDir = "/"
 	}
 	if rootDir == "/" && os.Geteuid() != 0 {
-		return fmt.Errorf("l'installazione globale dei completamenti richiede privilegi di root (usa 'sudo eggs completion --install')")
+		return fmt.Errorf("system-wide completion installation requires root privileges (use 'sudo eggs completion --install')")
 	}
 
 	type target struct {
@@ -499,19 +499,19 @@ func InstallSystemCompletions(shell string, rootDir string, out io.Writer) error
 	case "fish":
 		list = []target{{"fish", FishCompletionSystemPath, FishCompletionScript()}}
 	default:
-		return fmt.Errorf("shell non supportata: %q (valori validi: bash, zsh, fish)", shell)
+		return fmt.Errorf("unsupported shell: %q (valid values: bash, zsh, fish)", shell)
 	}
 
 	for _, item := range list {
 		dest := filepath.Join(rootDir, strings.TrimPrefix(item.sysPath, "/"))
 		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
-			return fmt.Errorf("creazione directory %s fallita: %w", filepath.Dir(dest), err)
+			return fmt.Errorf("failed to create directory %s: %w", filepath.Dir(dest), err)
 		}
 		if err := os.WriteFile(dest, []byte(item.content), 0644); err != nil {
-			return fmt.Errorf("scrittura %s fallita: %w", dest, err)
+			return fmt.Errorf("failed to write %s: %w", dest, err)
 		}
 		if out != nil {
-			fmt.Fprintf(out, "==> Completion %s installata in %s\n", item.name, dest)
+			fmt.Fprintf(out, "==> Installed %s completion to %s\n", item.name, dest)
 		}
 	}
 	return nil

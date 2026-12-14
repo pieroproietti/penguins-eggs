@@ -24,7 +24,7 @@ func runAdapt(args []string) int {
 	fmt.Println("==> Adapting monitor resolution...")
 	xrandr, err := exec.LookPath("xrandr")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "xrandr non trovato sul sistema (richiede sessione X11/Xwayland).")
+		fmt.Fprintln(os.Stderr, "xrandr not found on system (requires an X11/Xwayland session).")
 		return 1
 	}
 

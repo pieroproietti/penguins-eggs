@@ -10,29 +10,29 @@ import (
 	"penguins-eggs/src/sys"
 )
 
-// BootMenuParams raccoglie i parametri necessari per generare menu GRUB/ISOLINUX ed efi.img.
+// BootMenuParams holds the parameters required to generate GRUB/ISOLINUX menus and efi.img.
 type BootMenuParams struct {
-	IsoDir        string // Directory staging ISO (es. "/home/eggs/isodir")
-	RootDir       string // Root del sistema (per leggere /etc/os-release e fallback bootloader)
-	VolumeLabel   string // VolID ISO9660 dinamico (max 32 caratteri)
-	IsoUUID       string // UUID v4 univoco della build per /.disk/id/<IsoUUID>
-	LiveDir       string // Es. "live", "casper"
-	InitramfsName string // Es. "initrd.img", "initramfs-linux.img"
-	KernelArgs    string // Parametri kernel specifici del driver initramfs
-	EnableRamMode bool   // Aggiunge voce menu "toram"
+	IsoDir        string // ISO staging directory (e.g., "/home/eggs/isodir")
+	RootDir       string // System root (to read /etc/os-release and fallback bootloaders)
+	VolumeLabel   string // Dynamic ISO9660 VolID (max 32 characters)
+	IsoUUID       string // Unique build UUID v4 for /.disk/id/<IsoUUID>
+	LiveDir       string // e.g., "live", "casper"
+	InitramfsName string // e.g., "initrd.img", "initramfs-linux.img"
+	KernelArgs    string // Initramfs driver-specific kernel parameters
+	EnableRamMode bool   // Adds "toram" menu entry
 }
 
-// StagedBootloaders riporta i percorsi relativi/assoluti effettivamente predisposti per xorriso.
+// StagedBootloaders reports the relative/absolute paths staged for xorriso.
 type StagedBootloaders struct {
 	HasBIOS     bool
 	HasUEFI     bool
-	IsolinuxBin string // Relativo a IsoDir ("isolinux/isolinux.bin")
-	IsolinuxCat string // Relativo a IsoDir ("isolinux/boot.cat")
-	Isohdpfx    string // Percorso assoluto host a isohdpfx.bin
-	EfiImg      string // Relativo a IsoDir ("EFI/BOOT/efi.img")
+	IsolinuxBin string // Relative to IsoDir ("isolinux/isolinux.bin")
+	IsolinuxCat string // Relative to IsoDir ("isolinux/boot.cat")
+	Isohdpfx    string // Absolute host path to isohdpfx.bin
+	EfiImg      string // Relative to IsoDir ("EFI/BOOT/efi.img")
 }
 
-// ResolveBootloadersDir cerca una directory penguins-bootloaders installata o in cache, se presente.
+// ResolveBootloadersDir searches for an installed or cached penguins-bootloaders directory, if present.
 func ResolveBootloadersDir() string {
 	candidates := []string{
 		"/usr/share/penguins-eggs/bootloaders",
@@ -52,12 +52,12 @@ func ResolveBootloadersDir() string {
 	return ""
 }
 
-// WriteIsoDiskMarkers crea nella directory di staging isodir il file marcatore vuoto
-// /.disk/id/<IsoUUID> e il file descrittivo /.disk/info.
+// WriteIsoDiskMarkers creates the empty marker file /.disk/id/<IsoUUID>
+// and the descriptive /.disk/info file in the isodir staging directory.
 func WriteIsoDiskMarkers(isoDir, isoUUID, prettyName string) error {
 	isoUUID = strings.ToLower(strings.TrimSpace(isoUUID))
 	if !IsValidIsoUUID(isoUUID) {
-		return fmt.Errorf("IsoUUID non valido: %q", isoUUID)
+		return fmt.Errorf("invalid IsoUUID: %q", isoUUID)
 	}
 	if strings.TrimSpace(prettyName) == "" {
 		prettyName = "Linux Live"
@@ -72,9 +72,9 @@ func WriteIsoDiskMarkers(isoDir, isoUUID, prettyName string) error {
 	return os.WriteFile(filepath.Join(isoDir, ".disk", "info"), []byte(prettyName+" (penguins-eggs live)\n"), 0644)
 }
 
-// StageBootloaders prepara nella directory IsoDir i binari BIOS (ISOLINUX) e UEFI (GRUB),
-// genera grub.cfg / isolinux.cfg / trampolino EFI e costruisce l'immagine FAT EFI/BOOT/efi.img.
-// Supporta sia /usr/share/penguins-eggs/bootloaders sia i pacchetti nativi dell'host (Debian/distro).
+// StageBootloaders stages BIOS (ISOLINUX) and UEFI (GRUB) binaries in IsoDir,
+// generates grub.cfg / isolinux.cfg / EFI trampoline, and builds the EFI/BOOT/efi.img FAT image.
+// Supports both /usr/share/penguins-eggs/bootloaders and native host packages (Debian/distro).
 func StageBootloaders(p BootMenuParams) (*StagedBootloaders, error) {
 	if p.RootDir == "" {
 		p.RootDir = "/"
@@ -87,7 +87,7 @@ func StageBootloaders(p BootMenuParams) (*StagedBootloaders, error) {
 	if !IsValidIsoUUID(strings.TrimSpace(p.IsoUUID)) {
 		generated, err := GenerateIsoUUID()
 		if err != nil {
-			return nil, fmt.Errorf("generazione IsoUUID: %w", err)
+			return nil, fmt.Errorf("generate IsoUUID: %w", err)
 		}
 		p.IsoUUID = generated
 	} else {
@@ -130,9 +130,9 @@ func StageBootloaders(p BootMenuParams) (*StagedBootloaders, error) {
 	if isolinuxBinSrc != "" && isohdpfxSrc != "" {
 		dstBin := filepath.Join(p.IsoDir, "isolinux/isolinux.bin")
 		if err := sys.CopyFileStreaming(isolinuxBinSrc, dstBin); err != nil {
-			return nil, fmt.Errorf("copia isolinux.bin: %w", err)
+			return nil, fmt.Errorf("copy isolinux.bin: %w", err)
 		}
-		// Copia i moduli BIOS *.c32 (ldlinux.c32, vesamenu.c32, libcom32.c32, libutil.c32, ecc.)
+		// Copy BIOS *.c32 modules (ldlinux.c32, vesamenu.c32, libcom32.c32, libutil.c32, etc.)
 		c32Dir := firstExistingDir(
 			filepath.Join(bootDir, "syslinux/modules/bios"),
 			"/usr/lib/syslinux/modules/bios",
@@ -199,7 +199,7 @@ func StageBootloaders(p BootMenuParams) (*StagedBootloaders, error) {
 
 		if target.bundledCandidate != "" && sys.RegularFileExists(target.bundledCandidate) {
 			if err := sys.CopyFileStreaming(target.bundledCandidate, dst); err != nil {
-				return nil, fmt.Errorf("copia %s: %w", target.destName, err)
+				return nil, fmt.Errorf("copy %s: %w", target.destName, err)
 			}
 			staged = true
 		}
@@ -213,7 +213,7 @@ func StageBootloaders(p BootMenuParams) (*StagedBootloaders, error) {
 		if !staged {
 			if src := firstExistingFile(target.fallbackMonoliths...); src != "" {
 				if err := sys.CopyFileStreaming(src, dst); err != nil {
-					return nil, fmt.Errorf("copia fallback %s: %w", target.destName, err)
+					return nil, fmt.Errorf("copy fallback %s: %w", target.destName, err)
 				}
 				staged = true
 			}
@@ -227,18 +227,18 @@ func StageBootloaders(p BootMenuParams) (*StagedBootloaders, error) {
 		}
 	}
 
-	// Font GRUB opzionale
+	// Optional GRUB font
 	if fontSrc := firstExistingFile("/usr/share/grub/unicode.pf2", "/boot/grub/fonts/unicode.pf2"); fontSrc != "" {
 		_ = sys.CopyFileStreaming(fontSrc, filepath.Join(p.IsoDir, "boot/grub/font.pf2"))
 	}
 
-	// 3. Generazione menu di boot (GRUB, ISOLINUX, trampolino EFI)
+	// 3. Boot menu generation (GRUB, ISOLINUX, EFI trampoline)
 	if err := writeBootMenus(p, prettyName); err != nil {
 		return nil, err
 	}
 
-	// Replica il trampolino grub.cfg anche negli eventuali percorsi /EFI/<vendor>/grub.cfg
-	// incorporati nei binari monolitici firmati (es. /EFI/openkylin, /EFI/kylin, /EFI/ubuntu, /EFI/debian).
+	// Replicate the trampoline grub.cfg into any /EFI/<vendor>/grub.cfg paths
+	// embedded in signed monolithic binaries (e.g., /EFI/openkylin, /EFI/kylin, /EFI/ubuntu, /EFI/debian).
 	efiGrubCfg := filepath.Join(p.IsoDir, "EFI/BOOT/grub.cfg")
 	var extraVendors []string
 	if trampRaw, rErr := os.ReadFile(efiGrubCfg); rErr == nil {
@@ -251,18 +251,18 @@ func StageBootloaders(p BootMenuParams) (*StagedBootloaders, error) {
 		}
 	}
 
-	// 4. Costruzione immagine FAT EFI/BOOT/efi.img (12 MiB) con mtools
+	// 4. Build FAT image EFI/BOOT/efi.img (12 MiB) using mtools
 	if len(stagedEfiFiles) > 0 {
 		efiImgAbs := filepath.Join(p.IsoDir, "EFI/BOOT/efi.img")
 		if err := buildFatEfiImage(efiImgAbs, stagedEfiFiles, efiGrubCfg, extraVendors); err != nil {
-			return nil, fmt.Errorf("costruzione efi.img: %w", err)
+			return nil, fmt.Errorf("build efi.img: %w", err)
 		}
 		res.HasUEFI = true
 		res.EfiImg = "EFI/BOOT/efi.img"
 	}
 
 	if !res.HasBIOS && !res.HasUEFI {
-		return nil, fmt.Errorf("nessun bootloader BIOS (isolinux) o UEFI (grub) trovato sul sistema")
+		return nil, fmt.Errorf("no BIOS (isolinux) or UEFI (grub) bootloader found on system")
 	}
 
 	return res, nil
@@ -342,7 +342,7 @@ menuentry "%s (Live)" {
 		return err
 	}
 
-	// Menu ISOLINUX (usa vesamenu.c32 se copiato, altrimenti prompt testuale compatibile)
+	// ISOLINUX menu (uses vesamenu.c32 if copied, otherwise falls back to a compatible text prompt)
 	uiLine := ""
 	if sys.RegularFileExists(filepath.Join(p.IsoDir, "isolinux/vesamenu.c32")) {
 		uiLine = "UI vesamenu.c32\nMENU TITLE penguins-eggs Live\n"
@@ -362,8 +362,8 @@ LABEL live
 		return err
 	}
 
-	// Trampolino EFI: cerca la partizione ISO tramite il marcatore univoco /.disk/id/<IsoUUID>
-	// e carica /boot/grub/grub.cfg mantenendo intatto $prefix su (memdisk).
+	// EFI trampoline: locates the ISO partition via the unique /.disk/id/<IsoUUID> marker
+	// and loads /boot/grub/grub.cfg while leaving $prefix on (memdisk) intact.
 	trampoline := buildGrubTrampolineConfig(p.IsoUUID)
 
 	return os.WriteFile(filepath.Join(p.IsoDir, "EFI/BOOT/grub.cfg"), []byte(trampoline), 0644)
@@ -386,7 +386,7 @@ configfile ($root)/boot/grub/grub.cfg
 func buildFatEfiImage(efiImgPath string, efiBinaries []string, grubCfgPath string, extraVendors []string) error {
 	_ = os.Remove(efiImgPath)
 
-	// Calcola dimensione FAT (minimo 12 MiB, o somma binari + 4 MiB di margine)
+	// Calculate FAT size (minimum 12 MiB, or sum of binaries + 4 MiB headroom)
 	var totalBytes int64
 	for _, f := range efiBinaries {
 		if st, err := os.Stat(f); err == nil {

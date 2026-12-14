@@ -94,7 +94,7 @@ func installChefCompletions(root *cobra.Command, shell string, rootDir string, o
 		rootDir = "/"
 	}
 	if rootDir == "/" && os.Geteuid() != 0 {
-		return fmt.Errorf("l'installazione globale dei completamenti richiede privilegi di root (usa 'sudo chef completion --install')")
+		return fmt.Errorf("system-wide completion installation requires root privileges (use 'sudo chef completion --install')")
 	}
 
 	type target struct {
@@ -130,23 +130,23 @@ func installChefCompletions(root *cobra.Command, shell string, rootDir string, o
 	case "fish":
 		list = []target{fishTarget}
 	default:
-		return fmt.Errorf("shell non supportata per --install: %q (valori validi: bash, zsh, fish)", shell)
+		return fmt.Errorf("unsupported shell for --install: %q (valid values: bash, zsh, fish)", shell)
 	}
 
 	for _, item := range list {
 		var buf bytes.Buffer
 		if err := item.gen(&buf); err != nil {
-			return fmt.Errorf("generazione completion %s fallita: %w", item.name, err)
+			return fmt.Errorf("failed generating %s completion: %w", item.name, err)
 		}
 		dest := filepath.Join(rootDir, strings.TrimPrefix(item.sysPath, "/"))
 		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
-			return fmt.Errorf("creazione directory %s fallita: %w", filepath.Dir(dest), err)
+			return fmt.Errorf("failed creating directory %s: %w", filepath.Dir(dest), err)
 		}
 		if err := os.WriteFile(dest, buf.Bytes(), 0644); err != nil {
-			return fmt.Errorf("scrittura %s fallita: %w", dest, err)
+			return fmt.Errorf("failed writing %s: %w", dest, err)
 		}
 		if out != nil {
-			fmt.Fprintf(out, "==> Completion %s installata in %s\n", item.name, dest)
+			fmt.Fprintf(out, "==> Installed %s completion to %s\n", item.name, dest)
 		}
 	}
 	return nil

@@ -21,15 +21,15 @@ func TestSaveAndLoadRoundTrip(t *testing.T) {
 	}
 
 	if err := SaveTo(path, in); err != nil {
-		t.Fatalf("SaveTo fallita: %v", err)
+		t.Fatalf("SaveTo failed: %v", err)
 	}
 
 	got, err := LoadFrom(path, true)
 	if err != nil {
-		t.Fatalf("LoadFrom fallita: %v", err)
+		t.Fatalf("LoadFrom failed: %v", err)
 	}
 
 	if got != in {
-		t.Errorf("round-trip non identico:\ngot:  %+v\nwant: %+v", got, in)
+		t.Errorf("round-trip mismatch:\ngot:  %+v\nwant: %+v", got, in)
 	}
 }

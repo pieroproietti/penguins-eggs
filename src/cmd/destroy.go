@@ -45,7 +45,7 @@ func runDestroy(args []string) int {
 	}
 
 	if err := ovary.Destroy(targetWork, cfg.TargetDir, os.Stdout); err != nil {
-		fmt.Fprintf(os.Stderr, "Errore destroy: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Destroy error: %v\n", err)
 		return 1
 	}
 	return 0

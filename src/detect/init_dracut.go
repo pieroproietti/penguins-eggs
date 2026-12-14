@@ -19,8 +19,8 @@ func (d *DracutDriver) Detect(rootDir string) bool {
 	return IsDracutSystem(rootDir)
 }
 
-// IsDebianFamily verifica se rootDir appartiene alla famiglia Debian/Ubuntu/Devuan
-// (tramite /etc/os-release, /etc/debian_version o gli strumenti apt/dpkg).
+// IsDebianFamily checks whether rootDir belongs to the Debian/Ubuntu/Devuan family
+// (via /etc/os-release, /etc/debian_version, or apt/dpkg tools).
 func IsDebianFamily(rootDir string) bool {
 	if rootDir == "" {
 		rootDir = "/"
@@ -34,8 +34,8 @@ func IsDebianFamily(rootDir string) bool {
 	return (&AptManager{}).Detect(rootDir) || sys.FileExists(rootDir, "var/lib/dpkg/status")
 }
 
-// HasInitramfsTools verifica se initramfs-tools (update-initramfs / mkinitramfs o i relativi script live)
-// è presente nel filesystem target.
+// HasInitramfsTools checks whether initramfs-tools (update-initramfs / mkinitramfs or their live scripts)
+// is present in the target filesystem.
 func HasInitramfsTools(rootDir string) bool {
 	if rootDir == "" {
 		rootDir = "/"
@@ -48,17 +48,17 @@ func HasInitramfsTools(rootDir string) bool {
 		sys.FileExists(rootDir, "usr/lib/initramfs-tools/scripts/casper")
 }
 
-// PrefersInitramfsTools restituisce true sulle distribuzioni di famiglia Debian/Ubuntu/Devuan
-// quando update-initramfs (initramfs-tools) è installato: in tal caso initramfs-tools ha sempre
-// la precedenza su un eventuale binario dracut coesistente.
+// PrefersInitramfsTools returns true on Debian/Ubuntu/Devuan-family distributions
+// when update-initramfs (initramfs-tools) is installed: in that case, initramfs-tools always
+// takes precedence over any coexisting dracut binary.
 func PrefersInitramfsTools(rootDir string) bool {
 	return IsDebianFamily(rootDir) && HasInitramfsTools(rootDir)
 }
 
-// IsDracutSystem verifica se rootDir utilizza dracut come gestore initramfs primario
-// (es. Fedora, openSUSE, Garuda, EndeavourOS o sistemi Arch/Debian privi di initramfs-tools),
-// distinguendolo dai sistemi mkinitcpio/initramfs-tools in cui il binario dracut è
-// installato solo come dipendenza collaterale.
+// IsDracutSystem checks whether rootDir uses dracut as its primary initramfs manager
+// (e.g., Fedora, openSUSE, Garuda, EndeavourOS, or Arch/Debian systems without initramfs-tools),
+// distinguishing it from mkinitcpio/initramfs-tools systems where the dracut binary is
+// installed solely as an incidental dependency.
 func IsDracutSystem(rootDir string) bool {
 	if rootDir == "" {
 		rootDir = "/"
@@ -67,18 +67,18 @@ func IsDracutSystem(rootDir string) bool {
 		return false
 	}
 
-	// Su Debian/Ubuntu/Devuan, se initramfs-tools (update-initramfs) è presente,
-	// ha sempre la priorità su dracut (usato solo come fallback quando update-initramfs manca).
+	// On Debian/Ubuntu/Devuan, if initramfs-tools (update-initramfs) is present,
+	// it always takes priority over dracut (used only as a fallback when update-initramfs is missing).
 	if PrefersInitramfsTools(rootDir) {
 		return false
 	}
 
-	// 1. Marcatore esplicito della sessione live prodotta con dracut
+	// 1. Explicit marker of a live session produced with dracut
 	if liveConfUsesDracut(rootDir) {
 		return true
 	}
 
-	// 2. Indizi espliciti di gestione attiva dell'initramfs tramite dracut
+	// 2. Explicit indicators of active initramfs management via dracut
 	if hasActiveDracutHooks(rootDir) {
 		return true
 	}
@@ -87,7 +87,7 @@ func IsDracutSystem(rootDir string) bool {
 	hasInitramfsTools := HasInitramfsTools(rootDir)
 	hasMkinitfs := hasAnyInitBin(rootDir, "mkinitfs")
 
-	// 3. Se né mkinitcpio né initramfs-tools né mkinitfs sono presenti, dracut è il generatore nativo
+	// 3. If neither mkinitcpio, initramfs-tools, nor mkinitfs is present, dracut is the native generator
 	return !hasMkinitcpio && !hasInitramfsTools && !hasMkinitfs
 }
 
@@ -130,24 +130,24 @@ func liveConfUsesDracut(rootDir string) bool {
 }
 
 func hasActiveDracutHooks(rootDir string) bool {
-	// Garuda ed EndeavourOS usano nativamente pacman + dracut (anche quando garuda-tools
-	// o archiso installano mkinitcpio/archiso come dipendenza collaterale).
+	// Garuda and EndeavourOS natively use pacman + dracut (even when garuda-tools
+	// or archiso install mkinitcpio/archiso as an incidental dependency).
 	if sys.ReadOSRelease(rootDir).HasToken("garuda", "endeavouros") {
 		return true
 	}
 
-	// Script di rebuild tipico di garuda-dracut-support / eos-dracut / dracut-hook
+	// Rebuild script typical of garuda-dracut-support / eos-dracut / dracut-hook
 	if hasAnyInitBin(rootDir, "dracut-rebuild") {
 		return true
 	}
 
-	// Hook ALPM / pacman dedicati a dracut (es. 90-dracut-install.hook)
+	// Dedicated dracut ALPM / pacman hooks (e.g., 90-dracut-install.hook)
 	if hasGlobMatch(rootDir, "usr/share/libalpm/hooks/*dracut*.hook") ||
 		hasGlobMatch(rootDir, "etc/pacman.d/hooks/*dracut*.hook") {
 		return true
 	}
 
-	// Hook ALPM kernel-install abbinato a plugin dracut (es. kernel-install-for-dracut)
+	// kernel-install ALPM hook paired with a dracut plugin (e.g., kernel-install-for-dracut)
 	if (hasGlobMatch(rootDir, "usr/share/libalpm/hooks/*kernel-install*.hook") ||
 		hasGlobMatch(rootDir, "etc/pacman.d/hooks/*kernel-install*.hook")) &&
 		(hasGlobMatch(rootDir, "usr/lib/kernel/install.d/*dracut*") ||
@@ -155,7 +155,7 @@ func hasActiveDracutHooks(rootDir string) bool {
 		return true
 	}
 
-	// Sistema Debian/Ubuntu migrato a dracut (hook kernel postinst dracut senza initramfs-tools)
+	// Debian/Ubuntu system migrated to dracut (dracut kernel postinst hook without initramfs-tools)
 	if sys.FileExists(rootDir, "etc/kernel/postinst.d/dracut") &&
 		!sys.FileExists(rootDir, "etc/kernel/postinst.d/initramfs-tools") &&
 		!hasAnyInitBin(rootDir, "update-initramfs") {
@@ -194,7 +194,7 @@ func (d *DracutDriver) Build(rootDir string, kernelVersion string, outputPath st
 		kernelVersion,
 	}
 	if err := execInitramfsCmd(rootDir, "dracut", args...); err != nil {
-		return fmt.Errorf("errore dracut (%s): %w", kernelVersion, err)
+		return fmt.Errorf("dracut failed (%s): %w", kernelVersion, err)
 	}
 	return sys.CopyFileStreaming(hostTmp, outputPath)
 }

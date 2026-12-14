@@ -25,7 +25,7 @@ const (
 	DefaultKrillPass = "evolution"
 )
 
-// KrillOptions configura l'esecuzione del motore installer Krill (sia TUI interattiva sia --unattended).
+// KrillOptions configures execution of the Krill installer engine (both interactive TUI and --unattended).
 type KrillOptions struct {
 	Unattended  bool
 	NoCountdown bool
@@ -86,8 +86,8 @@ var (
 	krillReplaceSwapChoices = []string{"none", "file"}
 )
 
-// BuildUnattendedPlan costruisce e valida un piano di installazione non interattivo
-// sul disco target (o sul primo disco installabile rilevato).
+// BuildUnattendedPlan builds and validates a non-interactive installation plan
+// on the target disk (or on the first detected installable disk).
 func BuildUnattendedPlan(opts KrillOptions) (*InstallPlan, SystemDefaults, error) {
 	rootDir := opts.RootDir
 	if rootDir == "" {
@@ -110,10 +110,10 @@ func BuildUnattendedPlan(opts KrillOptions) (*InstallPlan, SystemDefaults, error
 	disks, _, storageErr := DetectStorage()
 	if targetDevice == "" {
 		if storageErr != nil {
-			return nil, defaults, fmt.Errorf("rilevamento dischi fallito: %w", storageErr)
+			return nil, defaults, fmt.Errorf("disk detection failed: %w", storageErr)
 		}
 		if len(disks) == 0 {
-			return nil, defaults, fmt.Errorf("nessun disco fisico disponibile per l'installazione")
+			return nil, defaults, fmt.Errorf("no physical disk available for installation")
 		}
 		targetDevice = disks[0].Path
 	} else if len(disks) > 0 {
@@ -125,7 +125,7 @@ func BuildUnattendedPlan(opts KrillOptions) (*InstallPlan, SystemDefaults, error
 			}
 		}
 		if !found && !opts.DryRun {
-			return nil, defaults, fmt.Errorf("il dispositivo %s non è tra i dischi installabili rilevati", targetDevice)
+			return nil, defaults, fmt.Errorf("device %s is not among the detected installable disks", targetDevice)
 		}
 	}
 
@@ -134,7 +134,7 @@ func BuildUnattendedPlan(opts KrillOptions) (*InstallPlan, SystemDefaults, error
 		fsType = "ext4"
 	}
 	if !IsUEFI() && fsType == "f2fs" {
-		return nil, defaults, fmt.Errorf("su sistemi BIOS Legacy il filesystem f2fs non è supportato (usa ext4, btrfs o xfs; richiesto: %s)", fsType)
+		return nil, defaults, fmt.Errorf("f2fs filesystem is not supported on Legacy BIOS systems (use ext4, btrfs, or xfs; requested: %s)", fsType)
 	}
 
 	swapChoice := strings.TrimSpace(opts.Swap)
@@ -210,7 +210,7 @@ func BuildUnattendedPlan(opts KrillOptions) (*InstallPlan, SystemDefaults, error
 	return plan, defaults, nil
 }
 
-// RunKrillUnattended esegue l'installazione automatica non interattiva su disco.
+// RunKrillUnattended executes an automated non-interactive disk installation.
 func RunKrillUnattended(opts KrillOptions) error {
 	plan, defaults, err := BuildUnattendedPlan(opts)
 	if err != nil {
@@ -218,25 +218,25 @@ func RunKrillUnattended(opts KrillOptions) error {
 	}
 
 	fmt.Println("=== Krill Unattended Installer (penguins-eggs) ===")
-	fmt.Printf("Sistema:      %s (%s)\n", defaults.ProductName, runtime.GOARCH)
-	fmt.Printf("Firmware:     %s (tabella: %s)\n", firmwareLabel(), plan.TableType)
-	fmt.Printf("Sorgente:     %s (live mode: %s)\n", plan.UnpackSource, plan.LiveMeta.Mode)
-	fmt.Printf("Destinazione: %s (TUTTI I DATI VERRANNO CANCELLATI)\n", plan.Device)
+	fmt.Printf("System:       %s (%s)\n", defaults.ProductName, runtime.GOARCH)
+	fmt.Printf("Firmware:     %s (table: %s)\n", firmwareLabel(), plan.TableType)
+	fmt.Printf("Source:       %s (live mode: %s)\n", plan.UnpackSource, plan.LiveMeta.Mode)
+	fmt.Printf("Destination:  %s (ALL DATA WILL BE ERASED)\n", plan.Device)
 	fmt.Printf("Filesystem:   %s (swap: %s)\n", plan.FsType, plan.Swap)
 	if plan.LiveMeta.Mode == sys.ModeStandard {
-		fmt.Printf("Utente:       %s (hostname: %s)\n", plan.Login, plan.Hostname)
+		fmt.Printf("User:         %s (hostname: %s)\n", plan.Login, plan.Hostname)
 	} else {
-		fmt.Printf("Utenti:       preservati da clone (hostname: %s)\n", plan.Hostname)
+		fmt.Printf("Users:        preserved from clone (hostname: %s)\n", plan.Hostname)
 	}
 	fmt.Println("==================================================")
 
 	if opts.DryRun {
-		fmt.Println("[dry-run] Piano Krill validato con successo. Nessuna modifica ai dischi.")
+		fmt.Println("[dry-run] Krill plan validated successfully. No changes made to disks.")
 		return nil
 	}
 
 	if !opts.NoCountdown {
-		fmt.Println("Avvio installazione tra 3 secondi (Ctrl+C per annullare)...")
+		fmt.Println("Starting installation in 3 seconds (Ctrl+C to cancel)...")
 		for i := 3; i > 0; i-- {
 			time.Sleep(time.Second)
 		}
@@ -247,18 +247,18 @@ func RunKrillUnattended(opts KrillOptions) error {
 	}
 
 	if opts.NoPoweroff {
-		fmt.Println("==> [Krill] Installazione automatica completata con successo.")
+		fmt.Println("==> [Krill] Unattended installation completed successfully.")
 		return nil
 	}
 
-	fmt.Println("==> [Krill] Installazione completata. Spegnimento del sistema...")
+	fmt.Println("==> [Krill] Installation completed. Powering off the system...")
 	if poweroffBin, pErr := lookupSystemBin("poweroff"); pErr == nil {
 		return exec.Command(poweroffBin).Run()
 	}
 	return nil
 }
 
-// --- TUI INTERATTIVA BUBBLE TEA / LIPGLOSS / BUBBLES ---
+// --- INTERACTIVE BUBBLE TEA / LIPGLOSS / BUBBLES TUI ---
 
 func isBasicTTY() bool {
 	term := os.Getenv("TERM")
@@ -338,8 +338,8 @@ type krillModel struct {
 	// Network
 	netStatic bool
 	netFocus  int               // 0=method, 1=iface, 2..5=addr,mask,gw,dns
-	ifaceList []string          // interfacce di rete selezionabili
-	ifaceIdx  int               // indice in ifaceList
+	ifaceList []string          // selectable network interfaces
+	ifaceIdx  int               // index in ifaceList
 	netInputs []textinput.Model // 0=addr, 1=mask, 2=gw, 3=dns
 
 	// Disk
@@ -383,7 +383,7 @@ type krillModel struct {
 	restartNow     bool
 }
 
-// RunKrillTUI avvia l'interfaccia testuale interattiva di Krill basata su Bubble Tea e Lipgloss.
+// RunKrillTUI launches the interactive Krill terminal UI built on Bubble Tea and Lipgloss.
 func RunKrillTUI(opts KrillOptions) error {
 	if opts.Unattended {
 		return RunKrillUnattended(opts)
@@ -399,24 +399,24 @@ func RunKrillTUI(opts KrillOptions) error {
 		if pErr != nil {
 			return pErr
 		}
-		fmt.Printf("[dry-run] TUI Krill pronta: target=%s fs=%s live_mode=%s squashfs=%s\n",
+		fmt.Printf("[dry-run] Krill TUI ready: target=%s fs=%s live_mode=%s squashfs=%s\n",
 			plan.Device, plan.FsType, plan.LiveMeta.Mode, plan.UnpackSource)
 		return nil
 	}
 
 	if !isatty.IsTerminal(os.Stdin.Fd()) && !isatty.IsCygwinTerminal(os.Stdin.Fd()) {
-		return fmt.Errorf("krill TUI richiede un terminale interattivo (oppure usa --unattended)")
+		return fmt.Errorf("krill TUI requires an interactive terminal (or use --unattended)")
 	}
 
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	finalModel, err := p.Run()
 	if err != nil {
-		return fmt.Errorf("errore fatale TUI Krill: %w", err)
+		return fmt.Errorf("Krill TUI fatal error: %w", err)
 	}
 
 	fm, ok := finalModel.(krillModel)
 	if !ok || fm.cancelled {
-		fmt.Println("Uscita da Krill senza modificare i dischi.")
+		fmt.Println("Exited Krill without modifying disks.")
 		return nil
 	}
 	if fm.installErr != nil {
@@ -454,9 +454,9 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 
 	if len(disks) == 0 && len(rootParts) == 0 {
 		if storageErr != nil {
-			return krillModel{}, fmt.Errorf("nessun disco o partizione disponibile per l'installazione (%v)", storageErr)
+			return krillModel{}, fmt.Errorf("no disk or partition available for installation (%v)", storageErr)
 		}
-		return krillModel{}, fmt.Errorf("nessun disco o partizione disponibile per l'installazione")
+		return krillModel{}, fmt.Errorf("no disk or partition available for installation")
 	}
 
 	var storageModes []string
@@ -467,7 +467,7 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 		storageModes = append(storageModes, "Replace partition (pre-partitioned)")
 	}
 	if len(storageModes) == 0 {
-		return krillModel{}, fmt.Errorf("nessuna modalità di partizionamento valida disponibile (verifica dischi o partizione ESP)")
+		return krillModel{}, fmt.Errorf("no valid partitioning mode available (check disks or ESP partition)")
 	}
 
 	langList := ensureInSlice(krillLanguages, defaults.Language)
@@ -712,7 +712,7 @@ func (m krillModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		key := msg.String()
 		if key == "ctrl+c" {
 			if m.state == stateInstall && !m.installDone {
-				// Evita interruzione accidentale a metà partizionamento/scrittura
+				// Prevent accidental interruption mid-partitioning/writing
 				return m, nil
 			}
 			m.cancelled = !m.installDone
@@ -1202,7 +1202,7 @@ func (m krillModel) buildPlan() (*InstallPlan, error) {
 	return plan, nil
 }
 
-// --- RENDERING LIPGLOSS (STILE CLASSICO KRILL CON CORNICE ARROTONDATA) ---
+// --- LIPGLOSS RENDERING (CLASSIC KRILL STYLE WITH ROUNDED BORDER) ---
 
 func (m krillModel) windowWidth() int {
 	w := m.termWidth - 2

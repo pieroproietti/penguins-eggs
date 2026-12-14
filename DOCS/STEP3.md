@@ -1,67 +1,67 @@
-# STEP 3 — Primo Ciclo Completo su Debian (`produce` / `src/ovary/`)
+# STEP 3 — End-to-End Debian Pipeline (`produce` / `src/ovary/`)
 
-> **Filo di Arianna**: questo documento descrive come lo **Stadio 1** (i due assi `PackageManager` × `InitramfsDriver` in `src/detect/`) e lo **Stadio 2** (`Eternit` e `OverlayFS` in `src/sys/`, `mksquashfs` e `xorriso` in `src/ovary/`) si saldano in un ciclo completo capace di produrre una ISO live Debian ibrida BIOS/UEFI avviabile con `CGO_ENABLED=0` e zero dipendenze esterne a runtime.
-
----
-
-## 1. La pipeline in 7 passi (`src/ovary/ovary.go`)
-
-Il comando `produce` esegue l'intera catena sotto la sorveglianza di **Eternit**:
-
-0. **Risoluzione automatica dei prerequisiti (`src/ovary/prerequisites.go`)**  
-   Grazie al binario statico unico (`CGO_ENABLED=0`), non è più necessario distribuire `.deb`, `.rpm` o `PKGBUILD`: prima del preflight `CheckPrerequisites` controlla l'effettiva presenza su disco di `mksquashfs`, `xorriso`, `mkfs.vfat`, `mtools`, degli hook initramfs live (`live-boot`, `casper`, `dracut-live`, `archiso`, `manjaro-tools-iso`, `mkinitfs`) e dei bootloader. Se tutto c'è, prosegue in 1ms senza chiedere nulla; se manca qualcosa su una macchina vergine, elenca i pacchetti nativi esatti e chiede conferma `[S/n]` (oppure li installa direttamente con `-y`).
-1. **Preflight senza effetti collaterali (`Preflight`, usabile anche via `--dry-run` da utente normale)**  
-   Verifica profilo distribuzione (`apt + live-boot`), kernel attivo o più recente in `/lib/modules`, presenza dei binari host (`mksquashfs`, `xorriso`, `mkfs.vfat`, `mmd`, `mcopy`) e sorgenti bootloader. Se manca qualcosa, si ferma *prima* di montare qualunque directory.
-2. **Attivazione `StartEternitGuard` + `BootstrapLiveRoot` (`[1/7]`)**  
-   Aggancia subito i segnali `SIGINT`/`SIGTERM`/`SIGHUP` e il `defer guard.Close()`, ripulisce eventuali mount/residui di run precedenti e costruisce `<WorkDir>/liveroot` con `OverlayFS` scrivibili su `/usr` e `/var` e copie fisiche di `/etc` e `/boot`.
-3. **Pulizia cache pacchetti nel chroot (`[2/7]`)**  
-   Invoca `profile.PkgManager.CleanCache(liveRoot)`: svuota `archives` e `lists` dentro l'upperdir dell'`OverlayFS` così lo SquashFS nasce leggero senza toccare la cache reale dell'host.
-4. **Sanitizzazione sistema e identità utente live (`[3/7]`, `src/ovary/bleach.go`)**  
-   Azzera `fstab` e `crypttab`, garantisce `localtime`/`locale`/`hostname` (evitando blocchi di `systemd-firstboot` su installazioni *naked*), allestisce `eggs` e i launcher dell'installer live (`src/krill/live_provision.go`) e, in modalità `standard`, rimuove gli utenti umani dell'host iniettando l'utente `live` con autologin console/GUI.
-5. **Copia Kernel e generazione Initramfs Live (`[4/7]`)**  
-   Copia `vmlinuz` in `<IsoDir>/<LiveDir>/vmlinuz` e invoca `profile.Initramfs.Build(liveRoot, kver, initrdDest)`.
-6. **Allestimento Bootloader BIOS/UEFI e `efi.img` (`[5/7]`, `src/ovary/bootloader.go`)**  
-   Prepara `ISOLINUX` (BIOS) e `GRUB` (UEFI `x86_64`/`arm64`/`riscv64`), scrive `.disk/id` con l'UUID della build, genera `grub.cfg`, `isolinux.cfg` e il trampolino EFI guidati da `BootParams`, e formatta `EFI/BOOT/efi.img` (FAT) con `mkfs.vfat` + `mtools`.
-7. **Compressione SquashFS, Decontaminazione anticipata e Packing ISO (`[6/7]` – `[7/7]`)**  
-   Genera `<WorkDir>/excludes.list`, comprime `liveroot` con `mksquashfs` (o cifra il contenitore LUKS2 in `src/ovary/luks.go` se `--crypted`), **smonta subito `liveroot` con `EternitDecontaminate`** (così l'host è già in sicurezza prima ancora della fase finale) e assembla la ISO ibrida con `xorriso`.
+> **Architecture Notes**: This document explains how **Stage 1** (`PackageManager` × `InitramfsDriver` in `src/detect/`) and **Stage 2** (`Eternit` and `OverlayFS` in `src/sys/`, `mksquashfs` and `xorriso` in `src/ovary/`) come together in `produce` to build a bootable hybrid BIOS/UEFI Debian Live ISO with `CGO_ENABLED=0` and zero external Go runtime dependencies.
 
 ---
 
-## 2. Trappole specifiche di Debian risolte in questo stadio
+## 1. The 7-Step Pipeline (`src/ovary/ovary.go`)
 
-### A. La diversione `live-update-initramfs` (`src/detect/init_liveboot.go`)
-Sulle macchine Debian in cui è installato `live-tools`, `/usr/sbin/update-initramfs` è un symlink a `live-update-initramfs`, che dentro un chroot spesso salta silenziosamente la scrittura di `/boot/initrd.img-*`.  
-`LiveBootDriver.Build` risolve il problema alla radice:
-- imposta `RESUME=none` in `/etc/initramfs-tools/conf.d/resume` (evitando l'attesa di 90 secondi al boot per lo swap UUID dell'host);
-- assicura in `/etc/initramfs-tools/modules` i driver `virtio_pci`, `virtio_blk`, `virtio_scsi`, `isofs`, `overlay` (indispensabili per il boot su QEMU/KVM/Proxmox);
-- invoca direttamente **`mkinitramfs -o /boot/eggs-initrd.img <kver>`** quando disponibile (ripiegando su `update-initramfs` con marker `/.live-build` solo in assenza di `mkinitramfs`).
+`produce` runs the entire build under **Eternit** protection:
 
-### B. `PATH` ridotto su Debian (`src/sys/exec.go` e `src/ovary/bootloader.go`)
-Su Debian, ambienti non-login o `su`/`sudo` possono omettere `/usr/sbin` e `/sbin` dal `PATH`, rendendo invisibili `chroot`, `mkinitramfs`, `mkfs.vfat`. Tutti i sottoprocessi iniettano esplicitamente `SafeSystemPath` (`PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`).
-
-### C. Hash password `$6$` SHA-512 in Go puro (`src/sys/exec.go`)
-Per non introdurre `libcrypt` in C, `CryptSHA512` in `src/sys/exec.go` implementa direttamente i 5000 round della specifica glibc `$6$` usando `crypto/sha512` e `crypto/rand` della standard library (verificata nei test unitari contro il vettore ufficiale di Ulrich Drepper).
-
-### D. Autologin immediato sia su Debian *naked* (CLI) sia Desktop (`src/ovary/bleach.go`)
-Oltre a rimuovere gli utenti host (`UID/GID 1000..59999` da `passwd`, `shadow`, `group`, `gshadow`, `subuid`, `subgid`) e allineare la password di `root` solo se `root` era già abilitato sull'host, `ConfigureStandardLiveUser` configura:
-- il drop-in systemd `getty@tty1.service.d/autologin.conf` (e fallback `/etc/inittab` per SysVinit/Devuan/OpenRC) così una ISO *naked* entra subito in shell pronta all'uso;
-- i file di autologin per `LightDM`, `SDDM` e `GDM3`/`GDM` se presenti.
-
-### E. Doppio canale per i Bootloader (`src/ovary/bootloader.go`)
-`StageBootloaders` utilizza automaticamente `/usr/share/penguins-eggs/bootloaders` (se presente), ma cade in piedi anche su una macchina Debian "nuda" pescando direttamente da `/usr/lib/ISOLINUX`, `/usr/lib/syslinux/modules/bios` e `/usr/lib/grub/<arch>-efi` (con generazione dinamica via `grub-mkstandalone` se manca il binario monolitico).
+0. **Automatic prerequisite check (`src/ovary/prerequisites.go`)**  
+   Because `eggs` ships as a single static binary (`CGO_ENABLED=0`), native `.deb`, `.rpm`, or `PKGBUILD` wrappers are unnecessary. Before preflight, `CheckPrerequisites` checks on disk for `mksquashfs`, `xorriso`, `mkfs.vfat`, `mtools`, live initramfs hooks (`live-boot`, `casper`, `dracut-live`, `archiso`, `manjaro-tools-iso`, `mkinitfs`), and bootloaders. When everything is present, it finishes in ~1ms; when tools are missing on a fresh host, it lists the exact native packages and prompts `[Y/n]` (or installs them unattended with `-y`).
+1. **Side-effect-free preflight (`Preflight`, also available unprivileged via `--dry-run`)**  
+   Verifies the distro profile (`apt + live-boot`), active or latest kernel in `/lib/modules`, required host binaries (`mksquashfs`, `xorriso`, `mkfs.vfat`, `mmd`, `mcopy`), and bootloader assets. Any missing requirement aborts *before* mounting a single directory.
+2. **`StartEternitGuard` + `BootstrapLiveRoot` (`[1/7]`)**  
+   Registers `SIGINT`/`SIGTERM`/`SIGHUP` traps and `defer guard.Close()`, cleans leftover mounts or artifacts from previous runs, and assembles `<WorkDir>/liveroot` with writable `OverlayFS` layers on `/usr` and `/var` plus physical copies of `/etc` and `/boot`.
+3. **Chroot package cache cleanup (`[2/7]`)**  
+   Calls `profile.PkgManager.CleanCache(liveRoot)`, clearing `archives` and `lists` inside the `OverlayFS` upperdir so the SquashFS stays compact without touching the host's real package cache.
+4. **System sanitization and live user setup (`[3/7]`, `src/ovary/bleach.go`)**  
+   Clears `fstab` and `crypttab`, ensures `localtime`/`locale`/`hostname` exist (preventing `systemd-firstboot` hangs on minimal CLI installs), stages `eggs` and live installer launchers (`src/krill/live_provision.go`), and in `standard` mode strips host human accounts and creates the `live` user with console/GUI autologin.
+5. **Kernel copy and live initramfs generation (`[4/7]`)**  
+   Copies `vmlinuz` into `<IsoDir>/<LiveDir>/vmlinuz` and runs `profile.Initramfs.Build(liveRoot, kver, initrdDest)`.
+6. **BIOS/UEFI bootloader staging and `efi.img` (`[5/7]`, `src/ovary/bootloader.go`)**  
+   Stages `ISOLINUX` (BIOS) and `GRUB` (UEFI `x86_64`/`arm64`/`riscv64`), writes the build UUID to `.disk/id`, renders `grub.cfg`, `isolinux.cfg`, and the embedded EFI bootstrap config from `BootParams`, and builds the FAT `EFI/BOOT/efi.img` image via `mkfs.vfat` + `mtools`.
+7. **SquashFS compression, early decontamination, and ISO assembly (`[6/7]` – `[7/7]`)**  
+   Writes `<WorkDir>/excludes.list`, compresses `liveroot` with `mksquashfs` (or encrypts the LUKS2 container in `src/ovary/luks.go` when `--crypted` is set), **immediately unmounts `liveroot` via `EternitDecontaminate`** (securing the host before final ISO packing begins), and builds the hybrid ISO with `xorriso`.
 
 ---
 
-## 3. Comandi per testare lo Step 3
+## 2. Debian-Specific Edge Cases Solved
+
+### A. `live-update-initramfs` Diversion (`src/detect/init_liveboot.go`)
+On Debian systems with `live-tools` installed, `/usr/sbin/update-initramfs` is diverted to `live-update-initramfs`, which often silently skips writing `/boot/initrd.img-*` inside a chroot.  
+`LiveBootDriver.Build` avoids this directly:
+- writes `RESUME=none` to `/etc/initramfs-tools/conf.d/resume` (preventing 90-second boot delays waiting for the host's swap UUID);
+- ensures `virtio_pci`, `virtio_blk`, `virtio_scsi`, `isofs`, and `overlay` are listed in `/etc/initramfs-tools/modules` (required for QEMU/KVM/Proxmox virtualized boots);
+- invokes **`mkinitramfs -o /boot/eggs-initrd.img <kver>`** directly when available (falling back to `update-initramfs` with a `/.live-build` marker only if `mkinitramfs` is absent).
+
+### B. Minimal `PATH` under `su`/`sudo` (`src/sys/exec.go` and `src/ovary/bootloader.go`)
+Non-login shells or `su`/`sudo` on Debian can omit `/usr/sbin` and `/sbin` from `PATH`, hiding `chroot`, `mkinitramfs`, and `mkfs.vfat`. All subprocesses explicitly inject `SafeSystemPath` (`PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`).
+
+### C. Pure-Go `$6$` SHA-512 Password Hashing (`src/sys/exec.go`)
+To avoid pulling in C `libcrypt`, `CryptSHA512` in `src/sys/exec.go` implements the full 5000-round glibc `$6$` specification using standard-library `crypto/sha512` and `crypto/rand` (unit-tested against Ulrich Drepper's official test vectors).
+
+### D. Out-of-the-Box Autologin on Minimal CLI and Desktop Systems (`src/ovary/bleach.go`)
+In addition to removing host users (`UID/GID 1000..59999` across `passwd`, `shadow`, `group`, `gshadow`, `subuid`, `subgid`) and syncing the `root` password only if `root` login was already enabled on the host, `ConfigureStandardLiveUser` configures:
+- systemd `getty@tty1.service.d/autologin.conf` drop-in (plus `/etc/inittab` fallback for SysVinit/Devuan/OpenRC) so minimal CLI ISOs boot straight to an interactive shell;
+- autologin configs for `LightDM`, `SDDM`, and `GDM3`/`GDM` when installed.
+
+### E. Dual-Path Bootloader Lookup (`src/ovary/bootloader.go`)
+`StageBootloaders` uses `/usr/share/penguins-eggs/bootloaders` when present, and otherwise falls back cleanly on standard Debian installations to `/usr/lib/ISOLINUX`, `/usr/lib/syslinux/modules/bios`, and `/usr/lib/grub/<arch>-efi` (generating standalone EFI binaries via `grub-mkstandalone` when monolithic images are absent).
+
+---
+
+## 3. Verification Commands
 
 ```bash
-# 1. Test unitari completi (incluso vettore glibc $6$ SHA-512, utenti, kernel e menu)
+# 1. Run full unit tests (including glibc $6$ SHA-512 vectors, users, kernel lookup, and menus)
 CGO_ENABLED=0 go test -v ./...
 
-# 2. Verifica preflight reale sull'host (senza root e senza montare nulla)
+# 2. Run host preflight without root or filesystem mounts
 CGO_ENABLED=0 go run ./src/cmd produce --dry-run
 
-# 3. Compilazione binario unico statico e generazione ISO reale
+# 3. Build static binary and produce a Live ISO
 CGO_ENABLED=0 go build -o eggs ./src/cmd
 sudo ./eggs produce
 ```

@@ -33,7 +33,7 @@ func runMCP(args []string) int {
 	}
 
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Errore mcp %s: %v\n", sub, err)
+		fmt.Fprintf(os.Stderr, "Error in mcp %s: %v\n", sub, err)
 		return 1
 	}
 	return 0

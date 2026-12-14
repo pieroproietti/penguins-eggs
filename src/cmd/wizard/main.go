@@ -9,7 +9,7 @@ import (
 	"penguins-eggs/src/wizard"
 )
 
-// AppVersion identifica la versione del binario wizard (sovrascrivibile via -ldflags "-X main.AppVersion=...").
+// AppVersion identifies the version of the wizard binary (overridable via -ldflags "-X main.AppVersion=...").
 var AppVersion = "devel"
 
 func main() {
@@ -51,7 +51,7 @@ func dispatch(args []string, out io.Writer, errOut io.Writer) int {
 	}
 
 	if fs.NArg() > 0 {
-		fmt.Fprintf(errOut, "Argomento non supportato: %q\n\n", fs.Arg(0))
+		fmt.Fprintf(errOut, "Unsupported argument: %q\n\n", fs.Arg(0))
 		printUsage(errOut)
 		return 2
 	}
@@ -69,7 +69,7 @@ func dispatch(args []string, out io.Writer, errOut io.Writer) int {
 	}
 
 	if err := wizard.Run(opts); err != nil {
-		fmt.Fprintf(errOut, "Errore wizard: %v\n", err)
+		fmt.Fprintf(errOut, "Wizard error: %v\n", err)
 		return 1
 	}
 	return 0

@@ -24,7 +24,7 @@ func (k *OpenKylinDriver) Detect(rootDir string) bool {
 func (k *OpenKylinDriver) Build(rootDir string, kernelVersion string, outputPath string) error {
 	cleanup, err := prepareInitramfsToolsConfig(rootDir)
 	if err != nil {
-		return fmt.Errorf("preparazione initramfs-tools (openKylin): %w", err)
+		return fmt.Errorf("prepare initramfs-tools (openKylin): %w", err)
 	}
 	defer cleanup()
 	if err := os.MkdirAll(filepath.Dir(outputPath), 0755); err != nil {
@@ -42,7 +42,7 @@ func (k *OpenKylinDriver) Build(rootDir string, kernelVersion string, outputPath
 
 	if err := sys.RunCmd(rootDir, "update-initramfs", "-c", "-k", kernelVersion); err != nil {
 		if uErr := sys.RunCmd(rootDir, "update-initramfs", "-u", "-k", kernelVersion); uErr != nil {
-			return fmt.Errorf("errore update-initramfs su openKylin (%s): %w", kernelVersion, uErr)
+			return fmt.Errorf("update-initramfs failed on openKylin (%s): %w", kernelVersion, uErr)
 		}
 	}
 	srcInitrd := filepath.Join(rootDir, "boot", "initrd.img-"+kernelVersion)

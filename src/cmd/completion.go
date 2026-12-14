@@ -10,8 +10,8 @@ import (
 )
 
 func runCompletion(args []string) int {
-	// Accetta la shell sia prima dei flag (`eggs completion bash --install`)
-	// sia dopo i flag (`eggs completion --install --root /tmp bash`).
+	// Accept the shell either before flags (`eggs completion bash --install`)
+	// or after flags (`eggs completion --install --root /tmp bash`).
 	shellArg := ""
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		if args[0] == "help" {
@@ -40,7 +40,7 @@ func runCompletion(args []string) int {
 
 	if *installSys {
 		if err := tools.InstallSystemCompletions(shellArg, *rootDir, os.Stdout); err != nil {
-			fmt.Fprintf(os.Stderr, "Errore completion --install: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Error in completion --install: %v\n", err)
 			return 1
 		}
 		return 0
@@ -61,7 +61,7 @@ func runCompletion(args []string) int {
 		fmt.Print(tools.FishCompletionScript())
 		return 0
 	default:
-		fmt.Fprintf(os.Stderr, "Shell sconosciuta %q (supportate: bash, zsh, fish)\n\n", shellArg)
+		fmt.Fprintf(os.Stderr, "Unknown shell %q (supported: bash, zsh, fish)\n\n", shellArg)
 		printCompletionUsage()
 		return 2
 	}

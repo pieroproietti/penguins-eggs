@@ -12,17 +12,17 @@ import (
 
 const squashfsBlockSize = "1M"
 
-// SquashfsOptions configura la creazione dell'immagine compressa del filesystem live.
+// SquashfsOptions configures the creation of the compressed live filesystem image.
 type SquashfsOptions struct {
-	LiveRoot     string // Directory sorgente (es. "/home/eggs/liveroot")
-	DestFile     string // Percorso file .squashfs / .sfs / .img di output
+	LiveRoot     string // Source directory (e.g., "/home/eggs/liveroot")
+	DestFile     string // Output .squashfs / .sfs / .img file path
 	Algorithm    string // "zstd" (default), "xz", "gzip"
-	Level        int    // Livello compressione zstd (default 3)
-	ExcludesFile string // File opzionale con pattern di esclusione (-ef)
+	Level        int    // zstd compression level (default 3)
+	ExcludesFile string // Optional file containing exclusion patterns (-ef)
 }
 
-// SquashfsCompressionArgs costruisce gli argomenti di compressione ottimali
-// per l'architettura target (abilitando il filtro BCJ x86 solo su amd64/386 con xz).
+// SquashfsCompressionArgs builds optimal compression arguments
+// for the target architecture (enabling the x86 BCJ filter only on amd64/386 with xz).
 func SquashfsCompressionArgs(algo string, level int, goarch string) []string {
 	if algo == "" {
 		algo = "zstd"
@@ -47,13 +47,13 @@ func SquashfsCompressionArgs(algo string, level int, goarch string) []string {
 	}
 }
 
-// BuildSquashfsArgs genera la lista completa di argomenti per mksquashfs.
+// BuildSquashfsArgs generates the complete argument list for mksquashfs.
 func BuildSquashfsArgs(opts SquashfsOptions, numCPU int, goarch string) ([]string, error) {
 	if opts.LiveRoot == "" {
-		return nil, errors.New("squashfs: LiveRoot mancante")
+		return nil, errors.New("squashfs: missing LiveRoot")
 	}
 	if opts.DestFile == "" {
-		return nil, errors.New("squashfs: DestFile mancante")
+		return nil, errors.New("squashfs: missing DestFile")
 	}
 	if numCPU <= 0 {
 		numCPU = 1
@@ -80,7 +80,7 @@ func BuildSquashfsArgs(opts SquashfsOptions, numCPU int, goarch string) ([]strin
 	return args, nil
 }
 
-// BuildSquashfs esegue mksquashfs creando prima la directory padre del file di destinazione.
+// BuildSquashfs executes mksquashfs after creating the destination file's parent directory.
 func BuildSquashfs(opts SquashfsOptions) error {
 	args, err := BuildSquashfsArgs(opts, runtime.NumCPU(), runtime.GOARCH)
 	if err != nil {
@@ -88,7 +88,7 @@ func BuildSquashfs(opts SquashfsOptions) error {
 	}
 
 	if err := os.MkdirAll(filepath.Dir(opts.DestFile), 0755); err != nil {
-		return fmt.Errorf("squashfs: creazione directory output: %w", err)
+		return fmt.Errorf("squashfs: create output directory: %w", err)
 	}
 
 	cmd := exec.Command("mksquashfs", args...)
@@ -96,7 +96,7 @@ func BuildSquashfs(opts SquashfsOptions) error {
 	cmd.Stderr = os.Stderr
 
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("mksquashfs fallito: %w", err)
+		return fmt.Errorf("mksquashfs failed: %w", err)
 	}
 	return nil
 }

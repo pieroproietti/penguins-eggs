@@ -9,7 +9,7 @@ import (
 	"penguins-eggs/src/sys"
 )
 
-const alpineOASidecarSnippet = `    echo ">>> [OA-SIDECAR] Avvio paracadute live penguins-eggs per Alpine... <<<" > /dev/console
+const alpineOASidecarSnippet = `    echo ">>> [OA-SIDECAR] Starting penguins-eggs live sidecar for Alpine... <<<" > /dev/console
 
     for _modalias in $(find /sys/devices -name modalias 2>/dev/null); do
         cat "$_modalias" 2>/dev/null
@@ -47,7 +47,7 @@ const alpineOASidecarSnippet = `    echo ">>> [OA-SIDECAR] Avvio paracadute live
         SQUASH_REL="${SQUASH_REL#/}"
     fi
 
-    echo ">>> [OA-SIDECAR] Ricerca supporto live con LABEL=$LABEL <<<" > /dev/console
+    echo ">>> [OA-SIDECAR] Searching for live medium with LABEL=$LABEL <<<" > /dev/console
 
     ISO_DEV=""
     for _wait in 1 2 3 4 5 6 7 8 9 10; do
@@ -69,7 +69,7 @@ const alpineOASidecarSnippet = `    echo ">>> [OA-SIDECAR] Avvio paracadute live
             fi
 
             if [ "$TORAM" = "1" ] && [ -f "$SQUASH_SRC" ]; then
-                echo ">>> [OA-SIDECAR] Copia SquashFS in RAM (toram)... <<<" > /dev/console
+                echo ">>> [OA-SIDECAR] Copying SquashFS to RAM (toram)... <<<" > /dev/console
                 if cp -f "$SQUASH_SRC" /live_data/toram.squashfs; then
                     umount /live_data/medium 2>/dev/null || true
                     SQUASH_SRC="/live_data/toram.squashfs"
@@ -85,13 +85,13 @@ const alpineOASidecarSnippet = `    echo ">>> [OA-SIDECAR] Avvio paracadute live
                     mount --move /dev /sysroot/dev
                     mount --move /live_data /sysroot/lib/live/mount 2>/dev/null || true
 
-                    echo ">>> [OA-SIDECAR] Sistema live pronto! Esecuzione switch_root... <<<" > /dev/console
+                    echo ">>> [OA-SIDECAR] Live system ready! Executing switch_root... <<<" > /dev/console
                     exec switch_root -c /dev/console /sysroot /sbin/init
                 fi
             fi
         fi
     fi
-    echo ">>> [OA-SIDECAR] Paracadute fallito. Ritorno alla shell di emergenza Alpine. <<<" > /dev/console`
+    echo ">>> [OA-SIDECAR] Live sidecar failed. Falling back to Alpine emergency shell. <<<" > /dev/console`
 
 const alpineOALiveModules = `kernel/fs/isofs
 kernel/fs/squashfs
@@ -119,13 +119,13 @@ func (a *AlpineDriver) Detect(rootDir string) bool {
 	return sys.FileExists(rootDir, "sbin/mkinitfs") || sys.FileExists(rootDir, "usr/sbin/mkinitfs")
 }
 
-// Build genera l'initramfs live per Alpine Linux iniettando in Go puro il paracadute OA-SIDECAR:
-//  1. Legge /usr/share/mkinitfs/initramfs-init senza modificarlo su disco e genera uno script
-//     init temporaneo (/tmp/initramfs-penguins-eggs-init) con l'hook OA-SIDECAR in recovery_shell();
-//  2. Registra temporaneamente la feature oalive (/etc/mkinitfs/features.d/oalive.modules)
-//     e una configurazione isolata (/etc/mkinitfs/eggs-live.conf), lasciando intatto mkinitfs.conf;
-//  3. Compila l'immagine tramite mkinitfs -i ... -c ... -o /boot/eggs-initrd.img <kver>
-//     e rimuove in defer ogni artefatto temporaneo dal liveroot.
+// Build generates the live initramfs for Alpine Linux by injecting the OA-SIDECAR fallback in pure Go:
+//  1. Reads /usr/share/mkinitfs/initramfs-init without modifying it on disk and writes a temporary
+//     init script (/tmp/initramfs-penguins-eggs-init) with the OA-SIDECAR hook inside recovery_shell();
+//  2. Temporarily registers the oalive feature (/etc/mkinitfs/features.d/oalive.modules)
+//     and an isolated configuration (/etc/mkinitfs/eggs-live.conf), leaving mkinitfs.conf untouched;
+//  3. Builds the image via mkinitfs -i ... -c ... -o /boot/eggs-initrd.img <kver>
+//     and removes all temporary artifacts from liveroot via defer.
 func (a *AlpineDriver) Build(rootDir string, kernelVersion string, outputPath string) error {
 	if rootDir == "" {
 		rootDir = "/"
@@ -134,12 +134,12 @@ func (a *AlpineDriver) Build(rootDir string, kernelVersion string, outputPath st
 	origInitPath := filepath.Join(rootDir, "usr/share/mkinitfs/initramfs-init")
 	rawInit, err := os.ReadFile(origInitPath)
 	if err != nil {
-		return fmt.Errorf("script base mkinitfs %s non trovato: installa il pacchetto \"mkinitfs\" (%w)", origInitPath, err)
+		return fmt.Errorf("base mkinitfs script %s not found: install the \"mkinitfs\" package (%w)", origInitPath, err)
 	}
 
 	patchedInit, err := injectAlpineOASidecar(string(rawInit))
 	if err != nil {
-		return fmt.Errorf("iniezione OA-SIDECAR in %s: %w", origInitPath, err)
+		return fmt.Errorf("inject OA-SIDECAR into %s: %w", origInitPath, err)
 	}
 
 	relCustomInit := filepath.Join("tmp", "initramfs-penguins-eggs-init")
@@ -148,7 +148,7 @@ func (a *AlpineDriver) Build(rootDir string, kernelVersion string, outputPath st
 		return err
 	}
 	if err := os.WriteFile(hostCustomInit, []byte(patchedInit), 0755); err != nil {
-		return fmt.Errorf("scrittura %s: %w", hostCustomInit, err)
+		return fmt.Errorf("write %s: %w", hostCustomInit, err)
 	}
 	defer os.Remove(hostCustomInit)
 
@@ -158,7 +158,7 @@ func (a *AlpineDriver) Build(rootDir string, kernelVersion string, outputPath st
 	}
 	oaModPath := filepath.Join(featuresDir, "oalive.modules")
 	if err := os.WriteFile(oaModPath, []byte(alpineOALiveModules), 0644); err != nil {
-		return fmt.Errorf("scrittura %s: %w", oaModPath, err)
+		return fmt.Errorf("write %s: %w", oaModPath, err)
 	}
 	defer os.Remove(oaModPath)
 
@@ -167,7 +167,7 @@ func (a *AlpineDriver) Build(rootDir string, kernelVersion string, outputPath st
 	hostLiveConf := filepath.Join(rootDir, relLiveConf)
 	liveConfBody := fmt.Sprintf("features=%q\n", strings.Join(features, " "))
 	if err := os.WriteFile(hostLiveConf, []byte(liveConfBody), 0644); err != nil {
-		return fmt.Errorf("scrittura %s: %w", hostLiveConf, err)
+		return fmt.Errorf("write %s: %w", hostLiveConf, err)
 	}
 	defer os.Remove(hostLiveConf)
 
@@ -190,7 +190,7 @@ func (a *AlpineDriver) Build(rootDir string, kernelVersion string, outputPath st
 		"-o", "/"+filepath.ToSlash(relTmp),
 		kernelVersion,
 	); err != nil {
-		return fmt.Errorf("errore mkinitfs su alpine (%s): %w", kernelVersion, err)
+		return fmt.Errorf("mkinitfs failed on alpine (%s): %w", kernelVersion, err)
 	}
 	return sys.CopyFileStreaming(hostTmp, outputPath)
 }
@@ -216,7 +216,7 @@ func injectAlpineOASidecar(initContent string) (string, error) {
 		}
 	}
 	if !injected {
-		return "", fmt.Errorf("funzione 'recovery_shell() {' non trovata in initramfs-init")
+		return "", fmt.Errorf("function 'recovery_shell() {' not found in initramfs-init")
 	}
 	return strings.Join(out, "\n"), nil
 }

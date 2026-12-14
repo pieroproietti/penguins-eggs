@@ -20,14 +20,14 @@ const (
 	targetChef
 )
 
-// Server gestisce il daemon JSON-RPC 2.0 MCP su Stdio (stdin/stdout).
+// Server handles the JSON-RPC 2.0 MCP daemon over stdio (stdin/stdout).
 type Server struct {
 	version string
 	in      io.Reader
 	out     io.Writer
 }
 
-// NewServer crea una nuova istanza MCP su os.Stdin / os.Stdout.
+// NewServer creates a new MCP server instance bound to os.Stdin / os.Stdout.
 func NewServer(version string) *Server {
 	return &Server{
 		version: version,
@@ -36,7 +36,7 @@ func NewServer(version string) *Server {
 	}
 }
 
-// NewServerWithIO permette ai test unitari di iniettare stream dedicati.
+// NewServerWithIO allows unit tests to inject dedicated streams.
 func NewServerWithIO(version string, in io.Reader, out io.Writer) *Server {
 	return &Server{
 		version: version,
@@ -45,7 +45,7 @@ func NewServerWithIO(version string, in io.Reader, out io.Writer) *Server {
 	}
 }
 
-// Start avvia il loop di ascolto JSON-RPC 2.0 newline-delimited.
+// Start runs the newline-delimited JSON-RPC 2.0 listening loop.
 func (s *Server) Start() error {
 	reader := bufio.NewReader(s.in)
 	for {
@@ -94,7 +94,7 @@ func (s *Server) sendError(id interface{}, code int, message string) {
 
 func (s *Server) handleRequest(req *JSONRPCRequest) {
 	if req.ID == nil {
-		// Notifiche JSON-RPC (es. notifications/initialized)
+		// JSON-RPC notifications (e.g. notifications/initialized)
 		return
 	}
 
@@ -437,7 +437,7 @@ func buildToolCommand(params ToolCallParams) (target commandTarget, needSudo boo
 			}
 			args = append(args, extraFields...)
 		}
-		// 'tools grub40' senza --write/-w gira come utente normale
+		// 'tools grub40' without --write/-w runs as an unprivileged user
 		if tool != "grub40" || containsArg(args, "--write") || containsArg(args, "-w") {
 			needSudo = true
 		}
@@ -592,13 +592,13 @@ func (s *Server) handleResourceRead(id interface{}, rawParams json.RawMessage) {
 		if content, err := os.ReadFile(config.CustomYAMLPath); err == nil {
 			text = string(content)
 		} else {
-			text = fmt.Sprintf("File %s non ancora creato (usati valori di default).", config.CustomYAMLPath)
+			text = fmt.Sprintf("File %s has not been created yet (using default values).", config.CustomYAMLPath)
 		}
 	case "eggs://exclude-list":
 		if content, err := os.ReadFile(config.CustomExcludePath); err == nil {
 			text = string(content)
 		} else {
-			text = fmt.Sprintf("File %s non ancora creato.", config.CustomExcludePath)
+			text = fmt.Sprintf("File %s has not been created yet.", config.CustomExcludePath)
 		}
 	case "eggs://version":
 		text = fmt.Sprintf("penguins-eggs (eggs) %s\n", s.version)
@@ -613,7 +613,7 @@ func (s *Server) handleResourceRead(id interface{}, rawParams json.RawMessage) {
 		if content, err := os.ReadFile("/var/log/penguins-eggs.log"); err == nil {
 			text = string(content)
 		} else {
-			text = "Nessun file /var/log/penguins-eggs.log presente."
+			text = "No /var/log/penguins-eggs.log file found."
 		}
 	default:
 		s.sendError(id, ErrCodeInvalidParams, fmt.Sprintf("Resource URI '%s' not found", params.URI))
@@ -668,7 +668,7 @@ func containsArg(args []string, target string) bool {
 	return false
 }
 
-// eggsSubcommandNeedsSudo determina se un sottocomando eggs invocato tramite eggs_exec richiede privilegi di root.
+// eggsSubcommandNeedsSudo determines whether an eggs subcommand invoked via eggs_exec requires root privileges.
 func eggsSubcommandNeedsSudo(fields []string) bool {
 	if len(fields) == 0 {
 		return false
@@ -700,7 +700,7 @@ func eggsSubcommandNeedsSudo(fields []string) bool {
 	}
 }
 
-// splitCommandArgs divide una stringa comando rispettando virgolette singole, doppie e backslash.
+// splitCommandArgs splits a command string while respecting single quotes, double quotes, and backslash escapes.
 func splitCommandArgs(input string) ([]string, error) {
 	var args []string
 	var cur strings.Builder
@@ -772,8 +772,8 @@ func isEphemeralBinaryPath(p string) bool {
 	return false
 }
 
-// ResolveEggsBinaryPath individua l'eseguibile stabile di eggs attivo sul sistema,
-// evitando di restituire binari effimeri di compilazione temporanea (/tmp/go-build* o *.test).
+// ResolveEggsBinaryPath locates the active installed eggs binary on the system,
+// avoiding ephemeral temporary build binaries (/tmp/go-build* or *.test).
 func ResolveEggsBinaryPath() string {
 	var rawExe string
 	if exe, err := os.Executable(); err == nil && exe != "" {
@@ -799,7 +799,7 @@ func ResolveEggsBinaryPath() string {
 	return "/usr/local/bin/eggs"
 }
 
-// ResolveChefBinaryPath individua l'eseguibile stabile di chef affiancato a eggs o nel PATH.
+// ResolveChefBinaryPath locates the installed chef binary next to eggs or in PATH.
 func ResolveChefBinaryPath() string {
 	eggsBin := ResolveEggsBinaryPath()
 	if filepath.IsAbs(eggsBin) {

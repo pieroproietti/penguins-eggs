@@ -112,7 +112,7 @@ func TestCheckPrerequisitesVirginDistros(t *testing.T) {
 			files: map[string]string{
 				"etc/os-release":  "ID=openkylin\n",
 				"usr/bin/apt-get": "#!/bin/sh\n",
-				"bin/busybox":     "#!/bin/sh\n", // busybox-static preinstallato senza hook initramfs-tools
+				"bin/busybox":     "#!/bin/sh\n", // preinstalled busybox-static without initramfs-tools hook
 				"usr/bin/busybox": "#!/bin/sh\n",
 				"usr/share/initramfs-tools/scripts/casper":          "# casper only\n",
 				"boot/efi/EFI/BOOT/BOOTX64.EFI":                     "host-shim-or-core",
@@ -152,15 +152,15 @@ func TestCheckPrerequisitesVirginDistros(t *testing.T) {
 		{
 			name: "openkylin-satisfied-once-busybox-initramfs-installed",
 			files: map[string]string{
-				"etc/os-release":                         "ID=openkylin\n",
-				"usr/bin/apt-get":                        "#!/bin/sh\n",
-				"usr/bin/mksquashfs":                     "#!/bin/sh\n",
-				"usr/bin/xorriso":                        "#!/bin/sh\n",
-				"usr/sbin/mkfs.vfat":                     "#!/bin/sh\n",
-				"usr/bin/mmd":                            "#!/bin/sh\n",
-				"usr/bin/mcopy":                          "#!/bin/sh\n",
-				"usr/lib/initramfs-tools/bin/busybox":    "#!/bin/sh\n",
-				"usr/share/initramfs-tools/scripts/live": "# live-boot\n",
+				"etc/os-release":                                 "ID=openkylin\n",
+				"usr/bin/apt-get":                                "#!/bin/sh\n",
+				"usr/bin/mksquashfs":                             "#!/bin/sh\n",
+				"usr/bin/xorriso":                                "#!/bin/sh\n",
+				"usr/sbin/mkfs.vfat":                             "#!/bin/sh\n",
+				"usr/bin/mmd":                                    "#!/bin/sh\n",
+				"usr/bin/mcopy":                                  "#!/bin/sh\n",
+				"usr/lib/initramfs-tools/bin/busybox":            "#!/bin/sh\n",
+				"usr/share/initramfs-tools/scripts/live":         "# live-boot\n",
 				"usr/lib/grub/x86_64-efi/monolithic/grubx64.efi": "efi",
 				"usr/lib/ISOLINUX/isolinux.bin":                  "bios",
 				"usr/lib/ISOLINUX/isohdpfx.bin":                  "mbr",
@@ -204,19 +204,19 @@ func TestCheckPrerequisitesVirginDistros(t *testing.T) {
 
 			plan, err := CheckPrerequisites(root, "amd64")
 			if err != nil {
-				t.Fatalf("CheckPrerequisites fallita: %v", err)
+				t.Fatalf("CheckPrerequisites failed: %v", err)
 			}
 			if plan.PkgManager.Name() != tc.wantMgr {
-				t.Errorf("PkgManager = %q, atteso %q", plan.PkgManager.Name(), tc.wantMgr)
+				t.Errorf("PkgManager = %q, expected %q", plan.PkgManager.Name(), tc.wantMgr)
 			}
 			for _, pkg := range tc.mustHave {
 				if !slices.Contains(plan.MissingPackages, pkg) {
-					t.Errorf("pacchetto atteso %q assente in %v", pkg, plan.MissingPackages)
+					t.Errorf("expected package %q missing from %v", pkg, plan.MissingPackages)
 				}
 			}
 			for _, pkg := range tc.mustNot {
 				if slices.Contains(plan.MissingPackages, pkg) {
-					t.Errorf("pacchetto non desiderato %q presente in %v", pkg, plan.MissingPackages)
+					t.Errorf("unwanted package %q present in %v", pkg, plan.MissingPackages)
 				}
 			}
 		})
@@ -242,10 +242,10 @@ func TestCheckPrerequisitesSatisfied(t *testing.T) {
 
 	plan, err := CheckPrerequisites(root, "amd64")
 	if err != nil {
-		t.Fatalf("CheckPrerequisites fallita: %v", err)
+		t.Fatalf("CheckPrerequisites failed: %v", err)
 	}
 	if len(plan.MissingPackages) != 0 {
-		t.Errorf("nessun pacchetto doveva mancare, trovati: %v", plan.MissingPackages)
+		t.Errorf("expected no missing packages, found: %v", plan.MissingPackages)
 	}
 }
 
@@ -270,10 +270,10 @@ func TestCheckPrerequisitesSatisfiedArch(t *testing.T) {
 
 	plan, err := CheckPrerequisites(root, "amd64")
 	if err != nil {
-		t.Fatalf("CheckPrerequisites Arch fallita: %v", err)
+		t.Fatalf("CheckPrerequisites Arch failed: %v", err)
 	}
 	if len(plan.MissingPackages) != 0 {
-		t.Errorf("nessun pacchetto doveva mancare su Arch completa, trovati: %v", plan.MissingPackages)
+		t.Errorf("expected no missing packages on complete Arch setup, found: %v", plan.MissingPackages)
 	}
 }
 
@@ -298,27 +298,27 @@ func TestCheckCryptedPrerequisitesDebian(t *testing.T) {
 
 	plan, err := CheckCryptedPrerequisites(root, "amd64")
 	if err != nil {
-		t.Fatalf("CheckCryptedPrerequisites fallita: %v", err)
+		t.Fatalf("CheckCryptedPrerequisites failed: %v", err)
 	}
 	if !slices.Contains(plan.MissingPackages, "cryptsetup") || !slices.Contains(plan.MissingPackages, "cryptsetup-initramfs") {
-		t.Errorf("attesi cryptsetup e cryptsetup-initramfs mancanti, trovati: %v", plan.MissingPackages)
+		t.Errorf("expected cryptsetup and cryptsetup-initramfs to be missing, found: %v", plan.MissingPackages)
 	}
 }
 
 func TestSquashfsCompressionArgs(t *testing.T) {
 	zstd := SquashfsCompressionArgs("", 0, "amd64")
 	if !reflect.DeepEqual(zstd, []string{"-comp", "zstd", "-Xcompression-level", "3"}) {
-		t.Errorf("default zstd inatteso: %v", zstd)
+		t.Errorf("unexpected default zstd args: %v", zstd)
 	}
 
 	xzX86 := SquashfsCompressionArgs("xz", 0, "amd64")
 	if !reflect.DeepEqual(xzX86, []string{"-comp", "xz", "-Xbcj", "x86", "-Xdict-size", "1M"}) {
-		t.Errorf("xz amd64 inatteso: %v", xzX86)
+		t.Errorf("unexpected xz amd64 args: %v", xzX86)
 	}
 
 	xzArm := SquashfsCompressionArgs("xz", 0, "arm64")
 	if !reflect.DeepEqual(xzArm, []string{"-comp", "xz", "-Xdict-size", "1M"}) {
-		t.Errorf("xz arm64 non deve usare filtro x86: %v", xzArm)
+		t.Errorf("xz arm64 must not use x86 BCJ filter: %v", xzArm)
 	}
 }
 
@@ -335,25 +335,25 @@ func TestBuildXorrisoArgs(t *testing.T) {
 
 	hybrid, err := BuildXorrisoArgs(opts, true, true)
 	if err != nil {
-		t.Fatalf("BuildXorrisoArgs hybrid fallita: %v", err)
+		t.Fatalf("BuildXorrisoArgs hybrid failed: %v", err)
 	}
 	joinedHybrid := strings.Join(hybrid, " ")
 	for _, token := range []string{"-V DEBIAN_TRIXIE_COLIBRI_EXTRA_LONG", "-eltorito-boot isolinux/isolinux.bin", "-isohybrid-mbr /usr/lib/ISOLINUX/isohdpfx.bin", "-eltorito-alt-boot -e boot/grub/efi.img", "-isohybrid-gpt-basdat"} {
 		if !strings.Contains(joinedHybrid, token) {
-			t.Errorf("argomenti hybrid privi di %q: %s", token, joinedHybrid)
+			t.Errorf("hybrid args missing %q: %s", token, joinedHybrid)
 		}
 	}
 
 	uefiOnly, err := BuildXorrisoArgs(opts, false, true)
 	if err != nil {
-		t.Fatalf("BuildXorrisoArgs pure-UEFI fallita: %v", err)
+		t.Fatalf("BuildXorrisoArgs pure-UEFI failed: %v", err)
 	}
 	joinedUEFI := strings.Join(uefiOnly, " ")
 	if strings.Contains(joinedUEFI, "-eltorito-alt-boot") || strings.Contains(joinedUEFI, "isolinux") {
-		t.Errorf("pure-UEFI non deve includere isolinux o alt-boot: %s", joinedUEFI)
+		t.Errorf("pure-UEFI must not include isolinux or alt-boot: %s", joinedUEFI)
 	}
 	if !strings.Contains(joinedUEFI, "-e boot/grub/efi.img -no-emul-boot -isohybrid-gpt-basdat") {
-		t.Errorf("argomenti pure-UEFI incompleti: %s", joinedUEFI)
+		t.Errorf("incomplete pure-UEFI args: %s", joinedUEFI)
 	}
 }
 
@@ -392,38 +392,38 @@ func TestSanitizeAndConfigureLiveUser(t *testing.T) {
 	}, "\n")+"\n"), 0644)
 
 	if err := SanitizeLiveSystem(root, "debian-live"); err != nil {
-		t.Fatalf("SanitizeLiveSystem fallita: %v", err)
+		t.Fatalf("SanitizeLiveSystem failed: %v", err)
 	}
 	if err := ConfigureStandardLiveUser(root, LiveUserOptions{Username: "live", Password: "evolution"}); err != nil {
-		t.Fatalf("ConfigureStandardLiveUser fallita: %v", err)
+		t.Fatalf("ConfigureStandardLiveUser failed: %v", err)
 	}
 
 	passwdRaw, _ := os.ReadFile(filepath.Join(etc, "passwd"))
 	if strings.Contains(string(passwdRaw), "artisan:") {
-		t.Errorf("utente host artisan non rimosso da passwd:\n%s", string(passwdRaw))
+		t.Errorf("host user artisan was not removed from passwd:\n%s", string(passwdRaw))
 	}
 	if !strings.Contains(string(passwdRaw), "live:x:1000:1000:") || !strings.Contains(string(passwdRaw), "nobody:x:65534:") {
-		t.Errorf("passwd non contiene live o ha rimosso nobody:\n%s", string(passwdRaw))
+		t.Errorf("passwd missing live user or removed nobody:\n%s", string(passwdRaw))
 	}
 
 	shadowRaw, _ := os.ReadFile(filepath.Join(etc, "shadow"))
 	if strings.Contains(string(shadowRaw), "artisan:") || strings.Contains(string(shadowRaw), "oldsecretrootpasswordhash") {
-		t.Errorf("shadow contiene ancora segreti dell'host:\n%s", string(shadowRaw))
+		t.Errorf("shadow still contains host secrets:\n%s", string(shadowRaw))
 	}
 
 	groupRaw, _ := os.ReadFile(filepath.Join(etc, "group"))
 	if !strings.Contains(string(groupRaw), "sudo:x:27:live") {
-		t.Errorf("utente live non aggiunto al gruppo sudo:\n%s", string(groupRaw))
+		t.Errorf("live user not added to sudo group:\n%s", string(groupRaw))
 	}
 
 	if !sys.RegularFileExists(filepath.Join(root, "home/live/.bashrc")) {
-		t.Errorf("file /etc/skel/.bashrc non copiato in /home/live")
+		t.Errorf("/etc/skel/.bashrc not copied into /home/live")
 	}
 	if !sys.RegularFileExists(filepath.Join(etc, "sudoers.d/99-live")) {
-		t.Errorf("file sudoers.d/99-live mancante")
+		t.Errorf("missing sudoers.d/99-live file")
 	}
 	if !sys.RegularFileExists(filepath.Join(etc, "systemd/system/getty@tty1.service.d/autologin.conf")) {
-		t.Errorf("drop-in systemd autologin TTY1 mancante")
+		t.Errorf("missing systemd TTY1 autologin drop-in")
 	}
 }
 
@@ -450,16 +450,16 @@ func TestWriteBootMenus(t *testing.T) {
 		EnableRamMode: true,
 	}, "Debian GNU/Linux 13 (trixie)")
 	if err != nil {
-		t.Fatalf("writeBootMenus fallita: %v", err)
+		t.Fatalf("writeBootMenus failed: %v", err)
 	}
 
 	markerPath := filepath.Join(isoDir, ".disk", "id", isoUUID)
 	st, err := os.Stat(markerPath)
 	if err != nil || st.IsDir() || st.Size() != 0 {
-		t.Fatalf("marcatore /.disk/id/%s mancante o non vuoto: stat=%+v err=%v", isoUUID, st, err)
+		t.Fatalf("marker /.disk/id/%s missing or non-empty: stat=%+v err=%v", isoUUID, st, err)
 	}
 	if !sys.RegularFileExists(filepath.Join(isoDir, ".disk", "info")) {
-		t.Fatalf("file /.disk/info mancante in %s", isoDir)
+		t.Fatalf("missing /.disk/info file in %s", isoDir)
 	}
 
 	wantSearch := "search --no-floppy --file --set=root /.disk/id/" + isoUUID
@@ -467,14 +467,14 @@ func TestWriteBootMenus(t *testing.T) {
 	if !strings.Contains(string(grubCfg), "linux /live/vmlinuz boot=live") ||
 		!strings.Contains(string(grubCfg), wantSearch) ||
 		strings.Contains(string(grubCfg), "--label") {
-		t.Errorf("grub.cfg errato o ancora legato a label:\n%s", string(grubCfg))
+		t.Errorf("invalid grub.cfg or still tied to label:\n%s", string(grubCfg))
 	}
 	trampoline, _ := os.ReadFile(filepath.Join(isoDir, "EFI/BOOT/grub.cfg"))
 	if !strings.Contains(string(trampoline), wantSearch) ||
 		!strings.Contains(string(trampoline), "configfile ($root)/boot/grub/grub.cfg") ||
 		strings.Contains(string(trampoline), "prefix=") ||
 		strings.Contains(string(trampoline), "--label") {
-		t.Errorf("trampolino EFI errato (non deve toccare $prefix di memdisk né cercare per label):\n%s", string(trampoline))
+		t.Errorf("invalid EFI trampoline (must not touch memdisk $prefix or search by label):\n%s", string(trampoline))
 	}
 }
 
@@ -488,10 +488,10 @@ func TestDynamicVolIDAndIsoUUIDGeneration(t *testing.T) {
 		t.Fatalf("GenerateIsoUUID #2: %v", err)
 	}
 	if !IsValidIsoUUID(u1) || !IsValidIsoUUID(u2) || u1 == u2 {
-		t.Fatalf("UUID generati non validi o non univoci: u1=%q u2=%q", u1, u2)
+		t.Fatalf("generated UUIDs invalid or non-unique: u1=%q u2=%q", u1, u2)
 	}
 	if u1[14] != '4' {
-		t.Errorf("GenerateIsoUUID deve generare un UUID v4, ottenuto %q", u1)
+		t.Errorf("GenerateIsoUUID must generate a v4 UUID, got %q", u1)
 	}
 
 	cases := []struct {
@@ -527,14 +527,14 @@ func TestDynamicVolIDAndIsoUUIDGeneration(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got := FormatVolID(tc.id, tc.prefix)
 			if len(got) == 0 || len(got) > MaxVolIDLen {
-				t.Fatalf("FormatVolID len=%d fuori range [1..%d]: %q", len(got), MaxVolIDLen, got)
+				t.Fatalf("FormatVolID len=%d out of range [1..%d]: %q", len(got), MaxVolIDLen, got)
 			}
 			if got != tc.want {
-				t.Errorf("FormatVolID = %q, atteso %q", got, tc.want)
+				t.Errorf("FormatVolID = %q, expected %q", got, tc.want)
 			}
 			for _, r := range got {
 				if !((r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_') {
-					t.Errorf("carattere non ISO9660 %q in VolID %q", r, got)
+					t.Errorf("non-ISO9660 character %q in VolID %q", r, got)
 				}
 			}
 		})
@@ -553,7 +553,7 @@ func TestOpenKylinExcludes(t *testing.T) {
 	raw, _ := os.ReadFile(exclFile)
 	for _, entry := range []string{"etc/grub.d/42_openkylin_multiboot", "etc/openkylin-installer", "etc/rc*.d/*cryptdisks*"} {
 		if !strings.Contains(string(raw), entry) {
-			t.Errorf("excludes.list privo di %q", entry)
+			t.Errorf("excludes.list missing %q", entry)
 		}
 	}
 }
@@ -572,20 +572,20 @@ func TestLuksCryptoConfigAndContainerSize(t *testing.T) {
 		"--pbkdf-parallel 4",
 	} {
 		if !strings.Contains(args, expected) {
-			t.Errorf("FormatCryptsetupArgs default manca di %q: %s", expected, args)
+			t.Errorf("FormatCryptsetupArgs default missing %q: %s", expected, args)
 		}
 	}
 
 	pbkdf2Cfg := LuksCryptoConfig{Pbkdf: "pbkdf2", IterTime: 5000}
 	pbkdf2Args := strings.Join(pbkdf2Cfg.FormatCryptsetupArgs(), " ")
 	if !strings.Contains(pbkdf2Args, "--pbkdf pbkdf2 --iter-time 5000") || strings.Contains(pbkdf2Args, "--pbkdf-memory") {
-		t.Errorf("FormatCryptsetupArgs pbkdf2 errato: %s", pbkdf2Args)
+		t.Errorf("invalid FormatCryptsetupArgs pbkdf2: %s", pbkdf2Args)
 	}
 
 	const sqfs = int64(800 * 1024 * 1024)
 	sz := ComputeLuksContainerSize(sqfs)
 	if sz <= sqfs || sz%(4*1024*1024) != 0 {
-		t.Errorf("ComputeLuksContainerSize(%d) = %d (non allineato a 4 MiB o insufficiente)", sqfs, sz)
+		t.Errorf("ComputeLuksContainerSize(%d) = %d (not 4 MiB-aligned or insufficient)", sqfs, sz)
 	}
 }
 
@@ -608,18 +608,18 @@ func TestSquashfsExcludesHostCensusButPreservesParentID(t *testing.T) {
 		"etc/penguins-eggs.d/census.json",
 	} {
 		if !strings.Contains(content, mustExclude) {
-			t.Errorf("excludes.list deve escludere %q", mustExclude)
+			t.Errorf("excludes.list must exclude %q", mustExclude)
 		}
 	}
 	if strings.Contains(content, "parent-id") {
-		t.Errorf("excludes.list NON deve escludere parent-id (necessario per lineage nello SquashFS):\n%s", content)
+		t.Errorf("excludes.list MUST NOT exclude parent-id (required for SquashFS lineage):\n%s", content)
 	}
 }
 
 func TestCanonicalISONamingAndSearchPattern(t *testing.T) {
 	stamp := time.Date(2026, 12, 11, 8, 53, 0, 0, time.UTC)
 
-	// 1. Debian con VERSION_CODENAME (standard, clone, crypted)
+	// 1. Debian with VERSION_CODENAME (standard, clone, crypted)
 	debRoot := t.TempDir()
 	writeFakeFiles(t, debRoot, map[string]string{
 		"etc/os-release": "ID=debian\nVERSION_ID=\"13\"\nVERSION_CODENAME=trixie\n",
@@ -640,7 +640,7 @@ func TestCanonicalISONamingAndSearchPattern(t *testing.T) {
 
 	debPattern := FormatISOSearchPattern(debID, "")
 	if debPattern != "egg-of-debian-trixie-colibri*-amd64-*.iso" {
-		t.Fatalf("search pattern = %q, atteso %q", debPattern, "egg-of-debian-trixie-colibri*-amd64-*.iso")
+		t.Fatalf("search pattern = %q, expected %q", debPattern, "egg-of-debian-trixie-colibri*-amd64-*.iso")
 	}
 
 	mustMatch := []string{
@@ -650,7 +650,7 @@ func TestCanonicalISONamingAndSearchPattern(t *testing.T) {
 	}
 	for _, name := range mustMatch {
 		if ok, err := filepath.Match(debPattern, name); err != nil || !ok {
-			t.Errorf("pattern %q doveva intercettare %q", debPattern, name)
+			t.Errorf("pattern %q should have matched %q", debPattern, name)
 		}
 	}
 
@@ -662,11 +662,11 @@ func TestCanonicalISONamingAndSearchPattern(t *testing.T) {
 	}
 	for _, name := range mustNotMatch {
 		if ok, _ := filepath.Match(debPattern, name); ok {
-			t.Errorf("pattern %q NON doveva intercettare %q (rischio cancellazione errata con --clean)", debPattern, name)
+			t.Errorf("pattern %q MUST NOT match %q (risk of unintended deletion with --clean)", debPattern, name)
 		}
 	}
 
-	// 2. Fedora senza VERSION_CODENAME -> fallback su VERSION_ID
+	// 2. Fedora without VERSION_CODENAME -> falls back to VERSION_ID
 	fedRoot := t.TempDir()
 	writeFakeFiles(t, fedRoot, map[string]string{
 		"etc/os-release": "ID=fedora\nVERSION_ID=44\n",
@@ -678,7 +678,7 @@ func TestCanonicalISONamingAndSearchPattern(t *testing.T) {
 		t.Errorf("fedora ISO name = %q", got)
 	}
 
-	// 3. Rolling senza VERSION_CODENAME né VERSION_ID (es. Arch pura)
+	// 3. Rolling distro without VERSION_CODENAME or VERSION_ID (e.g., pure Arch)
 	archRoot := t.TempDir()
 	writeFakeFiles(t, archRoot, map[string]string{
 		"etc/os-release": "ID=arch\n",
@@ -693,7 +693,7 @@ func TestCanonicalISONamingAndSearchPattern(t *testing.T) {
 		t.Errorf("arch search pattern = %q", gotPat)
 	}
 
-	// 4. Custom prefix esplicito (custom.yaml iso_prefix o --prefix)
+	// 4. Explicit custom prefix (custom.yaml iso_prefix or --prefix)
 	if got := FormatISOName(debID, "my-custom", sys.ModeStandard, stamp); got != "my-custom-2026-12-11_0853.iso" {
 		t.Errorf("custom prefix ISO name = %q", got)
 	}
@@ -705,13 +705,13 @@ func TestCanonicalISONamingAndSearchPattern(t *testing.T) {
 func TestConfigureStandardLiveUserAlpineBusyboxAutologin(t *testing.T) {
 	root := t.TempDir()
 	writeFakeFiles(t, root, map[string]string{
-		"bin/ash":     "#!/bin/sh\n",
-		"bin/sh":      "#!/bin/sh\n",
+		"bin/ash":      "#!/bin/sh\n",
+		"bin/sh":       "#!/bin/sh\n",
 		"usr/bin/doas": "#!/bin/sh\n",
-		"etc/passwd":  "root:x:0:0:root:/root:/bin/ash\nartisan:x:1000:1000:Artisan:/home/artisan:/bin/ash\n",
-		"etc/shadow":  "root:*:19000:0:99999:7:::\nartisan:$6$rounds=5000$saltsalt$hash:19000:0:99999:7:::\n",
-		"etc/group":   "root:x:0:root\nwheel:x:10:root,artisan\nartisan:x:1000:\n",
-		"etc/inittab": "::sysinit:/sbin/openrc sysinit\ntty1::respawn:/sbin/getty 38400 tty1\ntty2::respawn:/sbin/getty 38400 tty2\n",
+		"etc/passwd":   "root:x:0:0:root:/root:/bin/ash\nartisan:x:1000:1000:Artisan:/home/artisan:/bin/ash\n",
+		"etc/shadow":   "root:*:19000:0:99999:7:::\nartisan:$6$rounds=5000$saltsalt$hash:19000:0:99999:7:::\n",
+		"etc/group":    "root:x:0:root\nwheel:x:10:root,artisan\nartisan:x:1000:\n",
+		"etc/inittab":  "::sysinit:/sbin/openrc sysinit\ntty1::respawn:/sbin/getty 38400 tty1\ntty2::respawn:/sbin/getty 38400 tty2\n",
 	})
 
 	if err := ConfigureStandardLiveUser(root, LiveUserOptions{Username: "live", Password: "evolution"}); err != nil {
@@ -720,48 +720,48 @@ func TestConfigureStandardLiveUserAlpineBusyboxAutologin(t *testing.T) {
 
 	passwdRaw, _ := os.ReadFile(filepath.Join(root, "etc/passwd"))
 	if !strings.Contains(string(passwdRaw), "live:x:1000:1000:Live User:/home/live:/bin/ash") {
-		t.Errorf("passwd Alpine privo di utente live con shell /bin/ash:\n%s", string(passwdRaw))
+		t.Errorf("Alpine passwd missing live user with /bin/ash shell:\n%s", string(passwdRaw))
 	}
 
 	inittabRaw, _ := os.ReadFile(filepath.Join(root, "etc/inittab"))
 	if !strings.Contains(string(inittabRaw), "tty1::respawn:/sbin/getty -n -l /usr/local/sbin/eggs-autologin 38400 tty1") {
-		t.Errorf("inittab BusyBox Alpine non aggiornato per autologin:\n%s", string(inittabRaw))
+		t.Errorf("Alpine BusyBox inittab not updated for autologin:\n%s", string(inittabRaw))
 	}
 
 	wrapperRaw, err := os.ReadFile(filepath.Join(root, "usr/local/sbin/eggs-autologin"))
 	if err != nil || !strings.Contains(string(wrapperRaw), "exec /bin/login -f live") {
-		t.Errorf("wrapper /usr/local/sbin/eggs-autologin mancante o incompleto: %q (%v)", string(wrapperRaw), err)
+		t.Errorf("wrapper /usr/local/sbin/eggs-autologin missing or incomplete: %q (%v)", string(wrapperRaw), err)
 	}
 
 	doasRaw, err := os.ReadFile(filepath.Join(root, "etc/doas.d/99-live.conf"))
 	if err != nil || !strings.Contains(string(doasRaw), "permit nopass live") {
-		t.Errorf("etc/doas.d/99-live.conf mancante o incompleto: %q (%v)", string(doasRaw), err)
+		t.Errorf("etc/doas.d/99-live.conf missing or incomplete: %q (%v)", string(doasRaw), err)
 	}
 }
 
 func TestCheckPrerequisitesAlpineRejectsBusyboxApplets(t *testing.T) {
 	root := t.TempDir()
 	writeFakeFiles(t, root, map[string]string{
-		"etc/os-release":                    "ID=alpine\nVERSION_ID=3.21.0\n",
-		"sbin/apk":                          "#!/bin/sh\n",
-		"bin/busybox":                       "#!/bin/sh\n",
-		"usr/bin/mksquashfs":                "#!/bin/sh\n",
-		"usr/bin/xorriso":                   "#!/bin/sh\n",
-		"usr/bin/mmd":                       "#!/bin/sh\n",
-		"usr/bin/mcopy":                     "#!/bin/sh\n",
-		"sbin/mkinitfs":                     "#!/bin/sh\n",
-		"usr/share/mkinitfs/initramfs-init": "#!/bin/sh\n",
-		"usr/sbin/grub-install":             "#!/bin/sh\n",
-		"usr/sbin/grub-mkconfig":            "#!/bin/sh\n",
+		"etc/os-release":                     "ID=alpine\nVERSION_ID=3.21.0\n",
+		"sbin/apk":                           "#!/bin/sh\n",
+		"bin/busybox":                        "#!/bin/sh\n",
+		"usr/bin/mksquashfs":                 "#!/bin/sh\n",
+		"usr/bin/xorriso":                    "#!/bin/sh\n",
+		"usr/bin/mmd":                        "#!/bin/sh\n",
+		"usr/bin/mcopy":                      "#!/bin/sh\n",
+		"sbin/mkinitfs":                      "#!/bin/sh\n",
+		"usr/share/mkinitfs/initramfs-init":  "#!/bin/sh\n",
+		"usr/sbin/grub-install":              "#!/bin/sh\n",
+		"usr/sbin/grub-mkconfig":             "#!/bin/sh\n",
 		"usr/lib/grub/x86_64-efi/modinfo.sh": "#!/bin/sh\n",
-		"usr/lib/grub/i386-pc/boot.img":     "BOOT",
-		"usr/share/syslinux/isolinux.bin":   "ISOLINUX",
-		"usr/share/syslinux/isohdpfx.bin":   "MBR",
-		"usr/sbin/useradd":                  "#!/bin/sh\n",
-		"usr/bin/sudo":                      "#!/bin/sh\n",
-		"usr/sbin/efibootmgr":               "#!/bin/sh\n",
+		"usr/lib/grub/i386-pc/boot.img":      "BOOT",
+		"usr/share/syslinux/isolinux.bin":    "ISOLINUX",
+		"usr/share/syslinux/isohdpfx.bin":    "MBR",
+		"usr/sbin/useradd":                   "#!/bin/sh\n",
+		"usr/bin/sudo":                       "#!/bin/sh\n",
+		"usr/sbin/efibootmgr":                "#!/bin/sh\n",
 	})
-	// Simula applet BusyBox symlinkati (privi di -J / -s / FAT12)
+	// Simulate symlinked BusyBox applets (lacking -J / -s / FAT12)
 	for _, linkRel := range []string{"bin/lsblk", "sbin/blkid", "sbin/mkfs.vfat", "sbin/wipefs"} {
 		full := filepath.Join(root, linkRel)
 		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
@@ -785,7 +785,7 @@ func TestCheckPrerequisitesAlpineRejectsBusyboxApplets(t *testing.T) {
 			}
 		}
 		if !found {
-			t.Errorf("pacchetto %q doveva risultare mancante in presenza del solo symlink BusyBox; ottenuti: %v", want, plan.MissingPackages)
+			t.Errorf("package %q should have been reported missing when only a BusyBox symlink exists; got: %v", want, plan.MissingPackages)
 		}
 	}
 }

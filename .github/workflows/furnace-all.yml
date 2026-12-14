@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Tag Release GitHub da installare (default: latest, o local per /eggs su Proxmox)'
+        description: 'GitHub Release tag to install (default: latest, or local for /eggs on Proxmox)'
         required: false
         default: 'latest'
         type: string
@@ -16,7 +16,7 @@ jobs:
     secrets: inherit
     strategy:
       fail-fast: false
-      max-parallel: 2 # Puoi alzare questo valore se Proxmox regge l'avvio simultaneo di più VM, o impostarlo a 1 per una coda strettamente sequenziale
+      max-parallel: 2 # Increase if Proxmox can handle more concurrent VMs, or set to 1 for a strictly sequential queue
       matrix:
         os:
           - alpine

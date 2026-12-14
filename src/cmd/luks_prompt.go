@@ -24,19 +24,19 @@ func printLuksProfileSummary(cfg ovary.LuksCryptoConfig) {
 	fmt.Println("================================================================")
 }
 
-// promptLuksSettings acquisisce la configurazione algoritmica LUKS2 e la passphrase
-// (da EGGS_LUKS_PASSPHRASE in modalità non interattiva, oppure tramite TUI).
+// promptLuksSettings collects the LUKS2 cryptographic configuration and passphrase
+// (from EGGS_LUKS_PASSPHRASE in non-interactive mode, or via the TUI).
 func promptLuksSettings(nonInteractive bool) (string, ovary.LuksCryptoConfig, error) {
 	defCfg := ovary.DefaultLuksCryptoConfig()
 
 	if envPass := os.Getenv("EGGS_LUKS_PASSPHRASE"); envPass != "" {
-		fmt.Println("==> LUKS2: passphrase rilevata da EGGS_LUKS_PASSPHRASE (profilo Maximum Security).")
+		fmt.Println("==> LUKS2: passphrase loaded from EGGS_LUKS_PASSPHRASE (Maximum Security profile).")
 		printLuksProfileSummary(defCfg)
 		return envPass, defCfg, nil
 	}
 
 	if nonInteractive {
-		fmt.Printf("==> LUKS2 (-y): utilizzo configurazione default e passphrase default %q.\n", ovary.DefaultLuksPassphrase)
+		fmt.Printf("==> LUKS2 (-y): using default configuration and default passphrase %q.\n", ovary.DefaultLuksPassphrase)
 		printLuksProfileSummary(defCfg)
 		return ovary.DefaultLuksPassphrase, defCfg, nil
 	}

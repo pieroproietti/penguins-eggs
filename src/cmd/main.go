@@ -10,7 +10,7 @@ import (
 	"penguins-eggs/src/sys"
 )
 
-// AppVersion identifica la versione del binario (sovrascrivibile via -ldflags "-X main.AppVersion=...").
+// AppVersion identifies the binary version (overridable via -ldflags "-X main.AppVersion=...").
 var AppVersion = "devel"
 
 const defaultWorkDir = "/home/eggs"
@@ -80,12 +80,12 @@ func dispatch(args []string) int {
 		return 0
 	}
 
-	// Compatibilità posizionale diretta `eggs <rootDir>` (es. `eggs testdata/roots/garuda`)
+	// Direct positional compatibility `eggs <rootDir>` (e.g. `eggs testdata/roots/garuda`)
 	if isCandidateRootDir(cmd) {
 		return runDetect(args)
 	}
 
-	fmt.Fprintf(os.Stderr, "Comando sconosciuto: %q\n\n", cmd)
+	fmt.Fprintf(os.Stderr, "Unknown command: %q\n\n", cmd)
 	printUsage()
 	return 2
 }
@@ -114,10 +114,10 @@ func runCleanup(args []string) int {
 	}
 
 	if err := sys.EternitDecontaminate(target); err != nil {
-		fmt.Fprintf(os.Stderr, "Errore cleanup su %s: %v\n", target, err)
+		fmt.Fprintf(os.Stderr, "Cleanup error on %s: %v\n", target, err)
 		return 1
 	}
-	fmt.Printf("Cleanup completato su %s\n", target)
+	fmt.Printf("Cleanup completed on %s\n", target)
 	return 0
 }
 

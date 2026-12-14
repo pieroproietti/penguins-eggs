@@ -12,16 +12,16 @@ func TestValidateWorkDir(t *testing.T) {
 	invalid := []string{"", "   ", "/", "///", ".", "relative/path", "../eggs"}
 	for _, p := range invalid {
 		if _, err := ValidateWorkDir(p); err == nil {
-			t.Errorf("ValidateWorkDir(%q) doveva fallire ma ha restituito nil", p)
+			t.Errorf("ValidateWorkDir(%q) should have failed but returned nil", p)
 		}
 	}
 
 	got, err := ValidateWorkDir("/home/eggs/build/../")
 	if err != nil {
-		t.Fatalf("ValidateWorkDir valida fallita: %v", err)
+		t.Fatalf("valid ValidateWorkDir failed: %v", err)
 	}
 	if got != "/home/eggs" {
-		t.Errorf("got %q, atteso %q", got, "/home/eggs")
+		t.Errorf("got %q, expected %q", got, "/home/eggs")
 	}
 }
 
@@ -35,24 +35,24 @@ func TestParseWorkDirMounts(t *testing.T) {
 		"/dev/nvme0n1p2 /home/eggs/.overlay/lowerdir/usr ext4 rw 0 0",
 		"overlay /home/eggs/liveroot/usr overlay rw 0 0",
 		"proc /home/eggs/liveroot/proc proc rw 0 0",
-		"tmpfs /home/eggs/dir\\040con\\040spazi tmpfs rw 0 0",
+		"tmpfs /home/eggs/my\\040mount\\040path tmpfs rw 0 0",
 	}, "\n")
 
 	mounts, err := parseWorkDirMounts(strings.NewReader(procMountsSample), "/home/eggs")
 	if err != nil {
-		t.Fatalf("parseWorkDirMounts fallita: %v", err)
+		t.Fatalf("parseWorkDirMounts failed: %v", err)
 	}
 
-	// Verifica esclusione di "/", "/home" e del falso prefisso "/home/eggs-backup/tmp"
+	// Verify exclusion of "/", "/home", and the false prefix "/home/eggs-backup/tmp"
 	for _, m := range mounts {
 		if strings.HasPrefix(m, "/home/eggs-backup") || m == "/" || m == "/home" {
-			t.Fatalf("mount estraneo incluso per errore: %s", m)
+			t.Fatalf("unrelated mount erroneously included: %s", m)
 		}
 	}
 
 	expected := []string{
 		"/home/eggs/.overlay/lowerdir/usr", // len 32
-		"/home/eggs/dir con spazi",         // len 24 (decodificato da \040)
+		"/home/eggs/my mount path",         // len 24 (decoded from \040)
 		"/home/eggs/liveroot/proc",         // len 24
 		"/home/eggs/liveroot/usr",          // len 23
 		"/home/eggs/liveroot",              // len 19 (self-bind #2)
@@ -60,7 +60,7 @@ func TestParseWorkDirMounts(t *testing.T) {
 	}
 
 	if !reflect.DeepEqual(mounts, expected) {
-		t.Errorf("ordine mount errato:\ngot:  %#v\nwant: %#v", mounts, expected)
+		t.Errorf("incorrect mount order:\ngot:  %#v\nwant: %#v", mounts, expected)
 	}
 }
 
@@ -68,13 +68,13 @@ func TestEternitGuardCloseIdempotent(t *testing.T) {
 	tmp := t.TempDir()
 	guard, err := StartEternitGuard(tmp)
 	if err != nil {
-		t.Fatalf("StartEternitGuard fallita: %v", err)
+		t.Fatalf("StartEternitGuard failed: %v", err)
 	}
 	if err := guard.Close(); err != nil {
-		t.Fatalf("primo Close() fallito: %v", err)
+		t.Fatalf("first Close() failed: %v", err)
 	}
 	if err := guard.Close(); err != nil {
-		t.Fatalf("secondo Close() (idempotenza) fallito: %v", err)
+		t.Fatalf("second Close() (idempotency) failed: %v", err)
 	}
 }
 
@@ -88,35 +88,35 @@ func TestCopyTreePreservingSymlinks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, "conf", "hostname"), []byte("eggs\n"), 0640); err != nil {
 		t.Fatal(err)
 	}
-	// Symlink relativo anche verso destinazione non esistente (tipico di /etc)
+	// Relative symlink even to a non-existent target (typical in /etc)
 	if err := os.Symlink("../usr/share/zoneinfo/UTC", filepath.Join(src, "localtime")); err != nil {
 		t.Fatal(err)
 	}
 
 	if err := CopyTreePreserving(src, dst); err != nil {
-		t.Fatalf("CopyTreePreserving fallita: %v", err)
+		t.Fatalf("CopyTreePreserving failed: %v", err)
 	}
 
 	data, err := os.ReadFile(filepath.Join(dst, "conf", "hostname"))
 	if err != nil || string(data) != "eggs\n" {
-		t.Fatalf("contenuto file copiato non valido: %q (%v)", string(data), err)
+		t.Fatalf("invalid copied file content: %q (%v)", string(data), err)
 	}
 
 	linkTarget, err := os.Readlink(filepath.Join(dst, "localtime"))
 	if err != nil {
-		t.Fatalf("symlink non preservato: %v", err)
+		t.Fatalf("symlink not preserved: %v", err)
 	}
 	if linkTarget != "../usr/share/zoneinfo/UTC" {
-		t.Errorf("target symlink = %q, atteso %q", linkTarget, "../usr/share/zoneinfo/UTC")
+		t.Errorf("symlink target = %q, expected %q", linkTarget, "../usr/share/zoneinfo/UTC")
 	}
 }
 
 func TestCryptSHA512GlibcVector(t *testing.T) {
-	// Vettore ufficiale della specifica Ulrich Drepper (glibc crypt SHA-512, 5000 round)
+	// Official Ulrich Drepper specification test vector (glibc crypt SHA-512, 5000 rounds)
 	got := CryptSHA512("Hello world!", "saltstring")
 	want := "$6$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBnIFNjnQJuesI68u4OTLiBFdcbYEdFCoEOfaS35inz1"
 	if got != want {
-		t.Fatalf("CryptSHA512 non conforme a glibc:\ngot:  %s\nwant: %s", got, want)
+		t.Fatalf("CryptSHA512 does not match glibc vector:\ngot:  %s\nwant: %s", got, want)
 	}
 }
 
@@ -136,13 +136,13 @@ func TestDetectKernelSimulated(t *testing.T) {
 
 	info, err := DetectKernel(root)
 	if err != nil {
-		t.Fatalf("DetectKernel fallita: %v", err)
+		t.Fatalf("DetectKernel failed: %v", err)
 	}
 	if info.Version != kver || info.VmlinuzPath != vmlinuz {
-		t.Errorf("DetectKernel = %+v, atteso version=%s path=%s", info, kver, vmlinuz)
+		t.Errorf("DetectKernel = %+v, expected version=%s path=%s", info, kver, vmlinuz)
 	}
 
-	// Alpine Linux: /lib/modules/6.12.13-0-lts deve risolvere /boot/vmlinuz-lts anche se è presente vmlinuz-virt
+	// Alpine Linux: /lib/modules/6.12.13-0-lts must resolve /boot/vmlinuz-lts even when vmlinuz-virt is present
 	alpRoot := t.TempDir()
 	alpKver := "6.12.13-0-lts"
 	if err := os.MkdirAll(filepath.Join(alpRoot, "lib/modules", alpKver), 0755); err != nil {
@@ -161,26 +161,26 @@ func TestDetectKernelSimulated(t *testing.T) {
 	}
 	alpInfo, err := DetectKernel(alpRoot)
 	if err != nil {
-		t.Fatalf("DetectKernel(alpine) fallita: %v", err)
+		t.Fatalf("DetectKernel(alpine) failed: %v", err)
 	}
 	if alpInfo.Version != alpKver || alpInfo.VmlinuzPath != vmlinuzLts {
-		t.Errorf("DetectKernel(alpine) = %+v, atteso version=%s path=%s", alpInfo, alpKver, vmlinuzLts)
+		t.Errorf("DetectKernel(alpine) = %+v, expected version=%s path=%s", alpInfo, alpKver, vmlinuzLts)
 	}
 }
 
 func TestDetectEmbeddedEFIVendor(t *testing.T) {
 	sample := append([]byte("random\x00unicode.pf2\x00fonts\x00/EFI/openkylin\x00sbat,1,"), 0)
 	if got := DetectEmbeddedEFIVendor(sample); got != "openkylin" {
-		t.Fatalf("DetectEmbeddedEFIVendor = %q, atteso %q", got, "openkylin")
+		t.Fatalf("DetectEmbeddedEFIVendor = %q, expected %q", got, "openkylin")
 	}
 	bootOnly := []byte("header\x00/EFI/BOOT\x00/EFI/kylin/grub.cfg\x00")
 	if got := DetectEmbeddedEFIVendor(bootOnly); got != "kylin" {
-		t.Fatalf("DetectEmbeddedEFIVendor fallback = %q, atteso %q", got, "kylin")
+		t.Fatalf("DetectEmbeddedEFIVendor fallback = %q, expected %q", got, "kylin")
 	}
 }
 
 func TestDetectLiveMediumSequentialMountpoints(t *testing.T) {
-	// 1. Directory vuote (es. /mnt, /cdrom, /run/live/medium su sistema installato) non devono dare falsi positivi
+	// 1. Empty directories (e.g., /mnt, /cdrom, /run/live/medium on an installed system) must not trigger false positives
 	installedRoot := t.TempDir()
 	for _, emptyDir := range []string{"mnt", "cdrom", "run/live/medium", "run/initramfs/live", "run/archiso/bootmnt", "run/miso/bootmnt"} {
 		if err := os.MkdirAll(filepath.Join(installedRoot, emptyDir), 0755); err != nil {
@@ -188,10 +188,10 @@ func TestDetectLiveMediumSequentialMountpoints(t *testing.T) {
 		}
 	}
 	if got := DetectLiveMediumAt(installedRoot); got != "" {
-		t.Fatalf("DetectLiveMediumAt su sistema installato con directory vuote deve restituire \"\", ottenuto %q", got)
+		t.Fatalf("DetectLiveMediumAt on an installed system with empty directories must return \"\", got %q", got)
 	}
 
-	// 2. Verifica ciascun mountpoint delle varie famiglie con /.disk/info oppure /live/filesystem.squashfs
+	// 2. Verify each family's mountpoint with /.disk/info or /live/filesystem.squashfs
 	cases := []struct {
 		name       string
 		mountRel   string
@@ -208,7 +208,7 @@ func TestDetectLiveMediumSequentialMountpoints(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			// Crea anche /mnt vuoto per verificare che non interferisca
+			// Also create an empty /mnt to ensure it does not interfere
 			_ = os.MkdirAll(filepath.Join(root, "mnt"), 0755)
 			fullMarker := filepath.Join(root, tc.mountRel, tc.markerFile)
 			if err := os.MkdirAll(filepath.Dir(fullMarker), 0755); err != nil {
@@ -220,7 +220,7 @@ func TestDetectLiveMediumSequentialMountpoints(t *testing.T) {
 
 			want := filepath.Join(root, tc.mountRel)
 			if got := DetectLiveMediumAt(root); got != want {
-				t.Fatalf("DetectLiveMediumAt = %q, atteso %q", got, want)
+				t.Fatalf("DetectLiveMediumAt = %q, expected %q", got, want)
 			}
 		})
 	}

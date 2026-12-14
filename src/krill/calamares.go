@@ -21,20 +21,20 @@ const (
 	DefaultCalamaresLog       = "/var/log/calamares-install.log"
 )
 
-// CalamaresOptions configura la generazione dell'ambiente Calamares e il suo avvio.
+// CalamaresOptions configures Calamares environment generation and execution.
 type CalamaresOptions struct {
 	ConfigDir  string // Default: /etc/penguins-eggs.d/installer.d
 	LogPath    string // Default: /var/log/calamares-install.log
-	SquashPath string // Se vuoto, rilevato automaticamente tramite FindSquashfsPathAt
-	EggsBinary string // Percorso eseguibile eggs per il modulo finalizer (default: auto / /usr/bin/eggs)
-	AppVersion string // Versione di eggs mostrata nel branding
-	Anonymous  bool   // Disattiva la telemetria anonima census (--anonymous)
+	SquashPath string // If empty, auto-detected via FindSquashfsPathAt
+	EggsBinary string // Path to the eggs executable for the finalizer module (default: auto / /usr/bin/eggs)
+	AppVersion string // Eggs version displayed in branding
+	Anonymous  bool   // Disable anonymous census telemetry (--anonymous)
 	RootDir    string // Default: "/"
 }
 
-// SetupCalamaresConfig genera dinamicamente l'intera directory di configurazione
-// /etc/penguins-eggs.d/installer.d compatibile con Calamares 3.2 e 3.3, adattandosi
-// automaticamente a UEFI/BIOS, systemd/SysVinit e modalità standard/clone.
+// SetupCalamaresConfig dynamically generates the entire configuration directory
+// /etc/penguins-eggs.d/installer.d compatible with Calamares 3.2 and 3.3, automatically
+// adapting to UEFI/BIOS, systemd/SysVinit, and standard/clone modes.
 func SetupCalamaresConfig(opts CalamaresOptions) error {
 	rootDir := opts.RootDir
 	if rootDir == "" {
@@ -64,25 +64,25 @@ func SetupCalamaresConfig(opts CalamaresOptions) error {
 	_ = os.RemoveAll(configDir)
 	for _, sub := range []string{"modules", "branding/eggs", "qml"} {
 		if err := os.MkdirAll(filepath.Join(configDir, sub), 0755); err != nil {
-			return fmt.Errorf("creazione directory %s: %w", sub, err)
+			return fmt.Errorf("creating directory %s: %w", sub, err)
 		}
 	}
 
-	// Link QML richiesto da Calamares 3.3 / Qt6 se presente sul sistema
+	// QML symlink required by Calamares 3.3 / Qt6 when present on the system
 	qmlSrc := filepath.Join(rootDir, "usr/share/calamares/qml/calamares")
 	if st, err := os.Stat(qmlSrc); err == nil && st.IsDir() {
 		_ = os.Symlink("/usr/share/calamares/qml/calamares", filepath.Join(configDir, "qml/calamares"))
 	}
 
-	// 1. Risolve l'eseguibile `eggs` che Calamares invocherà a fine installazione (`eggs sysinstall --finalize`)
+	// 1. Resolve the `eggs` executable that Calamares will invoke at the end of installation (`eggs sysinstall --finalize`)
 	eggsBin := resolveEggsBinary(opts.EggsBinary)
 
-	// 2. Branding (con overlay opzionale da /etc/penguins-eggs.d/branding e fallback PNG in pura stdlib)
+	// 2. Branding (with optional overlay from /etc/penguins-eggs.d/branding and pure-stdlib PNG fallbacks)
 	if err := writeCalamaresBranding(rootDir, filepath.Join(configDir, "branding/eggs"), defaults, appVer); err != nil {
 		return err
 	}
 
-	// 3. Moduli Calamares
+	// 3. Calamares modules
 	modulesDir := filepath.Join(configDir, "modules")
 	today := time.Now().Format("2006-01-02")
 	tableType := DefaultTableType()
@@ -92,16 +92,16 @@ func SetupCalamaresConfig(opts CalamaresOptions) error {
 		return err
 	}
 
-	// 4. settings.conf (omette users/removeuser/displaymanager in modalità clone)
+	// 4. settings.conf (omits users/removeuser/displaymanager in clone mode)
 	settingsContent := buildCalamaresSettings(configDir, meta.Mode)
 	if err := os.WriteFile(filepath.Join(configDir, "settings.conf"), []byte(settingsContent), 0644); err != nil {
-		return fmt.Errorf("scrittura settings.conf: %w", err)
+		return fmt.Errorf("writing settings.conf: %w", err)
 	}
 
 	return nil
 }
 
-// RunCalamares prepara la configurazione in /etc/penguins-eggs.d/installer.d e avvia la GUI Calamares.
+// RunCalamares prepares the configuration in /etc/penguins-eggs.d/installer.d and launches the Calamares GUI.
 func RunCalamares(opts CalamaresOptions) error {
 	if opts.ConfigDir == "" {
 		opts.ConfigDir = DefaultCalamaresConfigDir
@@ -112,11 +112,11 @@ func RunCalamares(opts CalamaresOptions) error {
 
 	calamaresBin, err := lookupSystemBin("calamares")
 	if err != nil {
-		return fmt.Errorf("eseguibile calamares non trovato: %w", err)
+		return fmt.Errorf("calamares executable not found: %w", err)
 	}
 
 	if err := SetupCalamaresConfig(opts); err != nil {
-		return fmt.Errorf("preparazione configurazione Calamares: %w", err)
+		return fmt.Errorf("preparing Calamares configuration: %w", err)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(opts.LogPath), 0755); err != nil {
@@ -124,11 +124,11 @@ func RunCalamares(opts CalamaresOptions) error {
 	}
 	logFile, err := os.Create(opts.LogPath)
 	if err != nil {
-		return fmt.Errorf("impossibile creare log %s: %w", opts.LogPath, err)
+		return fmt.Errorf("cannot create log %s: %w", opts.LogPath, err)
 	}
 	defer logFile.Close()
 
-	fmt.Printf("==> Avvio installer grafico Calamares (log: %s)...\n", opts.LogPath)
+	fmt.Printf("==> Launching Calamares graphical installer (log: %s)...\n", opts.LogPath)
 	cmd := exec.Command(calamaresBin, "-d", "-D", "8", "-c", opts.ConfigDir+"/")
 	env := append(os.Environ(), "EGGS_VERSION="+strings.TrimSpace(opts.AppVersion))
 	if opts.Anonymous {
@@ -140,13 +140,13 @@ func RunCalamares(opts CalamaresOptions) error {
 	cmd.Stderr = mw
 
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("installazione Calamares interrotta: %w (dettagli in %s)", err, opts.LogPath)
+		return fmt.Errorf("Calamares installation aborted: %w (details in %s)", err, opts.LogPath)
 	}
 	return nil
 }
 
 func writeCalamaresBranding(rootDir, brandingDir string, defaults SystemDefaults, appVer string) error {
-	// Applica eventuali asset di branding preinstallati sul sistema o da una ricetta chef
+	// Apply any branding assets preinstalled on the system or provided by a chef recipe
 	for _, cand := range []string{
 		filepath.Join(rootDir, "etc/penguins-eggs.d/branding.default/calamares/branding"),
 		filepath.Join(rootDir, "etc/penguins-eggs.d/branding/calamares/branding"),
@@ -158,7 +158,7 @@ func writeCalamaresBranding(rootDir, brandingDir string, defaults SystemDefaults
 		}
 	}
 
-	// Assicura che logo.png e welcome.png esistano sempre (generati in Go puro se assenti)
+	// Ensure logo.png and welcome.png always exist (generated in pure Go if missing)
 	logoPath := filepath.Join(brandingDir, "logo.png")
 	if !pathExists(logoPath) {
 		if err := writeSolidPNG(logoPath, 64, 64, color.RGBA{R: 0xD3, G: 0x54, B: 0x00, A: 0xFF}); err != nil {
@@ -191,7 +191,7 @@ Presentation
                 font.pixelSize: 22
                 font.bold: true
                 horizontalAlignment: Text.Center
-                text: "penguins-eggs\nInstallazione del sistema in corso..."
+                text: "penguins-eggs\nInstalling the system..."
             }
         }
     }
@@ -202,7 +202,7 @@ Presentation
 		}
 	}
 
-	// Se un vendor ha depositato il proprio branding.desc già pronto, lo rispettiamo
+	// Respect a pre-existing vendor branding.desc if provided
 	descPath := filepath.Join(brandingDir, "branding.desc")
 	if pathExists(descPath) {
 		return nil
@@ -322,7 +322,7 @@ btrfs:
 	}
 
 	partitionConf := fmt.Sprintf(`---
-# partition.conf - generato da penguins-eggs (%s)
+# partition.conf - generated by penguins-eggs (%s)
 defaultPartitionTableType: %s
 defaultFileSystemType: "ext4"
 availableFileSystemTypes: [%s]
@@ -359,7 +359,7 @@ partitionLayout:
 	var mountConf string
 	if detectCalamaresBranch() == "3.2" {
 		mountConf = fmt.Sprintf(`---
-# mount.conf (Calamares 3.2.x) - generato da penguins-eggs (%s)
+# mount.conf (Calamares 3.2.x) - generated by penguins-eggs (%s)
 extraMounts:
   - device: proc
     fs: proc
@@ -381,7 +381,7 @@ extraMountsEfi:
 `, today)
 	} else {
 		mountConf = fmt.Sprintf(`---
-# mount.conf (Calamares 3.3.x) - generato da penguins-eggs (%s)
+# mount.conf (Calamares 3.3.x) - generated by penguins-eggs (%s)
 extraMounts:
   - device: proc
     fs: proc
@@ -449,7 +449,7 @@ mountOptions:
 	}
 
 	usersConf := fmt.Sprintf(`---
-# users.conf - generato da penguins-eggs (%s)
+# users.conf - generated by penguins-eggs (%s)
 defaultGroups:
 %ssudoersGroup: %s
 sudoersConfigureWithGroup: false
@@ -536,8 +536,8 @@ geoip:
 
 	crypttabOpts := "luks,keyscript=/bin/cat"
 	if usesDracut || (!hasTargetBin(rootDir, "update-initramfs") && !hasTargetBin(rootDir, "mkinitramfs")) {
-		// Su dracut / systemd-cryptsetup (Garuda, Fedora, openSUSE, Arch) keyscript=/bin/cat
-		// non è supportato (è specifico di Debian initramfs-tools).
+		// On dracut / systemd-cryptsetup (Garuda, Fedora, openSUSE, Arch), keyscript=/bin/cat
+		// is unsupported (it is specific to Debian initramfs-tools).
 		crypttabOpts = "luks"
 	}
 
@@ -602,7 +602,7 @@ basicSetup: false
 `,
 		"shellprocess_eggs-finalizer.conf": fmt.Sprintf(`---
 i18n:
-  name: "Finalizzazione sistema, initramfs e bootloader (penguins-eggs)..."
+  name: "Finalizing system, initramfs, and bootloader (penguins-eggs)..."
 
 dontChroot: true
 timeout: 600
@@ -619,7 +619,7 @@ restartNowCommand: reboot
 
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(modulesDir, name), []byte(content), 0644); err != nil {
-			return fmt.Errorf("scrittura modulo %s: %w", name, err)
+			return fmt.Errorf("writing module %s: %w", name, err)
 		}
 	}
 	return nil
@@ -632,7 +632,7 @@ func buildCalamaresSettings(configDir string, mode sys.RemasterMode) string {
 	execRemoveUser := "      - removeuser\n"
 	execUsersAndDM := "      - users\n      - displaymanager\n"
 	if mode != "" && mode != sys.ModeStandard {
-		// In modalità clone preserva utenti, password, /home e autologin clonati
+		// In clone mode, preserve cloned users, passwords, /home, and autologin
 		showUsers = ""
 		execRemoveUser = ""
 		execUsersAndDM = ""

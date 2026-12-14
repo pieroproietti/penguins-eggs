@@ -9,8 +9,8 @@ import (
 	"penguins-eggs/src/sys"
 )
 
-// execInitramfsCmd permette ai test unitari di intercettare l'esecuzione in chroot
-// e verificare lo stato temporaneo della configurazione mkinitcpio durante la build.
+// execInitramfsCmd allows unit tests to intercept chroot execution
+// and verify temporary mkinitcpio configuration state during builds.
 var execInitramfsCmd = sys.RunCmd
 
 type mkinitcpioLiveSpec struct {
@@ -25,13 +25,13 @@ type stashedDropin struct {
 	stashPath string
 }
 
-// buildMkinitcpioLive genera l'initramfs live per Arch (archiso) o Manjaro (miso):
-//  1. Verifica la presenza effettiva degli hook live in /usr/lib/initcpio;
-//  2. Oscura temporaneamente eventuali drop-in *.conf in /{etc,usr/lib}/mkinitcpio.conf.d
-//     (ripristinandoli in defer) così che non sovrascrivano HOOKS con autodetect/systemd/fsck;
-//  3. Scrive una configurazione dedicata /etc/mkinitcpio-eggs.conf senza toccare /etc/mkinitcpio.conf
-//     (che resta integro nello SquashFS per la successiva installazione su disco con mkinitcpio -P);
-//  4. Genera l'immagine in /boot/eggs-initrd.img dentro il chroot e la copia in outputPath sull'host.
+// buildMkinitcpioLive builds the live initramfs for Arch (archiso) or Manjaro (miso):
+//  1. Verifies the actual presence of live hooks in /usr/lib/initcpio;
+//  2. Temporarily stashes any *.conf drop-ins in /{etc,usr/lib}/mkinitcpio.conf.d
+//     (restoring them via defer) so they cannot override HOOKS with autodetect/systemd/fsck;
+//  3. Writes a dedicated /etc/mkinitcpio-eggs.conf without touching /etc/mkinitcpio.conf
+//     (which remains intact in SquashFS for subsequent disk installation via mkinitcpio -P);
+//  4. Generates the image at /boot/eggs-initrd.img inside the chroot and copies it to outputPath on the host.
 func buildMkinitcpioLive(rootDir, kernelVersion, outputPath string, spec mkinitcpioLiveSpec) error {
 	if rootDir == "" {
 		rootDir = "/"
@@ -39,7 +39,7 @@ func buildMkinitcpioLive(rootDir, kernelVersion, outputPath string, spec mkinitc
 
 	if !hasInitcpioRuntimeHook(rootDir, spec.requiredHook) || !hasInitcpioInstallHook(rootDir, spec.requiredHook) {
 		return fmt.Errorf(
-			"hook mkinitcpio %q mancante in %s/usr/lib/initcpio: installa il pacchetto %q prima della rimasterizzazione",
+			"missing mkinitcpio hook %q in %s/usr/lib/initcpio: install package %q before remastering",
 			spec.requiredHook, rootDir, spec.packageHint,
 		)
 	}
@@ -51,12 +51,12 @@ func buildMkinitcpioLive(rootDir, kernelVersion, outputPath string, spec mkinitc
 		}
 	}
 	if len(activeHooks) == 0 {
-		return fmt.Errorf("nessun hook mkinitcpio trovato in %s/usr/lib/initcpio/install", rootDir)
+		return fmt.Errorf("no mkinitcpio hooks found in %s/usr/lib/initcpio/install", rootDir)
 	}
 
 	restoreDropins, err := stashMkinitcpioDropins(rootDir)
 	if err != nil {
-		return fmt.Errorf("isolamento mkinitcpio.conf.d: %w", err)
+		return fmt.Errorf("stash mkinitcpio.conf.d: %w", err)
 	}
 	defer restoreDropins()
 
@@ -74,7 +74,7 @@ func buildMkinitcpioLive(rootDir, kernelVersion, outputPath string, spec mkinitc
 		strings.Join(activeHooks, " "),
 	)
 	if err := os.WriteFile(hostCfg, []byte(cfgContent), 0644); err != nil {
-		return fmt.Errorf("scrittura %s: %w", hostCfg, err)
+		return fmt.Errorf("write %s: %w", hostCfg, err)
 	}
 	defer os.Remove(hostCfg)
 
@@ -96,11 +96,11 @@ func buildMkinitcpioLive(rootDir, kernelVersion, outputPath string, spec mkinitc
 		"-k", kernelVersion,
 		"-g", "/"+filepath.ToSlash(relTmp),
 	); err != nil {
-		return fmt.Errorf("errore mkinitcpio su %s (%s): %w", spec.driverName, kernelVersion, err)
+		return fmt.Errorf("mkinitcpio failed on %s (%s): %w", spec.driverName, kernelVersion, err)
 	}
 
 	if err := sys.CopyFileStreaming(hostTmp, outputPath); err != nil {
-		return fmt.Errorf("copia initramfs %s -> %s: %w", hostTmp, outputPath, err)
+		return fmt.Errorf("copy initramfs %s -> %s: %w", hostTmp, outputPath, err)
 	}
 	return nil
 }

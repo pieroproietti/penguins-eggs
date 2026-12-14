@@ -443,7 +443,7 @@ func TestDetectParentIDFromLiveMediumMountpoints(t *testing.T) {
 			}
 
 			if got := DetectParentIDFromSourceAt(root, ""); got != parentUUID {
-				t.Fatalf("DetectParentIDFromSourceAt(%s) = %q, atteso %q", mp, got, parentUUID)
+				t.Fatalf("DetectParentIDFromSourceAt(%s) = %q, expected %q", mp, got, parentUUID)
 			}
 		})
 	}

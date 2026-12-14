@@ -10,27 +10,27 @@ import (
 	"penguins-eggs/src/sys"
 )
 
-// XorrisoOptions configura la generazione della ISO (ibrida BIOS/UEFI, solo BIOS o pure-UEFI).
-// IsolinuxBin, IsolinuxCat ed EfiImg sono percorsi relativi a SourceDir (come richiesto da mkisofs),
-// mentre Isohdpfx è il percorso assoluto sull'host a isohdpfx.bin.
+// XorrisoOptions configures ISO generation (hybrid BIOS/UEFI, BIOS-only, or pure-UEFI).
+// IsolinuxBin, IsolinuxCat, and EfiImg are paths relative to SourceDir (as required by mkisofs),
+// while Isohdpfx is the absolute host path to isohdpfx.bin.
 type XorrisoOptions struct {
-	SourceDir   string   // Directory di staging ISO (es. "/home/eggs/isodir")
-	OutputFile  string   // File .iso di destinazione
-	VolumeLabel string   // VolID ISO9660 dinamico (max 32 char per xorriso -V)
-	IsolinuxBin string   // Relativo a SourceDir (es. "isolinux/isolinux.bin")
-	IsolinuxCat string   // Relativo a SourceDir (es. "isolinux/boot.cat")
-	Isohdpfx    string   // Percorso host (es. "/usr/lib/ISOLINUX/isohdpfx.bin")
-	EfiImg      string   // Relativo a SourceDir (es. "boot/grub/efi.img")
-	ExtraArgs   []string // Argomenti aggiuntivi opzionali
+	SourceDir   string   // ISO staging directory (e.g., "/home/eggs/isodir")
+	OutputFile  string   // Destination .iso file
+	VolumeLabel string   // Dynamic ISO9660 VolID (max 32 chars for xorriso -V)
+	IsolinuxBin string   // Relative to SourceDir (e.g., "isolinux/isolinux.bin")
+	IsolinuxCat string   // Relative to SourceDir (e.g., "isolinux/boot.cat")
+	Isohdpfx    string   // Host path (e.g., "/usr/lib/ISOLINUX/isohdpfx.bin")
+	EfiImg      string   // Relative to SourceDir (e.g., "boot/grub/efi.img")
+	ExtraArgs   []string // Optional extra arguments
 }
 
-// BuildXorrisoArgs assembla gli argomenti xorriso -as mkisofs in base ai bootloader presenti.
+// BuildXorrisoArgs assembles xorriso -as mkisofs arguments based on available bootloaders.
 func BuildXorrisoArgs(opts XorrisoOptions, hasIsolinux, hasEfi bool) ([]string, error) {
 	if opts.SourceDir == "" {
-		return nil, errors.New("xorriso: SourceDir mancante")
+		return nil, errors.New("xorriso: missing SourceDir")
 	}
 	if opts.OutputFile == "" {
-		return nil, errors.New("xorriso: OutputFile mancante")
+		return nil, errors.New("xorriso: missing OutputFile")
 	}
 
 	volID := opts.VolumeLabel
@@ -68,7 +68,7 @@ func BuildXorrisoArgs(opts XorrisoOptions, hasIsolinux, hasEfi bool) ([]string, 
 			)
 		}
 	} else if hasEfi {
-		// Pure UEFI (arm64, riscv64 o x86_64 UEFI-only)
+		// Pure UEFI (arm64, riscv64, or UEFI-only x86_64)
 		args = append(args,
 			"-e", opts.EfiImg,
 			"-no-emul-boot",
@@ -84,12 +84,12 @@ func BuildXorrisoArgs(opts XorrisoOptions, hasIsolinux, hasEfi bool) ([]string, 
 	return args, nil
 }
 
-// BuildISO verifica la presenza effettiva dei file bootloader nella directory di staging
-// ed esegue xorriso senza passare da shell intermedie.
+// BuildISO verifies the actual presence of bootloader files in the staging directory
+// and executes xorriso directly without intermediate shells.
 func BuildISO(opts XorrisoOptions) error {
 	info, err := os.Stat(opts.SourceDir)
 	if err != nil || !info.IsDir() {
-		return fmt.Errorf("xorriso: directory sorgente non valida: %s", opts.SourceDir)
+		return fmt.Errorf("xorriso: invalid source directory: %s", opts.SourceDir)
 	}
 
 	hasIsolinux := opts.IsolinuxBin != "" &&
@@ -106,7 +106,7 @@ func BuildISO(opts XorrisoOptions) error {
 	}
 
 	if err := os.MkdirAll(filepath.Dir(opts.OutputFile), 0755); err != nil {
-		return fmt.Errorf("xorriso: creazione directory output: %w", err)
+		return fmt.Errorf("xorriso: create output directory: %w", err)
 	}
 
 	cmd := exec.Command("xorriso", args...)
@@ -114,7 +114,7 @@ func BuildISO(opts XorrisoOptions) error {
 	cmd.Stderr = os.Stderr
 
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("xorriso fallito: %w", err)
+		return fmt.Errorf("xorriso failed: %w", err)
 	}
 	return nil
 }

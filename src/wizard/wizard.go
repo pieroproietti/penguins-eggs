@@ -19,14 +19,14 @@ import (
 	"github.com/mattn/go-isatty"
 )
 
-// Options configura l'avvio dell'eseguibile autonomo `wizard`.
+// Options configures startup of the standalone `wizard` executable.
 type Options struct {
 	AppVersion string
 	EggsBin    string
 	DryRun     bool
 }
 
-// SystemStatus contiene i dati essenziali rilevati da `eggs detect --json` e il binario `eggs` nel PATH.
+// SystemStatus holds essential system details detected via `eggs detect --json` and the `eggs` binary in PATH.
 type SystemStatus struct {
 	EggsPath  string
 	EggsFound bool
@@ -40,7 +40,7 @@ type SystemStatus struct {
 	IsLive        bool   `json:"is_live"`
 }
 
-// EnvironmentLabel restituisce "Desktop" o "CLI" in base ai dati rilevati da `eggs detect --json`.
+// EnvironmentLabel returns "Desktop" or "CLI" based on `eggs detect --json` results.
 func (s SystemStatus) EnvironmentLabel() string {
 	if s.HasDisplay {
 		return "Desktop"
@@ -48,7 +48,7 @@ func (s SystemStatus) EnvironmentLabel() string {
 	return "CLI"
 }
 
-// EggsConfig rappresenta i default operativi letti da `eggs config --json` (o fallback `--show`).
+// EggsConfig represents operational defaults loaded from `eggs config --json` (or `--show` fallback).
 type EggsConfig struct {
 	CompressionAlgo string `json:"compression_algo"`
 	ISOPrefix       string `json:"iso_prefix"`
@@ -61,18 +61,18 @@ var (
 		Algo string
 		Desc string
 	}{
-		{"zstd", "zstd (veloce e bilanciata)"},
-		{"xz", "xz (massima compressione)"},
-		{"gzip", "gzip (compatibilità universale)"},
+		{"zstd", "zstd (fast and balanced)"},
+		{"xz", "xz (maximum compression)"},
+		{"gzip", "gzip (universal compatibility)"},
 	}
 
 	produceModes = []struct {
 		Flag string
 		Desc string
 	}{
-		{"", "standard (sessione live pulita)"},
-		{"--clone", "--clone (preserva utenti e /home)"},
-		{"--crypted", "--crypted (clone cifrato LUKS2)"},
+		{"", "standard (clean live session)"},
+		{"--clone", "--clone (preserve users and /home)"},
+		{"--crypted", "--crypted (LUKS2-encrypted clone)"},
 	}
 )
 
@@ -91,7 +91,7 @@ const (
 	actionCount
 )
 
-// Palette colori identica a `src/krill/tui.go` (pure-Go, compatibile console Linux/SSH/terminali moderni).
+// Color palette matching `src/krill/tui.go` (pure-Go, compatible with Linux console, SSH, and modern terminals).
 var (
 	wizTitleStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#C59B27")).Bold(true).MarginBottom(1)
 	wizCyan       = lipgloss.NewStyle().Foreground(lipgloss.Color("#00FFFF"))
@@ -116,7 +116,7 @@ func arrowMarker() string {
 	return "→ "
 }
 
-// Model è la plancia TUI a singola schermata di `wizard` per `eggs produce`, modellata su `src/krill/tui.go`.
+// Model is the single-screen `wizard` TUI dashboard for `eggs produce`, modeled after `src/krill/tui.go`.
 type Model struct {
 	opts Options
 	sys  SystemStatus
@@ -138,7 +138,7 @@ type Model struct {
 	runner RunnerState
 }
 
-// Run avvia il binario autonomo `wizard` (oppure stampa il riepilogo non interattivo in `--dry-run`).
+// Run launches the standalone `wizard` binary (or prints a non-interactive summary in `--dry-run` mode).
 func Run(opts Options) error {
 	if opts.AppVersion == "" {
 		opts.AppVersion = "devel"
@@ -151,7 +151,7 @@ func Run(opts Options) error {
 	}
 
 	if !isatty.IsTerminal(os.Stdin.Fd()) && !isatty.IsCygwinTerminal(os.Stdin.Fd()) {
-		return fmt.Errorf("wizard richiede un terminale interattivo (oppure usa --dry-run)")
+		return fmt.Errorf("wizard requires an interactive terminal (or use --dry-run)")
 	}
 
 	p := tea.NewProgram(m, tea.WithAltScreen())
@@ -159,21 +159,21 @@ func Run(opts Options) error {
 	return err
 }
 
-// PrintDryRunSummary stampa il riepilogo diagnostico non interattivo di `wizard --dry-run`.
+// PrintDryRunSummary prints the non-interactive diagnostic summary for `wizard --dry-run`.
 func PrintDryRunSummary(out io.Writer, m Model) {
 	fmt.Fprintf(out, "penguins-wizard (wizard) %s\n", m.opts.AppVersion)
 	fmt.Fprintf(out, "Distro:          %s\n", m.sys.Distro)
-	fmt.Fprintf(out, "Ambiente:        %s\n", m.sys.EnvironmentLabel())
-	fmt.Fprintf(out, "Architettura:    %s\n", m.sys.Arch)
+	fmt.Fprintf(out, "Environment:     %s\n", m.sys.EnvironmentLabel())
+	fmt.Fprintf(out, "Architecture:    %s\n", m.sys.Arch)
 	if m.sys.EggsFound {
-		fmt.Fprintf(out, "Binario eggs:    %s\n", m.sys.EggsPath)
+		fmt.Fprintf(out, "Eggs binary:     %s\n", m.sys.EggsPath)
 	} else {
-		fmt.Fprintln(out, "Binario eggs:    non trovato nel PATH")
+		fmt.Fprintln(out, "Eggs binary:     not found in PATH")
 	}
-	fmt.Fprintf(out, "Comando:         %s\n", PreviewCommandLine(m.BuildProduceSpec(false), m.sys))
+	fmt.Fprintf(out, "Command:         %s\n", PreviewCommandLine(m.BuildProduceSpec(false), m.sys))
 }
 
-// NewModel costruisce e inizializza il modello interrogando esclusivamente `eggs` via os/exec.
+// NewModel builds and initializes the TUI model by querying `eggs` exclusively via os/exec.
 func NewModel(opts Options) Model {
 	if opts.AppVersion == "" {
 		opts.AppVersion = "devel"
@@ -232,8 +232,8 @@ func resolveAutoPrefixPlaceholder(sys SystemStatus, cfg EggsConfig) string {
 	return "auto (egg-of-<distro>-<codename>-<host>-<arch>)"
 }
 
-// ProbeSystemStatus rileva `eggs` e `sudo`/`pkexec` nel PATH e interroga `eggs detect --json`
-// con fallback stdlib puro se `eggs` non è installato.
+// ProbeSystemStatus detects `eggs` and `sudo`/`pkexec` in PATH and queries `eggs detect --json`,
+// falling back to pure stdlib probing if `eggs` is not installed.
 func ProbeSystemStatus(eggsOverride string) SystemStatus {
 	st := SystemStatus{
 		EUID:       os.Geteuid(),
@@ -282,7 +282,7 @@ func ProbeSystemStatus(eggsOverride string) SystemStatus {
 	return st
 }
 
-// ProbeEggsConfig legge i default operativi correnti tramite `eggs config --json` (o fallback `--show`).
+// ProbeEggsConfig reads current operational defaults via `eggs config --json` (or `--show` fallback).
 func ProbeEggsConfig(sys SystemStatus) EggsConfig {
 	cfg := EggsConfig{
 		CompressionAlgo: "zstd",
@@ -354,8 +354,8 @@ func resolveBinary(override, name string) (string, bool) {
 	return p, true
 }
 
-// readOSReleasePretty mantiene il fallback locale stdlib-only (senza importare src/sys)
-// per rispettare il vincolo di zero dipendenze interne del binario autonomo wizard.
+// readOSReleasePretty keeps a local stdlib-only fallback (without importing src/sys)
+// to preserve the zero-internal-dependencies constraint of the standalone wizard binary.
 func readOSReleasePretty(paths ...string) string {
 	for _, path := range paths {
 		raw, err := os.ReadFile(path)
@@ -386,7 +386,7 @@ func readOSReleasePretty(paths ...string) string {
 	return ""
 }
 
-// BuildProduceSpec costruisce il CommandSpec `eggs produce ...` corrispondente ai parametri selezionati.
+// BuildProduceSpec builds the `eggs produce ...` CommandSpec matching the selected parameters.
 func (m Model) BuildProduceSpec(dryRun bool) CommandSpec {
 	args := []string{"produce"}
 
@@ -411,9 +411,9 @@ func (m Model) BuildProduceSpec(dryRun bool) CommandSpec {
 		args = append(args, "-y")
 	}
 
-	title := "Produzione ISO Live (eggs produce)"
+	title := "Live ISO Production (eggs produce)"
 	if dryRun {
-		title = "Preflight Produzione ISO (eggs produce --dry-run)"
+		title = "ISO Production Preflight (eggs produce --dry-run)"
 	}
 
 	return CommandSpec{
@@ -484,7 +484,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.runner.exitCode = extractExitCode(msg.err)
 			m.runner.runErr = msg.err
 			m.runner.appendLog(LogEntry{
-				Text:     fmt.Sprintf("Autenticazione sudo annullata o fallita: %v", msg.err),
+				Text:     fmt.Sprintf("sudo authentication canceled or failed: %v", msg.err),
 				IsStderr: true,
 			})
 			return m, m.syncFocus()
@@ -516,10 +516,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 
-		// Durante l'esecuzione del processo, i tasti scorrono il log live o inviano SIGINT (Ctrl+X)
+		// While a process is running, keys scroll the live log or send SIGINT (Ctrl+X)
 		if m.runner.stage == runnerRunning {
 			if key == "ctrl+x" {
-				m.runner.appendLog(LogEntry{Text: "==> Invio SIGINT al processo in esecuzione...", IsStderr: true})
+				m.runner.appendLog(LogEntry{Text: "==> Sending SIGINT to running process...", IsStderr: true})
 				m.runner.interruptProcess()
 				return m, nil
 			}
@@ -527,7 +527,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-		// Scroll rapido del pannello output anche da form fermo (PgUp/PgDn/Ctrl+U/Ctrl+D)
+		// Quick scrolling of the output panel even when idle (PgUp/PgDn/Ctrl+U/Ctrl+D)
 		if m.runner.scrollByKey(key, false) {
 			return m, nil
 		}
@@ -539,7 +539,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "ctrl+r":
 			m.reloadExternalState()
 			m.bannerErr = ""
-			m.bannerInfo = "Stato rilevato da eggs ricaricato."
+			m.bannerInfo = "Reloaded state detected from eggs."
 			return m, nil
 		case "up", "shift+tab":
 			m.bannerErr = ""
@@ -626,7 +626,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// --- RENDERING LIPGLOSS (STILE CLASSICO KRILL CON CORNICE ARROTONDATA) ---
+// --- LIPGLOSS RENDERING (CLASSIC KRILL STYLE WITH ROUNDED BORDER) ---
 
 func (m Model) windowWidth() int {
 	w := m.termWidth - 2
@@ -658,7 +658,7 @@ func (m Model) View() string {
 
 	sections := []string{header, form}
 	if m.bannerErr != "" {
-		sections = append(sections, "  "+wizRedText.Render("Errore: "+m.bannerErr))
+		sections = append(sections, "  "+wizRedText.Render("Error: "+m.bannerErr))
 	} else if m.bannerInfo != "" {
 		sections = append(sections, "  "+wizGreen.Render(m.bannerInfo))
 	}
@@ -712,14 +712,14 @@ func (m Model) renderProduceForm() string {
 
 	var rows []string
 	if !m.sys.EggsFound {
-		rows = append(rows, "  "+wizOrangeWarn.Render("(*) Binario 'eggs' non trovato nel PATH: installa eggs per produrre la ISO."))
+		rows = append(rows, "  "+wizOrangeWarn.Render("(*) 'eggs' binary not found in PATH: install eggs to produce an ISO."))
 	}
 
 	rows = append(rows,
-		inputRow(!running && m.focus == fieldPrefix, lw, "Prefisso ISO", m.prefixInput.View()),
-		selectorRow(!running && m.focus == fieldCompression, lw, "Compressione", produceCompressions[m.compIdx].Desc),
-		selectorRow(!running && m.focus == fieldMode, lw, "Modalità", produceModes[m.modeIdx].Desc),
-		checkboxRow(!running && m.focus == fieldAnonymous, lw, "Anonymous", m.anonymous, "opt-out telemetria (--anonymous)"),
+		inputRow(!running && m.focus == fieldPrefix, lw, "ISO Prefix", m.prefixInput.View()),
+		selectorRow(!running && m.focus == fieldCompression, lw, "Compression", produceCompressions[m.compIdx].Desc),
+		selectorRow(!running && m.focus == fieldMode, lw, "Mode", produceModes[m.modeIdx].Desc),
+		checkboxRow(!running && m.focus == fieldAnonymous, lw, "Anonymous", m.anonymous, "telemetry opt-out (--anonymous)"),
 	)
 
 	preview := PreviewCommandLine(m.currentPreviewSpec(), m.sys)
@@ -727,7 +727,7 @@ func (m Model) renderProduceForm() string {
 
 	actions := []string{
 		"Produce ISO",
-		"Simula (--dry-run)",
+		"Dry run (--dry-run)",
 	}
 	rows = append(rows, "  "+renderActionRow(!running && m.focus == fieldActions, m.actionIdx, actions))
 
@@ -736,12 +736,12 @@ func (m Model) renderProduceForm() string {
 
 func (m Model) renderFooterBar() string {
 	if m.runner.stage == runnerRunning {
-		return "↑/↓/PgUp/PgDn: scorri output | Ctrl+X: interrompi processo | Ctrl+C: esci"
+		return "↑/↓/PgUp/PgDn: scroll output | Ctrl+X: interrupt process | Ctrl+C: quit"
 	}
-	return "↑/↓/Tab: campo | ←/→/Space: modifica | Enter: avanti/avvia | PgUp/PgDn: log | Esc/q: esci"
+	return "↑/↓/Tab: field | ←/→/Space: change | Enter: next/run | PgUp/PgDn: log | Esc/q: quit"
 }
 
-// --- COMPONENTI TUI IN STILE KRILL ---
+// --- KRILL-STYLE TUI COMPONENTS ---
 
 func selectorRow(active bool, width int, label, value string) string {
 	marker := "  "

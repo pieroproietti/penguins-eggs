@@ -28,14 +28,14 @@ func TestSelectEngine(t *testing.T) {
 		want      InstallerEngine
 		expectErr bool
 	}{
-		{"auto con Calamares e Display sceglie Calamares", EngineAuto, false, true, true, EngineCalamares, false},
-		{"auto senza Display ripiega su Krill", EngineAuto, false, true, false, EngineKrill, false},
-		{"auto senza Calamares ripiega su Krill", EngineAuto, false, false, true, EngineKrill, false},
-		{"auto con unattended forza Krill", EngineAuto, true, true, true, EngineKrill, false},
-		{"krill esplicito funziona sempre", EngineKrill, false, true, true, EngineKrill, false},
-		{"calamares esplicito senza display fallisce", EngineCalamares, false, true, false, "", true},
-		{"calamares esplicito con unattended fallisce", EngineCalamares, true, true, true, "", true},
-		{"motore invalido fallisce", InstallerEngine("foo"), false, true, true, "", true},
+		{"auto with Calamares and Display selects Calamares", EngineAuto, false, true, true, EngineCalamares, false},
+		{"auto without Display falls back to Krill", EngineAuto, false, true, false, EngineKrill, false},
+		{"auto without Calamares falls back to Krill", EngineAuto, false, false, true, EngineKrill, false},
+		{"auto with unattended forces Krill", EngineAuto, true, true, true, EngineKrill, false},
+		{"explicit krill always succeeds", EngineKrill, false, true, true, EngineKrill, false},
+		{"explicit calamares without display fails", EngineCalamares, false, true, false, "", true},
+		{"explicit calamares with unattended fails", EngineCalamares, true, true, true, "", true},
+		{"invalid engine fails", InstallerEngine("foo"), false, true, true, "", true},
 	}
 
 	for _, tc := range cases {
@@ -43,15 +43,15 @@ func TestSelectEngine(t *testing.T) {
 			got, err := SelectEngine(tc.req, tc.unattend, tc.hasCal, tc.hasDisp)
 			if tc.expectErr {
 				if err == nil {
-					t.Fatalf("atteso errore, ottenuto %q", got)
+					t.Fatalf("expected error, got %q", got)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("errore inatteso: %v", err)
+				t.Fatalf("unexpected error: %v", err)
 			}
 			if got != tc.want {
-				t.Fatalf("atteso %q, ottenuto %q", tc.want, got)
+				t.Fatalf("expected %q, got %q", tc.want, got)
 			}
 		})
 	}
@@ -65,7 +65,7 @@ func TestLiveMetadataRoundTripAndClone(t *testing.T) {
 	}
 	got := ReadLiveMetadata(tmp, "")
 	if got.Mode != sys.ModeStandard || got.LiveUser != "live" {
-		t.Fatalf("metadati standard inattesi: %+v", got)
+		t.Fatalf("unexpected standard metadata: %+v", got)
 	}
 
 	if err := WriteLiveMetadata(tmp, LiveMetadata{Mode: sys.ModeClone, LiveUser: "ignored"}); err != nil {
@@ -73,7 +73,7 @@ func TestLiveMetadataRoundTripAndClone(t *testing.T) {
 	}
 	gotClone := ReadLiveMetadata(tmp, "")
 	if gotClone.Mode != sys.ModeClone || gotClone.LiveUser != "" {
-		t.Fatalf("metadati clone inattesi: %+v", gotClone)
+		t.Fatalf("unexpected clone metadata: %+v", gotClone)
 	}
 }
 
@@ -155,23 +155,23 @@ func TestParseLsblkStorageFiltersLiveAndWindows(t *testing.T) {
 		t.Fatalf("ParseLsblkStorage: %v", err)
 	}
 	if len(disks) != 1 || disks[0].Path != "/dev/vda" {
-		t.Fatalf("atteso solo /dev/vda tra i dischi installabili, ottenuti: %+v", disks)
+		t.Fatalf("expected only /dev/vda among installable disks, got: %+v", disks)
 	}
 
 	roots := CandidateRootPartitions(parts)
 	if len(roots) != 1 || roots[0].Path != "/dev/vda3" {
-		t.Fatalf("attesa solo /dev/vda3 come partizione root candidata (NTFS/EFI/live escluse), ottenute: %+v", roots)
+		t.Fatalf("expected only /dev/vda3 as candidate root partition (NTFS/EFI/live excluded), got: %+v", roots)
 	}
 
 	efis := CandidateEFIPartitions(parts)
 	if len(efis) != 1 || efis[0].Path != "/dev/vda1" {
-		t.Fatalf("attesa /dev/vda1 come partizione ESP, ottenute: %+v", efis)
+		t.Fatalf("expected /dev/vda1 as ESP partition, got: %+v", efis)
 	}
 }
 
 func TestSetupCalamaresConfigStandardAndClone(t *testing.T) {
 	fakeRoot := t.TempDir()
-	// Simula root Debian live con systemd attivo
+	// Simulate a Debian live root with active systemd
 	for _, dir := range []string{
 		"etc",
 		"var/lib/dpkg",
@@ -189,7 +189,7 @@ func TestSetupCalamaresConfigStandardAndClone(t *testing.T) {
 	squashFile := filepath.Join(fakeRoot, "run/live/medium/live/filesystem.squashfs")
 	_ = os.WriteFile(squashFile, []byte("fake-squashfs"), 0644)
 
-	// 1. Modalità Standard
+	// 1. Standard mode
 	if err := WriteLiveMetadata(fakeRoot, LiveMetadata{Mode: sys.ModeStandard, LiveUser: "live"}); err != nil {
 		t.Fatal(err)
 	}
@@ -208,27 +208,27 @@ func TestSetupCalamaresConfigStandardAndClone(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(settingsStd), "- users") || !strings.Contains(string(settingsStd), "- removeuser") {
-		t.Fatalf("settings.conf standard dovrebbe includere users e removeuser:\n%s", string(settingsStd))
+		t.Fatalf("standard settings.conf should include users and removeuser:\n%s", string(settingsStd))
 	}
 	if !strings.Contains(string(settingsStd), "shellprocess@eggs-finalizer") {
-		t.Fatalf("settings.conf dovrebbe usare shellprocess@eggs-finalizer:\n%s", string(settingsStd))
+		t.Fatalf("settings.conf should use shellprocess@eggs-finalizer:\n%s", string(settingsStd))
 	}
 	if strings.Contains(string(settingsStd), "krill-chroot-runner") {
-		t.Fatalf("settings.conf non deve più contenere riferimenti a krill-chroot-runner:\n%s", string(settingsStd))
+		t.Fatalf("settings.conf must no longer reference krill-chroot-runner:\n%s", string(settingsStd))
 	}
 
 	finalizerMod, err := os.ReadFile(filepath.Join(cfgStandard, "modules/shellprocess_eggs-finalizer.conf"))
 	if err != nil {
-		t.Fatalf("shellprocess_eggs-finalizer.conf mancante: %v", err)
+		t.Fatalf("shellprocess_eggs-finalizer.conf missing: %v", err)
 	}
 	if !strings.Contains(string(finalizerMod), "/usr/bin/eggs sysinstall --finalize --target-root @@ROOT@@") {
-		t.Fatalf("comando finalizer inatteso in shellprocess_eggs-finalizer.conf:\n%s", string(finalizerMod))
+		t.Fatalf("unexpected finalizer command in shellprocess_eggs-finalizer.conf:\n%s", string(finalizerMod))
 	}
 	if strings.Contains(string(finalizerMod), "--anonymous") {
-		t.Fatalf("shellprocess_eggs-finalizer.conf non deve includere --anonymous di default:\n%s", string(finalizerMod))
+		t.Fatalf("shellprocess_eggs-finalizer.conf must not include --anonymous by default:\n%s", string(finalizerMod))
 	}
 
-	// Verifica propagazione --anonymous a Calamares finalizer
+	// Verify --anonymous propagation to the Calamares finalizer
 	cfgAnon := filepath.Join(t.TempDir(), "installer-anon.d")
 	if err := SetupCalamaresConfig(CalamaresOptions{
 		ConfigDir:  cfgAnon,
@@ -244,10 +244,10 @@ func TestSetupCalamaresConfigStandardAndClone(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(finalizerAnon), "/usr/bin/eggs sysinstall --finalize --target-root @@ROOT@@ --anonymous") {
-		t.Fatalf("Calamares con Anonymous=true deve passare --anonymous al finalizer:\n%s", string(finalizerAnon))
+		t.Fatalf("Calamares with Anonymous=true must pass --anonymous to finalizer:\n%s", string(finalizerAnon))
 	}
 	if _, err := os.Stat(filepath.Join(cfgStandard, "krill-chroot-runner.sh")); !os.IsNotExist(err) {
-		t.Fatalf("krill-chroot-runner.sh non dovrebbe più essere generato")
+		t.Fatalf("krill-chroot-runner.sh should no longer be generated")
 	}
 
 	machineID, err := os.ReadFile(filepath.Join(cfgStandard, "modules/machineid.conf"))
@@ -255,14 +255,14 @@ func TestSetupCalamaresConfigStandardAndClone(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(machineID), "systemd: true") {
-		t.Fatalf("machineid.conf con systemd presente dovrebbe avere systemd: true:\n%s", string(machineID))
+		t.Fatalf("machineid.conf with systemd present should have systemd: true:\n%s", string(machineID))
 	}
 
 	if _, err := os.Stat(filepath.Join(cfgStandard, "branding/eggs/logo.png")); err != nil {
-		t.Fatalf("logo.png fallback non generato: %v", err)
+		t.Fatalf("fallback logo.png was not generated: %v", err)
 	}
 
-	// 2. Modalità Clone senza systemd (es. Devuan clone)
+	// 2. Clone mode without systemd (e.g. Devuan clone)
 	_ = os.RemoveAll(filepath.Join(fakeRoot, "run/systemd"))
 	if err := WriteLiveMetadata(fakeRoot, LiveMetadata{Mode: sys.ModeClone}); err != nil {
 		t.Fatal(err)
@@ -282,7 +282,7 @@ func TestSetupCalamaresConfigStandardAndClone(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(settingsClone), "- users") || strings.Contains(string(settingsClone), "- removeuser") {
-		t.Fatalf("settings.conf clone NON deve contenere users né removeuser:\n%s", string(settingsClone))
+		t.Fatalf("clone settings.conf must NOT include users or removeuser:\n%s", string(settingsClone))
 	}
 
 	machineIDNoSysd, err := os.ReadFile(filepath.Join(cfgClone, "modules/machineid.conf"))
@@ -290,13 +290,13 @@ func TestSetupCalamaresConfigStandardAndClone(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(machineIDNoSysd), "systemd: false") {
-		t.Fatalf("machineid.conf senza systemd dovrebbe avere systemd: false:\n%s", string(machineIDNoSysd))
+		t.Fatalf("machineid.conf without systemd should have systemd: false:\n%s", string(machineIDNoSysd))
 	}
 }
 
 func TestDetectFirstFinalizerAndCleanLiveArtifacts(t *testing.T) {
 	if _, err := ResolveTargetRoot("/"); err == nil {
-		t.Fatal("ResolveTargetRoot('/') deve rifiutare la root dell'host")
+		t.Fatal("ResolveTargetRoot('/') must reject the host root")
 	}
 
 	target := t.TempDir()
@@ -315,18 +315,18 @@ func TestDetectFirstFinalizerAndCleanLiveArtifacts(t *testing.T) {
 		}
 	}
 
-	// Simula Garuda (pacman + dracut) con fstab Btrfs e swap UUID
+	// Simulate Garuda (pacman + dracut) with Btrfs fstab and swap UUID
 	_ = os.WriteFile(filepath.Join(target, "etc/os-release"), []byte("ID=garuda\nPRETTY_NAME=\"Garuda Linux\"\n"), 0644)
 	_ = os.WriteFile(filepath.Join(target, "usr/bin/pacman"), []byte(""), 0755)
 	_ = os.WriteFile(filepath.Join(target, "usr/bin/dracut"), []byte(""), 0755)
 	fstab := "UUID=1111-2222 / btrfs subvol=/@,defaults 0 1\nUUID=aaaa-bbbb none swap sw 0 0\n"
 	_ = os.WriteFile(filepath.Join(target, "etc/fstab"), []byte(fstab), 0644)
 
-	// Verifica fallback placeholder "@@ROOT@@" -> variabile $ROOT
+	// Verify "@@ROOT@@" placeholder fallback -> $ROOT environment variable
 	t.Setenv("ROOT", target)
 	resolved, err := ResolveTargetRoot("@@ROOT@@")
 	if err != nil || resolved != target {
-		t.Fatalf("ResolveTargetRoot(@@ROOT@@) = %q, err=%v (atteso %q)", resolved, err, target)
+		t.Fatalf("ResolveTargetRoot(@@ROOT@@) = %q, err=%v (expected %q)", resolved, err, target)
 	}
 
 	prof, err := DetectInstalledTarget("@@ROOT@@", "/dev/nvme0n1p2", "")
@@ -334,16 +334,16 @@ func TestDetectFirstFinalizerAndCleanLiveArtifacts(t *testing.T) {
 		t.Fatalf("DetectInstalledTarget: %v", err)
 	}
 	if prof.PkgManagerName != "pacman" || prof.InitramfsDriverName != "dracut" {
-		t.Fatalf("profilo Detect-first inatteso: pkg=%s init=%s", prof.PkgManagerName, prof.InitramfsDriverName)
+		t.Fatalf("unexpected Detect-first profile: pkg=%s init=%s", prof.PkgManagerName, prof.InitramfsDriverName)
 	}
 	if prof.TargetDisk != "/dev/nvme0n1" {
-		t.Fatalf("TargetDisk atteso /dev/nvme0n1, ottenuto %q", prof.TargetDisk)
+		t.Fatalf("expected TargetDisk /dev/nvme0n1, got %q", prof.TargetDisk)
 	}
 	if prof.RootFsType != "btrfs" || prof.SwapUUID != "aaaa-bbbb" {
-		t.Fatalf("fstab parsato in modo errato: fs=%s swap=%s", prof.RootFsType, prof.SwapUUID)
+		t.Fatalf("fstab parsed incorrectly: fs=%s swap=%s", prof.RootFsType, prof.SwapUUID)
 	}
 
-	// Popola artefatti live (incluso parent-id da preservare) e verifica CleanLiveArtifacts
+	// Populate live artifacts (including parent-id, which must be preserved) and verify CleanLiveArtifacts
 	_ = os.WriteFile(filepath.Join(target, "etc/penguins-eggs.d/parent-id"), []byte("11111111-2222-5333-8444-555555555555\n"), 0644)
 	_ = os.WriteFile(filepath.Join(target, "etc/penguins-eggs.d/live.conf"), []byte("mode=standard\n"), 0644)
 	_ = os.WriteFile(filepath.Join(target, "etc/sudoers.d/99-live"), []byte("live ALL=(ALL) NOPASSWD: ALL\n"), 0440)
@@ -365,19 +365,19 @@ func TestDetectFirstFinalizerAndCleanLiveArtifacts(t *testing.T) {
 		"home/artisan/Desktop/install-system.desktop",
 	} {
 		if _, err := os.Stat(filepath.Join(target, gone)); !os.IsNotExist(err) {
-			t.Fatalf("artefatto live %s non rimosso", gone)
+			t.Fatalf("live artifact %s was not removed", gone)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(target, "etc/penguins-eggs.d/parent-id")); err != nil {
-		t.Fatalf("etc/penguins-eggs.d/parent-id non deve essere rimosso da CleanLiveArtifacts: %v", err)
+		t.Fatalf("etc/penguins-eggs.d/parent-id must not be removed by CleanLiveArtifacts: %v", err)
 	}
 
 	inittabRaw, _ := os.ReadFile(filepath.Join(target, "etc/inittab"))
 	if strings.Contains(string(inittabRaw), "--autologin") {
-		t.Fatalf("--autologin non rimosso da /etc/inittab: %q", string(inittabRaw))
+		t.Fatalf("--autologin was not stripped from /etc/inittab: %q", string(inittabRaw))
 	}
 
-	// Verifica ripristino diversione openKylin su /usr/sbin/grub-install e mirror /EFI/<vendor>/grub.cfg
+	// Verify openKylin diversion restoration on /usr/sbin/grub-install and /EFI/<vendor>/grub.cfg mirroring
 	if err := os.MkdirAll(filepath.Join(target, "usr/sbin"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +388,7 @@ func TestDetectFirstFinalizerAndCleanLiveArtifacts(t *testing.T) {
 	}
 	restoredGrub, err := os.ReadFile(filepath.Join(target, "usr/sbin/grub-install"))
 	if err != nil || string(restoredGrub) != "GNU-GRUB-ORIGINAL" {
-		t.Fatalf("grub-install originale non ripristinato: %q (%v)", string(restoredGrub), err)
+		t.Fatalf("original grub-install was not restored: %q (%v)", string(restoredGrub), err)
 	}
 
 	espOpenKylin := filepath.Join(target, "boot/efi/EFI/openkylin")
@@ -400,12 +400,12 @@ func TestDetectFirstFinalizerAndCleanLiveArtifacts(t *testing.T) {
 	mirrorVendorESPGrubCfg(target, espOpenKylin, "openkylin", currentEFIArchSpec())
 	mirrored, err := os.ReadFile(filepath.Join(target, "boot/efi/EFI/kylin/grub.cfg"))
 	if err != nil || !strings.Contains(string(mirrored), "search.fs_uuid 1234 root") {
-		t.Fatalf("mirror /EFI/kylin/grub.cfg mancante o errato: %q (%v)", string(mirrored), err)
+		t.Fatalf("/EFI/kylin/grub.cfg mirror missing or invalid: %q (%v)", string(mirrored), err)
 	}
 }
 
 func TestSELinuxKamikazeLifecycleAndFallback(t *testing.T) {
-	// 1. Sistema con SELinux attivo + selinux-autorelabel.service + GRUB (es. Fedora, RHEL, openSUSE o Debian con SELinux)
+	// 1. System with active SELinux + selinux-autorelabel.service + GRUB (e.g. Fedora, RHEL, openSUSE, or Debian with SELinux)
 	root := t.TempDir()
 	for _, dir := range []string{
 		"etc/selinux",
@@ -430,18 +430,18 @@ func TestSELinuxKamikazeLifecycleAndFallback(t *testing.T) {
 		t.Fatalf("DetectInstalledTarget(fedora): %v", err)
 	}
 	if !prof.SELinux.NeedsTargetRelabel() || !prof.SELinux.HasAutorelabel {
-		t.Fatalf("SELinux target profile errato: %+v", prof.SELinux)
+		t.Fatalf("invalid SELinux target profile: %+v", prof.SELinux)
 	}
 	if !canArmSELinuxKamikaze(prof) {
-		t.Fatalf("canArmSELinuxKamikaze atteso true per profilo %+v", prof)
+		t.Fatalf("expected canArmSELinuxKamikaze true for profile %+v", prof)
 	}
 
-	// Fase 1: BLS disabilitato, enforcing=0 iniettato, timeout ridotto a 1s
+	// Phase 1: BLS disabled, enforcing=0 injected, timeout lowered to 1s
 	grubPath := filepath.Join(root, "etc/default/grub")
 	enableGrubOSProber(grubPath, true)
 	origTimeout := injectKamikazeGrubDefaults(grubPath)
 	if origTimeout != "7" {
-		t.Fatalf("origTimeout = %q, atteso \"7\"", origTimeout)
+		t.Fatalf("origTimeout = %q, expected \"7\"", origTimeout)
 	}
 
 	grubPhase1, err := os.ReadFile(grubPath)
@@ -450,43 +450,43 @@ func TestSELinuxKamikazeLifecycleAndFallback(t *testing.T) {
 	}
 	p1 := string(grubPhase1)
 	if !strings.Contains(p1, `GRUB_CMDLINE_LINUX="enforcing=0 rhgb quiet"`) {
-		t.Fatalf("GRUB_CMDLINE_LINUX Fase 1 inatteso:\n%s", p1)
+		t.Fatalf("unexpected Phase 1 GRUB_CMDLINE_LINUX:\n%s", p1)
 	}
 	if !strings.Contains(p1, "GRUB_TIMEOUT=1") || !strings.Contains(p1, "GRUB_ENABLE_BLSCFG=false") {
-		t.Fatalf("parametri GRUB Fase 1 non conformi:\n%s", p1)
+		t.Fatalf("Phase 1 GRUB parameters do not match:\n%s", p1)
 	}
 
-	// Verifica anche che un host con selinux=0 esplicito in /etc/default/grub venga rispettato come disabled
+	// Also verify that a host with explicit selinux=0 in /etc/default/grub has selinux=0 stripped when injecting enforcing=0
 	explicitDis := updateGrubCmdlineTokens(`GRUB_CMDLINE_LINUX="rhgb quiet selinux=0"`, "GRUB_CMDLINE_LINUX", []string{"enforcing=0"}, []string{"selinux=0"})
 	if explicitDis != `GRUB_CMDLINE_LINUX="enforcing=0 rhgb quiet"` {
-		t.Fatalf("updateGrubCmdlineTokens inatteso: %s", explicitDis)
+		t.Fatalf("unexpected updateGrubCmdlineTokens: %s", explicitDis)
 	}
 
-	// Fase 2: generazione script + servizio systemd Kamikaze
+	// Phase 2: Kamikaze script + systemd service generation
 	if err := installKamikazeSELinuxService(prof, origTimeout, io.Discard); err != nil {
 		t.Fatalf("installKamikazeSELinuxService: %v", err)
 	}
 
 	scriptBytes, err := os.ReadFile(filepath.Join(root, kamikazeScriptRel))
 	if err != nil {
-		t.Fatalf("script Kamikaze mancante: %v", err)
+		t.Fatalf("Kamikaze script missing: %v", err)
 	}
 	if !strings.Contains(string(scriptBytes), `EFI_ID="fedora"`) || !strings.Contains(string(scriptBytes), "GRUB_TIMEOUT=7") {
-		t.Fatalf("script Kamikaze privo di EFI_ID o timeout originale:\n%s", string(scriptBytes))
+		t.Fatalf("Kamikaze script missing EFI_ID or original timeout:\n%s", string(scriptBytes))
 	}
 
 	unitBytes, err := os.ReadFile(filepath.Join(root, kamikazeServiceRel))
 	if err != nil {
-		t.Fatalf("unit Kamikaze mancante: %v", err)
+		t.Fatalf("Kamikaze unit missing: %v", err)
 	}
 	if !strings.Contains(string(unitBytes), "ConditionPathExists=!/.autorelabel") {
-		t.Fatalf("unit Kamikaze priva di ConditionPathExists=!/.autorelabel:\n%s", string(unitBytes))
+		t.Fatalf("Kamikaze unit missing ConditionPathExists=!/.autorelabel:\n%s", string(unitBytes))
 	}
 	if linkDest, err := os.Readlink(filepath.Join(root, kamikazeWantRel)); err != nil || linkDest != "/"+kamikazeServiceRel {
-		t.Fatalf("symlink multi-user.target.wants non valido: dest=%q err=%v", linkDest, err)
+		t.Fatalf("invalid multi-user.target.wants symlink: dest=%q err=%v", linkDest, err)
 	}
 
-	// Esegue realmente lo script generato con binari mockati in un sandbox locale per verificare sed e rigenerazione GRUB
+	// Execute the generated script with mocked binaries in a local sandbox to verify sed and GRUB regeneration
 	mockBin := filepath.Join(root, "mockbin")
 	for _, dir := range []string{mockBin, filepath.Join(root, "boot/grub2"), filepath.Join(root, "boot/efi/EFI/fedora"), filepath.Join(root, "var/log")} {
 		if err := os.MkdirAll(dir, 0755); err != nil {
@@ -512,7 +512,7 @@ func TestSELinuxKamikazeLifecycleAndFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	if out, err := exec.Command("/bin/sh", runnerPath).CombinedOutput(); err != nil {
-		t.Fatalf("esecuzione script Kamikaze fallita: %v (%s)", err, string(out))
+		t.Fatalf("Kamikaze script execution failed: %v (%s)", err, string(out))
 	}
 
 	grubPhase2, err := os.ReadFile(grubPath)
@@ -521,17 +521,17 @@ func TestSELinuxKamikazeLifecycleAndFallback(t *testing.T) {
 	}
 	p2 := string(grubPhase2)
 	if strings.Contains(p2, "enforcing=0") || !strings.Contains(p2, `GRUB_CMDLINE_LINUX="rhgb quiet"`) || !strings.Contains(p2, "GRUB_TIMEOUT=7") {
-		t.Fatalf("GRUB dopo Fase 2 non ripristinato correttamente:\n%s", p2)
+		t.Fatalf("GRUB not properly restored after Phase 2:\n%s", p2)
 	}
 	callsRaw, _ := os.ReadFile(mkconfigLog)
 	if !strings.Contains(string(callsRaw), "boot/grub2/grub.cfg") || !strings.Contains(string(callsRaw), "boot/efi/EFI/fedora/grub.cfg") {
-		t.Fatalf("grub2-mkconfig non invocato sui percorsi attesi:\n%s", string(callsRaw))
+		t.Fatalf("grub2-mkconfig was not invoked on expected paths:\n%s", string(callsRaw))
 	}
 	if _, err := os.Lstat(filepath.Join(root, kamikazeWantRel)); !os.IsNotExist(err) {
-		t.Fatalf("symlink multi-user.target.wants non rimosso dopo Fase 2")
+		t.Fatalf("multi-user.target.wants symlink was not removed after Phase 2")
 	}
 
-	// 2. Fallback sicuro su target con SELinux attivo ma privo di selinux-autorelabel.service
+	// 2. Safe fallback on a target with active SELinux but missing selinux-autorelabel.service
 	noRelabelRoot := t.TempDir()
 	for _, dir := range []string{"usr/etc/selinux", "etc/default", "usr/bin"} {
 		if err := os.MkdirAll(filepath.Join(noRelabelRoot, dir), 0755); err != nil {
@@ -550,24 +550,24 @@ func TestSELinuxKamikazeLifecycleAndFallback(t *testing.T) {
 		t.Fatalf("DetectInstalledTarget(fallback): %v", err)
 	}
 	if !profFallback.SELinux.NeedsTargetRelabel() || profFallback.SELinux.HasAutorelabel || canArmSELinuxKamikaze(profFallback) {
-		t.Fatalf("atteso fallback senza autorelabel, ottenuto: %+v", profFallback.SELinux)
+		t.Fatalf("expected fallback without autorelabel, got: %+v", profFallback.SELinux)
 	}
 
 	disableTargetSELinuxFallback(noRelabelRoot)
 	cfgAfter, err := os.ReadFile(filepath.Join(noRelabelRoot, "etc/selinux/config"))
 	if err != nil || !strings.Contains(string(cfgAfter), "SELINUX=disabled") {
-		t.Fatalf("fallback /etc/selinux/config non scritto correttamente: %q (%v)", string(cfgAfter), err)
+		t.Fatalf("fallback /etc/selinux/config not written properly: %q (%v)", string(cfgAfter), err)
 	}
 	grubAfter, _ := os.ReadFile(filepath.Join(noRelabelRoot, "etc/default/grub"))
 	if !strings.Contains(string(grubAfter), "selinux=0") || strings.Contains(string(grubAfter), "selinux=1") || strings.Contains(string(grubAfter), "security=selinux") {
-		t.Fatalf("fallback /etc/default/grub non ripulito: %q", string(grubAfter))
+		t.Fatalf("fallback /etc/default/grub not sanitized: %q", string(grubAfter))
 	}
 }
 
 func TestGarudaDracutInCalamaresAndKrillFinalizer(t *testing.T) {
-	// Simula un sistema Garuda (pacman + dracut) in cui sono presenti anche mkinitcpio e gli hook archiso
-	// (scenario reale con garuda-tools/archiso), due kernel reali (linux-zen + linux-lts), una directory
-	// DKMS orfana senza kernel, drop-in LUKS stantio dell'host e UUID stantii in /etc/default/grub.
+	// Simulate a Garuda system (pacman + dracut) where mkinitcpio and archiso hooks are also present
+	// (real-world scenario with garuda-tools/archiso), two real kernels (linux-zen + linux-lts), an orphan
+	// DKMS directory with no kernel, a stale host LUKS drop-in, and stale UUIDs in /etc/default/grub.
 	target := t.TempDir()
 	files := map[string]string{
 		"etc/os-release":                 "ID=garuda\nID_LIKE=arch\nPRETTY_NAME=\"Garuda Linux\"\n",
@@ -580,22 +580,22 @@ func TestGarudaDracutInCalamaresAndKrillFinalizer(t *testing.T) {
 		"usr/share/libalpm/hooks/90-dracut-install.hook":   "[Trigger]\n",
 		"usr/lib/dracut/modules.d/90btrfs/module-setup.sh": "#!/bin/sh\n",
 		"usr/lib/dracut/modules.d/90crypt/module-setup.sh": "#!/bin/sh\n",
-		// Directory orfana DKMS (nessun vmlinuz/pkgbase/modules.dep) -> deve essere ignorata
+		// Orphan DKMS directory (no vmlinuz/pkgbase/modules.dep) -> must be ignored
 		"usr/lib/modules/6.10.1-zen1-1-zen/updates/dkms/dummy.ko": "dkms",
 		// Kernel 1: linux-lts
 		"usr/lib/modules/6.6.65-1-lts/pkgbase": "linux-lts\n",
 		"usr/lib/modules/6.6.65-1-lts/vmlinuz": "VMLINUZ-LTS",
-		// Kernel 2: linux-zen (default Garuda)
+		// Kernel 2: linux-zen (Garuda default)
 		"usr/lib/modules/6.12.7-zen1-1-zen/pkgbase": "linux-zen\n",
 		"usr/lib/modules/6.12.7-zen1-1-zen/vmlinuz": "VMLINUZ-ZEN",
-		// Immagini initramfs stantie dell'host sorgente da rimuovere prima della rigenerazione
+		// Stale source-host initramfs images to be removed before regeneration
 		"boot/initramfs-oldhost.img":            "STALE",
 		"boot/initramfs-linux-zen-fallback.img": "STALE-FALLBACK",
-		// SquashFS live montato da dracut dmsquash-live
+		// Live SquashFS mounted by dracut dmsquash-live
 		"run/initramfs/live/LiveOS/squashfs.img": "FAKE-SQUASHFS",
-		// Drop-in Calamares LUKS dell'host originale (privo di /crypto_keyfile.bin sul nuovo target)
+		// Original host Calamares LUKS drop-in (missing /crypto_keyfile.bin on the new target)
 		"etc/dracut.conf.d/calamares-luks.conf": "install_items+=\" /crypto_keyfile.bin \"\n",
-		// /etc/fstab Btrfs del nuovo target (senza swap) e /etc/default/grub con UUID stantii dell'host
+		// New target Btrfs /etc/fstab (no swap) and /etc/default/grub with stale host UUIDs
 		"etc/fstab":        "UUID=9999-8888 / btrfs subvol=/@,defaults 0 1\n",
 		"etc/default/grub": "GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet splash resume=UUID=old-swap-1234 rd.luks.uuid=old-luks-5678 loglevel=3\"\n",
 	}
@@ -617,9 +617,9 @@ func TestGarudaDracutInCalamaresAndKrillFinalizer(t *testing.T) {
 		t.Fatalf("WriteLiveMetadata: %v", err)
 	}
 
-	// 1. Verifica configurazione Calamares generata su Garuda:
-	//    - shellprocess_eggs-finalizer.conf deve forzare `--initramfs dracut`
-	//    - fstab.conf non deve usare `keyscript=/bin/cat` (specifico di Debian initramfs-tools)
+	// 1. Verify Calamares configuration generated on Garuda:
+	//    - shellprocess_eggs-finalizer.conf must pass `--initramfs dracut`
+	//    - fstab.conf must not use `keyscript=/bin/cat` (specific to Debian initramfs-tools)
 	calCfgDir := filepath.Join(t.TempDir(), "calamares-garuda.d")
 	if err := SetupCalamaresConfig(CalamaresOptions{
 		ConfigDir:  calCfgDir,
@@ -635,7 +635,7 @@ func TestGarudaDracutInCalamaresAndKrillFinalizer(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(calFinalizer), "/usr/bin/eggs sysinstall --finalize --initramfs dracut --target-root @@ROOT@@") {
-		t.Fatalf("Calamares su Garuda deve invocare il finalizer con --initramfs dracut:\n%s", string(calFinalizer))
+		t.Fatalf("Calamares on Garuda must invoke finalizer with --initramfs dracut:\n%s", string(calFinalizer))
 	}
 
 	calFstab, err := os.ReadFile(filepath.Join(calCfgDir, "modules/fstab.conf"))
@@ -643,16 +643,16 @@ func TestGarudaDracutInCalamaresAndKrillFinalizer(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(calFstab), "keyscript=") || !strings.Contains(string(calFstab), "crypttabOptions: luks") {
-		t.Fatalf("fstab.conf su dracut non deve contenere keyscript=/bin/cat:\n%s", string(calFstab))
+		t.Fatalf("fstab.conf on dracut must not contain keyscript=/bin/cat:\n%s", string(calFstab))
 	}
 
-	// 2. Verifica rilevamento target e pulizia drop-in stantio in Krill / Finalizer
+	// 2. Verify target detection and stale drop-in cleanup in Krill / Finalizer
 	prof, err := DetectInstalledTarget(target, "/dev/nvme0n1p2", "")
 	if err != nil {
 		t.Fatalf("DetectInstalledTarget(garuda): %v", err)
 	}
 	if prof.PkgManagerName != "pacman" || prof.InitramfsDriverName != "dracut" {
-		t.Fatalf("DetectInstalledTarget su Garuda con mkinitcpio/archiso deve rilevare pacman+dracut, ottenuto %s+%s",
+		t.Fatalf("DetectInstalledTarget on Garuda with mkinitcpio/archiso must detect pacman+dracut, got %s+%s",
 			prof.PkgManagerName, prof.InitramfsDriverName)
 	}
 
@@ -660,27 +660,27 @@ func TestGarudaDracutInCalamaresAndKrillFinalizer(t *testing.T) {
 		t.Fatalf("CleanLiveArtifacts: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(target, "etc/dracut.conf.d/calamares-luks.conf")); !os.IsNotExist(err) {
-		t.Fatal("calamares-luks.conf stantio doveva essere rimosso da CleanLiveArtifacts")
+		t.Fatal("stale calamares-luks.conf should have been removed by CleanLiveArtifacts")
 	}
 
-	// Anche dopo CleanLiveArtifacts (che ha rimosso live.conf), DetectInstalledTarget deve continuare a rilevare dracut
+	// Even after CleanLiveArtifacts (which removed live.conf), DetectInstalledTarget must continue detecting dracut
 	profAfterClean, err := DetectInstalledTarget(target, "/dev/nvme0n1p2", "")
 	if err != nil {
 		t.Fatalf("DetectInstalledTarget post-clean: %v", err)
 	}
 	if profAfterClean.InitramfsDriverName != "dracut" {
-		t.Fatalf("InitramfsDriverName post-clean atteso dracut, ottenuto %q", profAfterClean.InitramfsDriverName)
+		t.Fatalf("expected post-clean InitramfsDriverName dracut, got %q", profAfterClean.InitramfsDriverName)
 	}
 
-	// 3. Verifica esecuzione di regenerateTargetInitramfs: deve invocare SEMPRE dracut (mai mkinitcpio)
-	//    per entrambi i kernel reali (linux-lts e linux-zen), ignorando la directory DKMS orfana.
+	// 3. Verify regenerateTargetInitramfs execution: it must ALWAYS invoke dracut (never mkinitcpio)
+	//    for both real kernels (linux-lts and linux-zen), ignoring the orphan DKMS directory.
 	origChrootExec := chrootExec
 	defer func() { chrootExec = origChrootExec }()
 
 	var calls []string
 	chrootExec = func(tRoot string, _ io.Writer, name string, args ...string) error {
 		if name == "mkinitcpio" {
-			t.Fatalf("ERRORE: mkinitcpio invocato su Garuda al posto di dracut (%v)", args)
+			t.Fatalf("ERROR: mkinitcpio invoked on Garuda instead of dracut (%v)", args)
 		}
 		calls = append(calls, name+" "+strings.Join(args, " "))
 		if name == "dracut" && len(args) > 0 {
@@ -696,16 +696,16 @@ func TestGarudaDracutInCalamaresAndKrillFinalizer(t *testing.T) {
 	}
 
 	if len(calls) != 2 {
-		t.Fatalf("attese 2 invocazioni dracut (linux-lts + linux-zen), ottenute %d: %v", len(calls), calls)
+		t.Fatalf("expected 2 dracut invocations (linux-lts + linux-zen), got %d: %v", len(calls), calls)
 	}
 	wantZen := "dracut -N --no-hostonly-cmdline -f --omit dmsquash-live --add btrfs --kver 6.12.7-zen1-1-zen /boot/initramfs-linux-zen.img"
 	wantLts := "dracut -N --no-hostonly-cmdline -f --omit dmsquash-live --add btrfs --kver 6.6.65-1-lts /boot/initramfs-linux-lts.img"
 	if calls[0] != wantZen || calls[1] != wantLts {
-		t.Fatalf("invocazioni dracut inattese:\ngot[0]:  %s\nwant[0]: %s\ngot[1]:  %s\nwant[1]: %s",
+		t.Fatalf("unexpected dracut invocations:\ngot[0]:  %s\nwant[0]: %s\ngot[1]:  %s\nwant[1]: %s",
 			calls[0], wantZen, calls[1], wantLts)
 	}
 
-	// Verifica copia vmlinuz-<pkgbase> e rimozione initramfs stantii
+	// Verify vmlinuz-<pkgbase> copy and stale initramfs removal
 	for _, mustExist := range []string{
 		"boot/vmlinuz-linux-lts",
 		"boot/vmlinuz-linux-zen",
@@ -713,7 +713,7 @@ func TestGarudaDracutInCalamaresAndKrillFinalizer(t *testing.T) {
 		"boot/initramfs-linux-zen.img",
 	} {
 		if !pathExists(filepath.Join(target, mustExist)) {
-			t.Errorf("file atteso in /boot mancante: %s", mustExist)
+			t.Errorf("expected file missing in /boot: %s", mustExist)
 		}
 	}
 	for _, mustGone := range []string{
@@ -721,19 +721,19 @@ func TestGarudaDracutInCalamaresAndKrillFinalizer(t *testing.T) {
 		"boot/initramfs-linux-zen-fallback.img",
 	} {
 		if pathExists(filepath.Join(target, mustGone)) {
-			t.Errorf("initramfs stantio non rimosso: %s", mustGone)
+			t.Errorf("stale initramfs was not removed: %s", mustGone)
 		}
 	}
 
-	// 4. Verifica pulizia UUID stantii (resume= e rd.luks.uuid=) da /etc/default/grub
+	// 4. Verify stale UUID cleanup (resume= and rd.luks.uuid=) from /etc/default/grub
 	grubPath := filepath.Join(target, "etc/default/grub")
 	sanitizeTargetGrubCmdline(grubPath, "", false)
 	cleanedGrub, _ := os.ReadFile(grubPath)
 	if strings.Contains(string(cleanedGrub), "old-swap-1234") || strings.Contains(string(cleanedGrub), "old-luks-5678") {
-		t.Fatalf("UUID stantii dell'host non rimossi da /etc/default/grub:\n%s", string(cleanedGrub))
+		t.Fatalf("stale host UUIDs were not removed from /etc/default/grub:\n%s", string(cleanedGrub))
 	}
 	if !strings.Contains(string(cleanedGrub), `GRUB_CMDLINE_LINUX_DEFAULT="quiet splash loglevel=3"`) {
-		t.Fatalf("parametri GRUB validi alterati:\n%s", string(cleanedGrub))
+		t.Fatalf("valid GRUB parameters were altered:\n%s", string(cleanedGrub))
 	}
 }
 
@@ -749,14 +749,14 @@ func TestKrillBubbleTeaModelScreensAndInstallFlow(t *testing.T) {
 		Hostname:   "garuda-test",
 	})
 	if err != nil {
-		// Su runner CI containerizzati senza block device installabili saltiamo il test TUI
-		if strings.Contains(err.Error(), "nessun disco") {
-			t.Skipf("nessun disco rilevato nell'ambiente di test: %v", err)
+		// Skip the TUI test on containerized CI runners with no installable block devices
+		if strings.Contains(err.Error(), "no disk") {
+			t.Skipf("no disk detected in test environment: %v", err)
 		}
 		t.Fatalf("newKrillModel: %v", err)
 	}
 
-	// Verifica rendering di tutte le schermate Lipgloss
+	// Verify rendering of all Lipgloss screens
 	for _, st := range []krillPage{
 		stateWelcome, stateLocation, stateKeyboard, stateNetwork,
 		stateDisk, stateUsers, stateSummary, stateInstall,
@@ -764,27 +764,27 @@ func TestKrillBubbleTeaModelScreensAndInstallFlow(t *testing.T) {
 		m.state = st
 		out := m.View()
 		if !strings.Contains(out, "KRILL TUI SYSTEM INSTALLER") {
-			t.Fatalf("titolo mancante nello stato %d:\n%s", st, out)
+			t.Fatalf("title missing in state %d:\n%s", st, out)
 		}
 	}
 
-	// Verifica avanzamento barra e completamento nello step Install
+	// Verify progress bar update and completion on the Install step
 	m.state = stateInstall
 	updated, _ := m.Update(krillInstallProgressMsg{Step: 3, Total: 6, Message: "Extracting SquashFS..."})
 	m = updated.(krillModel)
 	if m.percent != 0.5 || !strings.Contains(m.View(), "Extracting SquashFS...") {
-		t.Fatalf("aggiornamento progresso TUI errato: percent=%v", m.percent)
+		t.Fatalf("TUI progress update mismatch: percent=%v", m.percent)
 	}
 
 	updated, _ = m.Update(krillInstallDoneMsg{err: nil})
 	m = updated.(krillModel)
 	if !m.installDone || m.percent != 1.0 || !strings.Contains(m.View(), "Restart system now") {
-		t.Fatalf("schermata finale Install inattesa:\n%s", m.View())
+		t.Fatalf("unexpected final Install screen:\n%s", m.View())
 	}
 }
 
 func TestRuntimeLiveMediumDetectionInKrillAndCalamares(t *testing.T) {
-	// Sistema non-live con directory vuote (/mnt, /cdrom, /run/live/medium) -> IsLiveAt == false
+	// Non-live system with empty directories (/mnt, /cdrom, /run/live/medium) -> IsLiveAt == false
 	nonLive := t.TempDir()
 	for _, d := range []string{"mnt", "cdrom", "run/live/medium"} {
 		if err := os.MkdirAll(filepath.Join(nonLive, d), 0755); err != nil {
@@ -792,10 +792,10 @@ func TestRuntimeLiveMediumDetectionInKrillAndCalamares(t *testing.T) {
 		}
 	}
 	if IsLiveAt(nonLive) {
-		t.Fatal("IsLiveAt deve essere false quando i mountpoint non contengono /.disk/info né SquashFS")
+		t.Fatal("IsLiveAt must be false when mountpoints contain neither /.disk/info nor a SquashFS")
 	}
 
-	// Verifica rilevamento medium e SquashFS per dracut (/run/initramfs/live/live/filesystem.squashfs) e archiso (/run/archiso/bootmnt/live/x86_64/airootfs.sfs)
+	// Verify medium and SquashFS detection for dracut (/run/initramfs/live/live/filesystem.squashfs) and archiso (/run/archiso/bootmnt/live/x86_64/airootfs.sfs)
 	dracutRoot := t.TempDir()
 	dracutSq := filepath.Join(dracutRoot, "run/initramfs/live/live/filesystem.squashfs")
 	if err := os.MkdirAll(filepath.Dir(dracutSq), 0755); err != nil {
@@ -808,11 +808,11 @@ func TestRuntimeLiveMediumDetectionInKrillAndCalamares(t *testing.T) {
 	_ = os.WriteFile(dracutSq, []byte("FAKE-SQUASHFS"), 0644)
 
 	if !IsLiveAt(dracutRoot) {
-		t.Fatal("IsLiveAt(dracutRoot) atteso true")
+		t.Fatal("expected IsLiveAt(dracutRoot) to be true")
 	}
 	gotSq, err := FindSquashfsPathAt(dracutRoot)
 	if err != nil || gotSq != dracutSq {
-		t.Fatalf("FindSquashfsPathAt(dracutRoot) = (%q, %v), atteso %q", gotSq, err, dracutSq)
+		t.Fatalf("FindSquashfsPathAt(dracutRoot) = (%q, %v), expected %q", gotSq, err, dracutSq)
 	}
 
 	archRoot := t.TempDir()
@@ -827,11 +827,11 @@ func TestRuntimeLiveMediumDetectionInKrillAndCalamares(t *testing.T) {
 	_ = os.WriteFile(archSq, []byte("FAKE-ARCHISO-SFS"), 0644)
 
 	if !IsLiveAt(archRoot) {
-		t.Fatal("IsLiveAt(archRoot) atteso true")
+		t.Fatal("expected IsLiveAt(archRoot) to be true")
 	}
 	gotArchSq, err := FindSquashfsPathAt(archRoot)
 	if err != nil || gotArchSq != archSq {
-		t.Fatalf("FindSquashfsPathAt(archRoot) = (%q, %v), atteso %q", gotArchSq, err, archSq)
+		t.Fatalf("FindSquashfsPathAt(archRoot) = (%q, %v), expected %q", gotArchSq, err, archSq)
 	}
 }
 
@@ -849,8 +849,8 @@ func TestUbuntuDebianHybridPrefersUpdateInitramfsInFinalizerAndCalamares(t *test
 		}
 	}
 
-	// Simula Ubuntu 26.x con sia update-initramfs (initramfs-tools) sia dracut installati,
-	// anche nel caso in cui la sessione live avesse registrato initramfs=dracut o /run/initramfs/live.
+	// Simulate Ubuntu 26.x with both update-initramfs (initramfs-tools) and dracut installed,
+	// even if the live session recorded initramfs=dracut or /run/initramfs/live.
 	target := t.TempDir()
 	kver := "6.14.0-15-generic"
 	writeTree(t, target, map[string]string{
@@ -876,7 +876,7 @@ func TestUbuntuDebianHybridPrefersUpdateInitramfsInFinalizerAndCalamares(t *test
 		t.Fatal(err)
 	}
 
-	// 1. Calamares non deve forzare --initramfs dracut quando update-initramfs è presente su Ubuntu/Debian
+	// 1. Calamares must not force --initramfs dracut when update-initramfs is present on Ubuntu/Debian
 	calCfg := filepath.Join(t.TempDir(), "calamares-ubuntu.d")
 	if err := SetupCalamaresConfig(CalamaresOptions{
 		ConfigDir:  calCfg,
@@ -891,33 +891,33 @@ func TestUbuntuDebianHybridPrefersUpdateInitramfsInFinalizerAndCalamares(t *test
 		t.Fatal(err)
 	}
 	if strings.Contains(string(calFinRaw), "--initramfs dracut") {
-		t.Fatalf("Calamares su Ubuntu con update-initramfs non deve forzare --initramfs dracut:\n%s", string(calFinRaw))
+		t.Fatalf("Calamares on Ubuntu with update-initramfs must not force --initramfs dracut:\n%s", string(calFinRaw))
 	}
 	calFstabRaw, err := os.ReadFile(filepath.Join(calCfg, "modules/fstab.conf"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(calFstabRaw), "keyscript=/bin/cat") {
-		t.Fatalf("fstab.conf su Ubuntu con initramfs-tools deve mantenere keyscript=/bin/cat:\n%s", string(calFstabRaw))
+		t.Fatalf("fstab.conf on Ubuntu with initramfs-tools must keep keyscript=/bin/cat:\n%s", string(calFstabRaw))
 	}
 
-	// 2. DetectInstalledTarget (anche con explicitInitramfs="dracut") deve preferire initramfs-tools a dracut
+	// 2. DetectInstalledTarget (even with explicitInitramfs="dracut") must prefer initramfs-tools over dracut
 	prof, err := detectInstalledTarget(target, "/dev/vda2", "", "dracut")
 	if err != nil {
 		t.Fatalf("detectInstalledTarget(ubuntu hybrid): %v", err)
 	}
 	if prof.InitramfsDriverName == "dracut" {
-		t.Fatalf("detectInstalledTarget su Ubuntu con update-initramfs non deve scegliere dracut, ottenuto %q", prof.InitramfsDriverName)
+		t.Fatalf("detectInstalledTarget on Ubuntu with update-initramfs must not pick dracut, got %q", prof.InitramfsDriverName)
 	}
 
-	// 3. regenerateTargetInitramfs deve eseguire depmod -a <kver> e poi update-initramfs (mai dracut)
+	// 3. regenerateTargetInitramfs must run depmod -a <kver> and then update-initramfs (never dracut)
 	origChrootExec := chrootExec
 	defer func() { chrootExec = origChrootExec }()
 
 	var calls []string
 	chrootExec = func(_ string, _ io.Writer, name string, args ...string) error {
 		if name == "dracut" {
-			t.Fatalf("ERRORE: dracut invocato su Ubuntu provvista di update-initramfs (%v)", args)
+			t.Fatalf("ERROR: dracut invoked on Ubuntu equipped with update-initramfs (%v)", args)
 		}
 		calls = append(calls, name+" "+strings.Join(args, " "))
 		return nil
@@ -931,10 +931,10 @@ func TestUbuntuDebianHybridPrefersUpdateInitramfsInFinalizerAndCalamares(t *test
 		"update-initramfs -u -k all",
 	}
 	if strings.Join(calls, "\n") != strings.Join(wantCalls, "\n") {
-		t.Fatalf("chiamate chroot inattese:\ngot:  %v\nwant: %v", calls, wantCalls)
+		t.Fatalf("unexpected chroot calls:\ngot:  %v\nwant: %v", calls, wantCalls)
 	}
 
-	// Se /boot/initrd.img-<kver> non esiste ancora nel target, deve invocare update-initramfs -c -k <kver>
+	// If /boot/initrd.img-<kver> does not exist yet in the target, it must invoke update-initramfs -c -k <kver>
 	_ = os.Remove(filepath.Join(target, "boot/initrd.img-"+kver))
 	calls = nil
 	if err := regenerateTargetInitramfs(prof, io.Discard); err != nil {
@@ -945,7 +945,7 @@ func TestUbuntuDebianHybridPrefersUpdateInitramfsInFinalizerAndCalamares(t *test
 		"update-initramfs -c -k " + kver,
 	}
 	if strings.Join(calls, "\n") != strings.Join(wantCreateCalls, "\n") {
-		t.Fatalf("chiamate chroot (create) inattese:\ngot:  %v\nwant: %v", calls, wantCreateCalls)
+		t.Fatalf("unexpected chroot calls (create):\ngot:  %v\nwant: %v", calls, wantCreateCalls)
 	}
 }
 
@@ -966,8 +966,8 @@ func TestDracutSafeOutputPathsForGrubAndBLS(t *testing.T) {
 	origChrootExec := chrootExec
 	defer func() { chrootExec = origChrootExec }()
 
-	// 1. Ubuntu/Debian priva di initramfs-tools (solo dracut) con boot GRUB e /boot/efi montato (senza BLS):
-	//    deve eseguire depmod -a <kver> e dracut -f --no-uefi --omit dmsquash-live /boot/initrd.img-<kver> <kver>.
+	// 1. Ubuntu/Debian without initramfs-tools (dracut only), GRUB boot, and mounted /boot/efi (no BLS):
+	//    must run depmod -a <kver> and dracut -f --no-uefi --omit dmsquash-live /boot/initrd.img-<kver> <kver>.
 	ubuntuDracut := t.TempDir()
 	uKver := "6.14.0-15-generic"
 	writeTree(t, ubuntuDracut, map[string]string{
@@ -985,7 +985,7 @@ func TestDracutSafeOutputPathsForGrubAndBLS(t *testing.T) {
 		t.Fatalf("DetectInstalledTarget(ubuntuDracut): %v", err)
 	}
 	if profUbuntuDracut.InitramfsDriverName != "dracut" {
-		t.Fatalf("Ubuntu senza initramfs-tools deve usare dracut, ottenuto %q", profUbuntuDracut.InitramfsDriverName)
+		t.Fatalf("Ubuntu without initramfs-tools must use dracut, got %q", profUbuntuDracut.InitramfsDriverName)
 	}
 
 	var calls []string
@@ -1001,11 +1001,11 @@ func TestDracutSafeOutputPathsForGrubAndBLS(t *testing.T) {
 		"dracut -f --no-uefi --omit dmsquash-live /boot/initrd.img-" + uKver + " " + uKver,
 	}
 	if strings.Join(calls, "\n") != strings.Join(wantUbuntuCalls, "\n") {
-		t.Fatalf("chiamate dracut Ubuntu GRUB inattese:\ngot:  %v\nwant: %v", calls, wantUbuntuCalls)
+		t.Fatalf("unexpected Ubuntu GRUB dracut calls:\ngot:  %v\nwant: %v", calls, wantUbuntuCalls)
 	}
 
-	// 2. Fedora (dnf + dracut + GRUB, anche con /boot/loader/entries ma SENZA /boot/efi/loader/entries):
-	//    deve generare /boot/initramfs-<kver>.img con --no-uefi, senza cercare /boot/efi/<machine-id>/<kver>.
+	// 2. Fedora (dnf + dracut + GRUB, even with /boot/loader/entries but WITHOUT /boot/efi/loader/entries):
+	//    must generate /boot/initramfs-<kver>.img with --no-uefi, without probing /boot/efi/<machine-id>/<kver>.
 	fedoraRoot := t.TempDir()
 	fKver := "6.12.5-200.fc41.x86_64"
 	writeTree(t, fedoraRoot, map[string]string{
@@ -1032,10 +1032,10 @@ func TestDracutSafeOutputPathsForGrubAndBLS(t *testing.T) {
 		"dracut -f --no-uefi --omit dmsquash-live /boot/initramfs-" + fKver + ".img " + fKver,
 	}
 	if strings.Join(calls, "\n") != strings.Join(wantFedoraCalls, "\n") {
-		t.Fatalf("chiamate dracut Fedora GRUB inattese:\ngot:  %v\nwant: %v", calls, wantFedoraCalls)
+		t.Fatalf("unexpected Fedora GRUB dracut calls:\ngot:  %v\nwant: %v", calls, wantFedoraCalls)
 	}
 
-	// 3. openSUSE con naming /boot/initrd-<kver> preesistente in /boot -> deve rispettare il naming di /boot
+	// 3. openSUSE with pre-existing /boot/initrd-<kver> naming in /boot -> must preserve /boot naming
 	suseRoot := t.TempDir()
 	sKver := "6.12.0-1-default"
 	writeTree(t, suseRoot, map[string]string{
@@ -1062,11 +1062,11 @@ func TestDracutSafeOutputPathsForGrubAndBLS(t *testing.T) {
 		"dracut -f --no-uefi --omit dmsquash-live /boot/initrd-" + sKver + " " + sKver,
 	}
 	if strings.Join(calls, "\n") != strings.Join(wantSuseCalls, "\n") {
-		t.Fatalf("chiamate dracut openSUSE inattese:\ngot:  %v\nwant: %v", calls, wantSuseCalls)
+		t.Fatalf("unexpected openSUSE dracut calls:\ngot:  %v\nwant: %v", calls, wantSuseCalls)
 	}
 
-	// 4. Sistema dracut con layout BLS su ESP (/boot/efi/loader/entries):
-	//    deve creare preventivamente /boot/efi/<machine-id>/<kver> prima dell'esecuzione di dracut.
+	// 4. Dracut system with ESP BLS layout (/boot/efi/loader/entries):
+	//    must pre-create /boot/efi/<machine-id>/<kver> before invoking dracut.
 	blsRoot := t.TempDir()
 	blsKver := "6.14.0-1-bls"
 	blsMid := "0123456789abcdef0123456789abcdef"
@@ -1093,7 +1093,7 @@ func TestDracutSafeOutputPathsForGrubAndBLS(t *testing.T) {
 	chrootExec = func(_ string, _ io.Writer, name string, args ...string) error {
 		if name == "dracut" {
 			if st, statErr := os.Stat(expectedBLSDir); statErr != nil || !st.IsDir() {
-				t.Fatalf("la directory BLS %s doveva esistere PRIMA dell'invocazione di dracut: %v", expectedBLSDir, statErr)
+				t.Fatalf("BLS directory %s had to exist BEFORE dracut invocation: %v", expectedBLSDir, statErr)
 			}
 		}
 		calls = append(calls, name+" "+strings.Join(args, " "))
@@ -1107,7 +1107,7 @@ func TestDracutSafeOutputPathsForGrubAndBLS(t *testing.T) {
 		"dracut -f --omit dmsquash-live --kver " + blsKver,
 	}
 	if strings.Join(calls, "\n") != strings.Join(wantBLSCalls, "\n") {
-		t.Fatalf("chiamate dracut BLS inattese:\ngot:  %v\nwant: %v", calls, wantBLSCalls)
+		t.Fatalf("unexpected BLS dracut calls:\ngot:  %v\nwant: %v", calls, wantBLSCalls)
 	}
 }
 
@@ -1124,14 +1124,14 @@ func TestKrillFastEnterAndFullFieldEditing(t *testing.T) {
 		Autologin:  false,
 	})
 	if err != nil {
-		if strings.Contains(err.Error(), "nessun disco") {
-			t.Skipf("nessun disco rilevato nell'ambiente di test: %v", err)
+		if strings.Contains(err.Error(), "no disk") {
+			t.Skipf("no disk detected in test environment: %v", err)
 		}
 		t.Fatalf("newKrillModel: %v", err)
 	}
 
 	if m.autologin {
-		t.Fatal("newKrillModel deve rispettare opts.Autologin=false")
+		t.Fatal("newKrillModel must respect opts.Autologin=false")
 	}
 
 	sendKey := func(k tea.KeyMsg) {
@@ -1147,7 +1147,7 @@ func TestKrillFastEnterAndFullFieldEditing(t *testing.T) {
 		}
 	}
 
-	// 1. Flusso rapido "INVIO sino alla fine": 6 INVIO portano direttamente da Welcome a Summary
+	// 1. Fast "press ENTER through the end" flow: 6 ENTERs advance straight from Welcome to Summary
 	expectedPages := []krillPage{
 		stateLocation,
 		stateKeyboard,
@@ -1159,63 +1159,63 @@ func TestKrillFastEnterAndFullFieldEditing(t *testing.T) {
 	for i, wantState := range expectedPages {
 		sendType(tea.KeyEnter)
 		if m.state != wantState {
-			t.Fatalf("dopo INVIO #%d stato = %d, atteso %d (errMsg=%q)", i+1, m.state, wantState, m.errMsg)
+			t.Fatalf("after ENTER #%d state = %d, expected %d (errMsg=%q)", i+1, m.state, wantState, m.errMsg)
 		}
 	}
 
-	// Da Summary, INVIO su "No" riporta a Welcome preservando i campi per eventuale revisione
+	// From Summary, ENTER on "No" returns to Welcome while preserving fields for review
 	sendType(tea.KeyEnter)
 	if m.state != stateWelcome {
-		t.Fatalf("INVIO su No in Summary doveva tornare a Welcome, ottenuto %d", m.state)
+		t.Fatalf("ENTER on No in Summary should return to Welcome, got %d", m.state)
 	}
 
-	// 2. Modifica completa dei campi: Keyboard (Model + Layout + Variant), Network statico, Users
+	// 2. Full field editing: Keyboard (Model + Layout + Variant), static Network, Users
 	m.state = stateKeyboard
-	m.kbdFocus = 0 // Model -> passa a pc104
+	m.kbdFocus = 0 // Model -> switch to pc104
 	m.kbdModelIdx = 0
 	sendType(tea.KeyRight)
 	if m.kbdModelList[m.kbdModelIdx] == "pc105" && len(m.kbdModelList) > 1 {
-		t.Fatal("Model tastiera non modificato con freccia destra")
+		t.Fatal("keyboard Model did not change with right arrow")
 	}
 	sendType(tea.KeyDown) // Layout
 	if m.kbdFocus != 1 {
-		t.Fatalf("kbdFocus atteso 1 (Layout), ottenuto %d", m.kbdFocus)
+		t.Fatalf("expected kbdFocus 1 (Layout), got %d", m.kbdFocus)
 	}
 	sendType(tea.KeyDown) // Variant
 	if m.kbdFocus != 2 {
-		t.Fatalf("kbdFocus atteso 2 (Variant), ottenuto %d", m.kbdFocus)
+		t.Fatalf("expected kbdFocus 2 (Variant), got %d", m.kbdFocus)
 	}
 	m.kbdVariantIdx = indexOfStr(m.kbdVariantList, "default")
 	sendType(tea.KeyRight) // nodeadkeys
 	if m.kbdVariantList[m.kbdVariantIdx] != "nodeadkeys" {
-		t.Fatalf("Variant attesa nodeadkeys, ottenuta %q", m.kbdVariantList[m.kbdVariantIdx])
+		t.Fatalf("expected Variant nodeadkeys, got %q", m.kbdVariantList[m.kbdVariantIdx])
 	}
 	sendType(tea.KeyEnter) // -> Network
 
-	// Network: passa a static con IP vuoto -> INVIO deve bloccare con errore e focalizzare IP address
+	// Network: switch to static with empty IP -> ENTER must block with error and focus IP address
 	if m.state != stateNetwork {
-		t.Fatalf("atteso stateNetwork, ottenuto %d", m.state)
+		t.Fatalf("expected stateNetwork, got %d", m.state)
 	}
 	m.ifaceList = []string{"eth0", "enp0s8"}
 	m.ifaceIdx = 0
 	sendType(tea.KeyRight) // dhcp -> static
 	if !m.netStatic {
-		t.Fatal("netStatic doveva diventare true")
+		t.Fatal("netStatic should have become true")
 	}
 	sendType(tea.KeyDown) // Interface
 	sendType(tea.KeyRight)
 	if m.ifaceList[m.ifaceIdx] != "enp0s8" {
-		t.Fatalf("interfaccia attesa enp0s8, ottenuta %q", m.ifaceList[m.ifaceIdx])
+		t.Fatalf("expected interface enp0s8, got %q", m.ifaceList[m.ifaceIdx])
 	}
 
 	m.netInputs[0].SetValue("")
 	sendType(tea.KeyEnter)
 	if m.state != stateNetwork || m.errMsg == "" || m.netFocus != 2 {
-		t.Fatalf("rete statica senza IP doveva restare su stateNetwork con focus=2 ed errore, ottenuto state=%d focus=%d err=%q",
+		t.Fatalf("static network without IP should stay on stateNetwork with focus=2 and error, got state=%d focus=%d err=%q",
 			m.state, m.netFocus, m.errMsg)
 	}
 
-	// Compila IP e netmask CIDR valida (/24), poi INVIO avanza subito a Disk
+	// Fill valid IP and CIDR netmask (/24), then ENTER advances immediately to Disk
 	sendRunes("192.168.50.10")
 	sendType(tea.KeyTab) // Netmask
 	m.netInputs[1].SetValue("/24")
@@ -1223,17 +1223,17 @@ func TestKrillFastEnterAndFullFieldEditing(t *testing.T) {
 	m.netInputs[3].SetValue("1.1.1.1")
 	sendType(tea.KeyEnter)
 	if m.state != stateDisk {
-		t.Fatalf("rete statica valida doveva avanzare a stateDisk con 1 INVIO, ottenuto state=%d err=%q", m.state, m.errMsg)
+		t.Fatalf("valid static network should advance to stateDisk in 1 ENTER, got state=%d err=%q", m.state, m.errMsg)
 	}
 
-	// Disk -> Users: verifica cornice visiva "[ " / " ]", modifica username e toggle autologin
+	// Disk -> Users: verify "[ " / " ]" visual frame, edit username, and toggle autologin
 	sendType(tea.KeyEnter)
 	if m.state != stateUsers {
-		t.Fatalf("atteso stateUsers, ottenuto %d", m.state)
+		t.Fatalf("expected stateUsers, got %d", m.state)
 	}
 	usersView := m.View()
 	if !strings.Contains(usersView, "[ ") || !strings.Contains(usersView, " ]") {
-		t.Fatalf("i campi testo in Users devono mostrare chiaramente i delimitatori [ ... ]:\n%s", usersView)
+		t.Fatalf("text fields in Users must clearly display [ ... ] delimiters:\n%s", usersView)
 	}
 
 	sendType(tea.KeyTab) // Login
@@ -1242,19 +1242,19 @@ func TestKrillFastEnterAndFullFieldEditing(t *testing.T) {
 	m.userFocus = userFieldAutologin
 	sendKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}}) // toggle autologin -> true
 	if !m.autologin {
-		t.Fatal("Space su autologin doveva attivare il flag")
+		t.Fatal("Space on autologin should enable the flag")
 	}
 
 	plan, err := m.buildPlan()
 	if err != nil {
-		t.Fatalf("buildPlan dopo modifiche interattive: %v", err)
+		t.Fatalf("buildPlan after interactive edits: %v", err)
 	}
 	if plan.KbdVariant != "nodeadkeys" || plan.NetType != "static" || plan.NetIface != "enp0s8" ||
 		plan.NetAddress != "192.168.50.10" || plan.Login != "piero" || !plan.Autologin {
-		t.Fatalf("piano generato non riflette le modifiche TUI: %+v", plan)
+		t.Fatalf("generated plan does not reflect TUI edits: %+v", plan)
 	}
 
-	// 3. Verifica scrittura XKBMODEL, XKBLAYOUT e XKBVARIANT in stepKeyboard
+	// 3. Verify XKBMODEL, XKBLAYOUT, and XKBVARIANT writing in stepKeyboard
 	tRoot := t.TempDir()
 	for _, d := range []string{"etc/default", "etc/X11"} {
 		if err := os.MkdirAll(filepath.Join(tRoot, d), 0755); err != nil {
@@ -1275,14 +1275,14 @@ func TestKrillFastEnterAndFullFieldEditing(t *testing.T) {
 	if !strings.Contains(string(kbdDef), `XKBMODEL="pc104"`) ||
 		!strings.Contains(string(kbdDef), `XKBLAYOUT="it"`) ||
 		!strings.Contains(string(kbdDef), `XKBVARIANT="nodeadkeys"`) {
-		t.Fatalf("/etc/default/keyboard inatteso:\n%s", string(kbdDef))
+		t.Fatalf("unexpected /etc/default/keyboard:\n%s", string(kbdDef))
 	}
 	x11Conf, err := os.ReadFile(filepath.Join(tRoot, "etc/X11/xorg.conf.d/00-keyboard.conf"))
 	if err != nil || !strings.Contains(string(x11Conf), `Option "XkbVariant" "nodeadkeys"`) {
-		t.Fatalf("00-keyboard.conf privo di XkbVariant:\n%s", string(x11Conf))
+		t.Fatalf("00-keyboard.conf missing XkbVariant:\n%s", string(x11Conf))
 	}
 
-	// 4. Verifica ValidateNetworkPlan su input invalidi
+	// 4. Verify ValidateNetworkPlan on invalid inputs
 	badPlans := []*InstallPlan{
 		{NetType: "static", NetIface: "eth0", NetAddress: "999.1.1.1"},
 		{NetType: "static", NetIface: "eth0", NetAddress: "192.168.1.2", NetNetmask: "255.0.255.0"},
@@ -1291,44 +1291,44 @@ func TestKrillFastEnterAndFullFieldEditing(t *testing.T) {
 	}
 	for _, bp := range badPlans {
 		if err := ValidateNetworkPlan(bp); err == nil {
-			t.Fatalf("ValidateNetworkPlan doveva rifiutare %+v", bp)
+			t.Fatalf("ValidateNetworkPlan should have rejected %+v", bp)
 		}
 	}
 
-	// 5. Verifica riavvio automatico abilitato di default a fine installazione
+	// 5. Verify automatic reboot enabled by default when installation completes
 	if !m.restartEnabled || !m.restartChecked {
-		t.Fatalf("restartEnabled/restartChecked devono essere true di default, ottenuto enabled=%v checked=%v",
+		t.Fatalf("restartEnabled/restartChecked must be true by default, got enabled=%v checked=%v",
 			m.restartEnabled, m.restartChecked)
 	}
 	m.state = stateInstall
 	updatedDone, _ := m.Update(krillInstallDoneMsg{err: nil})
 	m = updatedDone.(krillModel)
 
-	// INVIO con checkbox [x] attiva deve impostare restartNow=true
+	// ENTER with checked [x] checkbox must set restartNow=true
 	mEnter := m
 	resEnter, _ := mEnter.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if !resEnter.(krillModel).restartNow {
-		t.Fatal("INVIO a fine installazione con restartChecked=true di default deve attivare restartNow")
+		t.Fatal("ENTER at installation end with default restartChecked=true must set restartNow")
 	}
 
-	// Esc deve uscire senza riavviare anche se restartChecked=true
+	// Esc must exit without rebooting even when restartChecked=true
 	mEsc := m
 	resEsc, _ := mEsc.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	if resEsc.(krillModel).restartNow {
-		t.Fatal("Esc a fine installazione non deve forzare restartNow")
+		t.Fatal("Esc at installation end must not set restartNow")
 	}
 
-	// Space disattiva la spunta, e successivo INVIO non riavvia
+	// Space unchecks the option, and subsequent ENTER does not reboot
 	sendKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
 	if m.restartChecked {
-		t.Fatal("Space doveva disattivare restartChecked")
+		t.Fatal("Space should uncheck restartChecked")
 	}
 	sendType(tea.KeyEnter)
 	if m.restartNow {
-		t.Fatal("INVIO con restartChecked=false non deve attivare restartNow")
+		t.Fatal("ENTER with restartChecked=false must not set restartNow")
 	}
 
-	// Con NoPoweroff=true devono essere entrambi disabilitati
+	// With NoPoweroff=true both flags must be disabled
 	mNoPower, err := newKrillModel(KrillOptions{
 		SquashPath: squash,
 		NoPoweroff: true,
@@ -1337,7 +1337,7 @@ func TestKrillFastEnterAndFullFieldEditing(t *testing.T) {
 		t.Fatalf("newKrillModel NoPoweroff: %v", err)
 	}
 	if mNoPower.restartEnabled || mNoPower.restartChecked {
-		t.Fatalf("con NoPoweroff=true restartEnabled/restartChecked devono essere false, ottenuto %v/%v",
+		t.Fatalf("with NoPoweroff=true restartEnabled/restartChecked must be false, got %v/%v",
 			mNoPower.restartEnabled, mNoPower.restartChecked)
 	}
 }
@@ -1345,7 +1345,7 @@ func TestKrillFastEnterAndFullFieldEditing(t *testing.T) {
 func TestSysinstallCensusNoDuplicateOrCancelledCalamaresDispatch(t *testing.T) {
 	tmp := t.TempDir()
 
-	// Isola configurazione e salvataggio locale census
+	// Isolate local census config and persistence paths
 	t.Setenv("EGGS_CUSTOM_YAML_PATH", filepath.Join(tmp, "nonexistent-custom.yaml"))
 	t.Setenv("EGGS_ANONYMOUS", "")
 	t.Setenv("EGGS_CENSUS_PAYLOAD_PATH", filepath.Join(tmp, "local-census.json"))
@@ -1377,8 +1377,8 @@ func TestSysinstallCensusNoDuplicateOrCancelledCalamaresDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Calamares avviato e chiuso/annullato dall'utente (exit 0 senza eseguire --finalize):
-	// NON deve inviare alcun evento sysinstall spurio col machine-id della live.
+	// 1. Calamares launched and closed/cancelled by the user (exit 0 without running --finalize):
+	// MUST NOT dispatch any spurious sysinstall event using the live machine-id.
 	binDir := filepath.Join(tmp, "bin")
 	if err := os.MkdirAll(binDir, 0755); err != nil {
 		t.Fatal(err)
@@ -1405,20 +1405,20 @@ func TestSysinstallCensusNoDuplicateOrCancelledCalamaresDispatch(t *testing.T) {
 	countAfterCancel := len(received)
 	mu.Unlock()
 	if countAfterCancel != 0 {
-		t.Fatalf("RunCalamares chiusa senza --finalize non deve inviare census, ricevuti %d eventi", countAfterCancel)
+		t.Fatalf("RunCalamares closed without --finalize must not send census, received %d events", countAfterCancel)
 	}
 
-	// 2. DispatchSysinstallCensus senza targetRoot valida ("") non deve mai ripiegare sul machine-id live
+	// 2. DispatchSysinstallCensus without a valid targetRoot ("") must never fall back to the live machine-id
 	DispatchSysinstallCensus("", squash, "26.12.12-1613", false)
 	mu.Lock()
 	countEmptyRoot := len(received)
 	mu.Unlock()
 	if countEmptyRoot != 0 {
-		t.Fatalf("DispatchSysinstallCensus(\"\") senza target montato non deve inviare census, ricevuti %d eventi", countEmptyRoot)
+		t.Fatalf("DispatchSysinstallCensus(\"\") with no mounted target must not send census, received %d events", countEmptyRoot)
 	}
 
-	// 3. DispatchSysinstallCensus su target installato invia esattamente 1 evento col machine-id del target,
-	// ed è idempotente se invocato due volte sullo stesso target.
+	// 3. DispatchSysinstallCensus on an installed target sends exactly 1 event with the target's machine-id,
+	// and is idempotent when called twice on the same target.
 	targetRoot := filepath.Join(tmp, "installed-target")
 	if err := os.MkdirAll(filepath.Join(targetRoot, "etc", "penguins-eggs.d"), 0755); err != nil {
 		t.Fatal(err)
@@ -1441,17 +1441,17 @@ func TestSysinstallCensusNoDuplicateOrCancelledCalamaresDispatch(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if len(received) != 1 {
-		t.Fatalf("atteso esattamente 1 evento sysinstall, ricevuti %d: %+v", len(received), received)
+		t.Fatalf("expected exactly 1 sysinstall event, received %d: %+v", len(received), received)
 	}
 	wantUUID := census.DeriveUUIDFromMachineID(targetMID)
 	if received[0].UUID != wantUUID {
-		t.Fatalf("UUID evento = %q, atteso UUID derivato dal target %q", received[0].UUID, wantUUID)
+		t.Fatalf("event UUID = %q, expected target-derived UUID %q", received[0].UUID, wantUUID)
 	}
 	if received[0].ParentID != parentUUID {
-		t.Fatalf("ParentID = %q, atteso %q", received[0].ParentID, parentUUID)
+		t.Fatalf("ParentID = %q, expected %q", received[0].ParentID, parentUUID)
 	}
 	if received[0].Action != "sysinstall" {
-		t.Fatalf("Action = %q, atteso sysinstall", received[0].Action)
+		t.Fatalf("Action = %q, expected sysinstall", received[0].Action)
 	}
 }
 
@@ -1475,22 +1475,22 @@ func TestFinalizeAlpineMkinitfsGrubAndBtrfs(t *testing.T) {
 	alpRoot := t.TempDir()
 	kver := "6.12.13-0-lts"
 	writeTree(t, alpRoot, map[string]string{
-		"etc/os-release":                     "ID=alpine\nVERSION_ID=3.21.0\nPRETTY_NAME=\"Alpine Linux v3.21\"\n",
-		"etc/fstab":                          "UUID=1111-2222 / btrfs subvol=/@,defaults,compress=zstd:1 0 1\nUUID=3333-4444 /boot/efi vfat defaults 0 2\n",
-		"etc/inittab":                        "tty1::respawn:/sbin/getty -n -l /usr/local/sbin/eggs-autologin 38400 tty1\ntty2::respawn:/sbin/getty 38400 tty2\n",
-		"etc/doas.d/99-live.conf":            "permit nopass live\n",
-		"usr/local/sbin/eggs-autologin":      "#!/bin/sh\nexec /bin/login -f live\n",
-		"etc/mkinitfs/mkinitfs.conf":         "features=\"ata base ide scsi usb virtio ext4 oalive\"\n",
-		"etc/default/grub":                   "GRUB_TIMEOUT=2\nGRUB_CMDLINE_LINUX_DEFAULT=\"modules=sd-mod,usb-storage,ext4 quiet rootfstype=ext4\"\n",
-		"sbin/apk":                           "#!/bin/sh\n",
-		"sbin/mkinitfs":                      "#!/bin/sh\n",
-		"sbin/rc-update":                     "#!/bin/sh\n",
-		"sbin/depmod":                        "#!/bin/sh\n",
-		"usr/sbin/grub-install":              "#!/bin/sh\n",
-		"usr/sbin/grub-mkconfig":             "#!/bin/sh\n",
-		"etc/init.d/btrfs-scan":              "#!/sbin/openrc-run\n",
+		"etc/os-release":                         "ID=alpine\nVERSION_ID=3.21.0\nPRETTY_NAME=\"Alpine Linux v3.21\"\n",
+		"etc/fstab":                              "UUID=1111-2222 / btrfs subvol=/@,defaults,compress=zstd:1 0 1\nUUID=3333-4444 /boot/efi vfat defaults 0 2\n",
+		"etc/inittab":                            "tty1::respawn:/sbin/getty -n -l /usr/local/sbin/eggs-autologin 38400 tty1\ntty2::respawn:/sbin/getty 38400 tty2\n",
+		"etc/doas.d/99-live.conf":                "permit nopass live\n",
+		"usr/local/sbin/eggs-autologin":          "#!/bin/sh\nexec /bin/login -f live\n",
+		"etc/mkinitfs/mkinitfs.conf":             "features=\"ata base ide scsi usb virtio ext4 oalive\"\n",
+		"etc/default/grub":                       "GRUB_TIMEOUT=2\nGRUB_CMDLINE_LINUX_DEFAULT=\"modules=sd-mod,usb-storage,ext4 quiet rootfstype=ext4\"\n",
+		"sbin/apk":                               "#!/bin/sh\n",
+		"sbin/mkinitfs":                          "#!/bin/sh\n",
+		"sbin/rc-update":                         "#!/bin/sh\n",
+		"sbin/depmod":                            "#!/bin/sh\n",
+		"usr/sbin/grub-install":                  "#!/bin/sh\n",
+		"usr/sbin/grub-mkconfig":                 "#!/bin/sh\n",
+		"etc/init.d/btrfs-scan":                  "#!/sbin/openrc-run\n",
 		"lib/modules/" + kver + "/modules.order": "",
-		"boot/vmlinuz-lts":                   "ALPINE-LTS-KERNEL",
+		"boot/vmlinuz-lts":                       "ALPINE-LTS-KERNEL",
 	})
 
 	prof, err := DetectInstalledTarget(alpRoot, "/dev/vda", "")
@@ -1498,7 +1498,7 @@ func TestFinalizeAlpineMkinitfsGrubAndBtrfs(t *testing.T) {
 		t.Fatalf("DetectInstalledTarget(alpine): %v", err)
 	}
 	if prof.PkgManagerName != "apk" || prof.InitramfsDriverName != "alpine" || prof.RootFsType != "btrfs" {
-		t.Fatalf("TargetProfile Alpine inatteso: %+v", prof)
+		t.Fatalf("unexpected Alpine TargetProfile: %+v", prof)
 	}
 
 	if err := CleanLiveArtifacts(alpRoot, io.Discard); err != nil {
@@ -1506,11 +1506,11 @@ func TestFinalizeAlpineMkinitfsGrubAndBtrfs(t *testing.T) {
 	}
 	inittabAfter, _ := os.ReadFile(filepath.Join(alpRoot, "etc/inittab"))
 	if strings.Contains(string(inittabAfter), "eggs-autologin") || !strings.Contains(string(inittabAfter), "tty1::respawn:/sbin/getty 38400 tty1") {
-		t.Fatalf("inittab Alpine non ripulito da eggs-autologin:\n%s", string(inittabAfter))
+		t.Fatalf("Alpine inittab was not stripped of eggs-autologin:\n%s", string(inittabAfter))
 	}
 	for _, removed := range []string{"etc/doas.d/99-live.conf", "usr/local/sbin/eggs-autologin"} {
 		if pathExists(filepath.Join(alpRoot, removed)) {
-			t.Errorf("artefatto live %s non rimosso", removed)
+			t.Errorf("live artifact %s was not removed", removed)
 		}
 	}
 
@@ -1533,7 +1533,7 @@ func TestFinalizeAlpineMkinitfsGrubAndBtrfs(t *testing.T) {
 
 	mkConfAfter, _ := os.ReadFile(filepath.Join(alpRoot, "etc/mkinitfs/mkinitfs.conf"))
 	if !strings.Contains(string(mkConfAfter), "btrfs") || strings.Contains(string(mkConfAfter), "oalive") {
-		t.Fatalf("mkinitfs.conf non aggiornato correttamente per Btrfs: %s", string(mkConfAfter))
+		t.Fatalf("mkinitfs.conf was not updated properly for Btrfs: %s", string(mkConfAfter))
 	}
 
 	wantInitCalls := []string{
@@ -1542,10 +1542,10 @@ func TestFinalizeAlpineMkinitfsGrubAndBtrfs(t *testing.T) {
 		"mkinitfs -o /boot/initramfs-lts " + kver,
 	}
 	if strings.Join(calls, "\n") != strings.Join(wantInitCalls, "\n") {
-		t.Fatalf("chiamate initramfs Alpine inattese:\ngot:  %v\nwant: %v", calls, wantInitCalls)
+		t.Fatalf("unexpected Alpine initramfs calls:\ngot:  %v\nwant: %v", calls, wantInitCalls)
 	}
 
-	// Verifica installazione bootloader UEFI Alpine + Btrfs (--no-nvram, --modules=btrfs zstd, bind-mount / e /etc/default/grub)
+	// Verify Alpine + Btrfs UEFI bootloader installation (--no-nvram, --modules=btrfs zstd, / bind-mount, and /etc/default/grub)
 	prof.IsUEFI = true
 	calls = nil
 	if err := installTargetBootloader(prof, io.Discard); err != nil {
@@ -1555,7 +1555,7 @@ func TestFinalizeAlpineMkinitfsGrubAndBtrfs(t *testing.T) {
 	grubDefAfter, _ := os.ReadFile(filepath.Join(alpRoot, "etc/default/grub"))
 	for _, want := range []string{"rootfstype=btrfs", "modules=sd-mod,usb-storage,btrfs"} {
 		if !strings.Contains(string(grubDefAfter), want) {
-			t.Errorf("/etc/default/grub Alpine non allineato a Btrfs (manca %q):\n%s", want, string(grubDefAfter))
+			t.Errorf("Alpine /etc/default/grub not aligned to Btrfs (missing %q):\n%s", want, string(grubDefAfter))
 		}
 	}
 
@@ -1567,12 +1567,12 @@ func TestFinalizeAlpineMkinitfsGrubAndBtrfs(t *testing.T) {
 		"umount -l /",
 	} {
 		if !strings.Contains(joinedBootCalls, wantCall) {
-			t.Errorf("chiamata attesa %q assente in:\n%s", wantCall, joinedBootCalls)
+			t.Errorf("expected call %q missing from:\n%s", wantCall, joinedBootCalls)
 		}
 	}
 
 	if gotUUID := parseBusyboxBlkidTag(`/dev/vda2: LABEL="root" UUID="deadbeef-1234" TYPE="btrfs"`, "UUID"); gotUUID != "deadbeef-1234" {
-		t.Errorf("parseBusyboxBlkidTag UUID = %q, atteso deadbeef-1234", gotUUID)
+		t.Errorf("parseBusyboxBlkidTag UUID = %q, expected deadbeef-1234", gotUUID)
 	}
 }
 
@@ -1590,31 +1590,31 @@ func TestDetectStorageFromSysfsAndAlpineWheelSudoers(t *testing.T) {
 		}
 	}
 
-	// 1. Verifica fallback Go puro su /sys/block (scenari BusyBox Alpine senza util-linux lsblk -J)
+	// 1. Verify pure Go fallback on /sys/block (BusyBox Alpine scenarios without util-linux lsblk -J)
 	sysRoot := t.TempDir()
 	sysBlock := filepath.Join(sysRoot, "sys/block")
 	procMounts := filepath.Join(sysRoot, "proc/mounts")
 	writeTree(t, sysRoot, map[string]string{
-		"sys/block/loop0/size":              "387072\n",
-		"sys/block/loop0/ro":                "1\n",
-		"sys/block/ram0/size":               "8192\n",
-		"sys/block/ram0/ro":                 "0\n",
-		"sys/block/sr0/size":                "501760\n",
-		"sys/block/sr0/ro":                  "1\n",
-		"sys/block/sda/size":                "33554432\n", // 16 GiB (512-byte sectors)
-		"sys/block/sda/ro":                  "0\n",
-		"sys/block/sda/device/model":        "QEMU HARDDISK   \n",
-		"sys/block/sda/sda1/partition":      "1\n",
-		"sys/block/sda/sda1/size":           "1048576\n", // 512 MiB
-		"sys/block/sda/sda1/ro":             "0\n",
-		"sys/block/sda/sda2/partition":      "2\n",
-		"sys/block/sda/sda2/size":           "32501760\n", // ~15.5 GiB
-		"sys/block/sda/sda2/ro":             "0\n",
-		"sys/block/sdb/size":                "16777216\n", // 8 GiB live USB
-		"sys/block/sdb/ro":                  "0\n",
-		"sys/block/sdb/sdb1/partition":      "1\n",
-		"sys/block/sdb/sdb1/size":           "16775168\n",
-		"sys/block/sdb/sdb1/ro":             "0\n",
+		"sys/block/loop0/size":         "387072\n",
+		"sys/block/loop0/ro":           "1\n",
+		"sys/block/ram0/size":          "8192\n",
+		"sys/block/ram0/ro":            "0\n",
+		"sys/block/sr0/size":           "501760\n",
+		"sys/block/sr0/ro":             "1\n",
+		"sys/block/sda/size":           "33554432\n", // 16 GiB (512-byte sectors)
+		"sys/block/sda/ro":             "0\n",
+		"sys/block/sda/device/model":   "QEMU HARDDISK   \n",
+		"sys/block/sda/sda1/partition": "1\n",
+		"sys/block/sda/sda1/size":      "1048576\n", // 512 MiB
+		"sys/block/sda/sda1/ro":        "0\n",
+		"sys/block/sda/sda2/partition": "2\n",
+		"sys/block/sda/sda2/size":      "32501760\n", // ~15.5 GiB
+		"sys/block/sda/sda2/ro":        "0\n",
+		"sys/block/sdb/size":           "16777216\n", // 8 GiB live USB
+		"sys/block/sdb/ro":             "0\n",
+		"sys/block/sdb/sdb1/partition": "1\n",
+		"sys/block/sdb/sdb1/size":      "16775168\n",
+		"sys/block/sdb/sdb1/ro":        "0\n",
 		"proc/mounts": "/dev/sr0 /lib/live/mount/medium iso9660 ro 0 0\n" +
 			"/dev/sdb1 /run/live/medium vfat ro 0 0\n" +
 			"/dev/loop0 /lib/live/mount/rootfs/filesystem.squashfs squashfs ro 0 0\n",
@@ -1625,24 +1625,24 @@ func TestDetectStorageFromSysfsAndAlpineWheelSudoers(t *testing.T) {
 		t.Fatalf("DetectStorageFromSysfs: %v", err)
 	}
 	if len(disks) != 1 || disks[0].Path != "/dev/sda" || disks[0].Model != "QEMU HARDDISK" {
-		t.Fatalf("atteso solo /dev/sda (QEMU HARDDISK) tra i dischi installabili via sysfs, ottenuti: %+v", disks)
+		t.Fatalf("expected only /dev/sda (QEMU HARDDISK) among installable disks via sysfs, got: %+v", disks)
 	}
 	roots := CandidateRootPartitions(parts)
 	if len(roots) != 1 || roots[0].Path != "/dev/sda2" {
-		t.Fatalf("attesa /dev/sda2 come partizione root candidata via sysfs, ottenute: %+v", roots)
+		t.Fatalf("expected /dev/sda2 as candidate root partition via sysfs, got: %+v", roots)
 	}
 
-	// 2. Verifica che CleanLiveArtifacts su Alpine abiliti %wheel in /etc/sudoers.d/10-installer
-	// e :wheel in /etc/doas.d/wheel.conf quando i file di pacchetto hanno %wheel commentato
+	// 2. Verify that CleanLiveArtifacts on Alpine enables %wheel in /etc/sudoers.d/10-installer
+	// and :wheel in /etc/doas.d/wheel.conf when default package files leave %wheel commented out
 	alpTarget := t.TempDir()
 	writeTree(t, alpTarget, map[string]string{
-		"etc/group":              "root:x:0:root\nwheel:x:10:root,artisan\nartisan:x:1000:\n",
-		"etc/sudoers":            "root ALL=(ALL:ALL) ALL\n# %wheel ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n",
-		"etc/sudoers.d/wheel":    "# %wheel ALL=(ALL:ALL) ALL\n# %wheel ALL=(ALL:ALL) NOPASSWD: ALL\n",
-		"etc/sudoers.d/99-live":  "live ALL=(ALL) NOPASSWD:ALL\n%wheel ALL=(ALL) NOPASSWD:ALL\n",
+		"etc/group":               "root:x:0:root\nwheel:x:10:root,artisan\nartisan:x:1000:\n",
+		"etc/sudoers":             "root ALL=(ALL:ALL) ALL\n# %wheel ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n",
+		"etc/sudoers.d/wheel":     "# %wheel ALL=(ALL:ALL) ALL\n# %wheel ALL=(ALL:ALL) NOPASSWD: ALL\n",
+		"etc/sudoers.d/99-live":   "live ALL=(ALL) NOPASSWD:ALL\n%wheel ALL=(ALL) NOPASSWD:ALL\n",
 		"etc/doas.d/99-live.conf": "permit nopass live\npermit nopass :wheel\n",
-		"usr/bin/sudo":           "#!/bin/sh\n",
-		"usr/bin/doas":           "#!/bin/sh\n",
+		"usr/bin/sudo":            "#!/bin/sh\n",
+		"usr/bin/doas":            "#!/bin/sh\n",
 	})
 	_ = os.Chmod(filepath.Join(alpTarget, "usr/bin/sudo"), 0755)
 	_ = os.Chmod(filepath.Join(alpTarget, "usr/bin/doas"), 0755)
@@ -1653,11 +1653,11 @@ func TestDetectStorageFromSysfsAndAlpineWheelSudoers(t *testing.T) {
 
 	sudoDropin, err := os.ReadFile(filepath.Join(alpTarget, "etc/sudoers.d/10-installer"))
 	if err != nil || !strings.Contains(string(sudoDropin), "%wheel ALL=(ALL:ALL) ALL") {
-		t.Fatalf("etc/sudoers.d/10-installer mancante o privo di %%wheel: %q (%v)", string(sudoDropin), err)
+		t.Fatalf("etc/sudoers.d/10-installer missing or lacking %%wheel: %q (%v)", string(sudoDropin), err)
 	}
 	doasDropin, err := os.ReadFile(filepath.Join(alpTarget, "etc/doas.d/wheel.conf"))
 	if err != nil || !strings.Contains(string(doasDropin), "permit persist :wheel") {
-		t.Fatalf("etc/doas.d/wheel.conf mancante o privo di :wheel: %q (%v)", string(doasDropin), err)
+		t.Fatalf("etc/doas.d/wheel.conf missing or lacking :wheel: %q (%v)", string(doasDropin), err)
 	}
 }
 
@@ -1665,9 +1665,9 @@ func TestStepKeyboardAlpineNeverInvokesSetupKeymap(t *testing.T) {
 	targetRoot := t.TempDir()
 
 	for rel, content := range map[string]string{
-		// Se setup-keymap venisse invocato (o peggio tentasse chroot), questo file non basta a fermarlo,
-		// ma non montando /proc e /dev c.chroot fallirebbe o tenterebbe mount privilegiati: verifichiamo
-		// che stepKeyboard completi istantaneamente in Go puro senza mai eseguire setup-keymap.
+		// If setup-keymap were invoked (or tried to chroot), without mounting /proc and /dev c.chroot
+		// would fail or attempt privileged mounts: verify stepKeyboard completes immediately in pure Go
+		// without ever executing setup-keymap.
 		"usr/sbin/setup-keymap":                    "#!/bin/sh\nwhile true; do :; done\n",
 		"etc/init.d/loadkmap":                      "#!/sbin/openrc-run\n",
 		"etc/conf.d/loadkmap":                      "# Comment\nKEYMAP=/etc/keymap/us.bmap.gz\n",
@@ -1707,7 +1707,7 @@ func TestStepKeyboardAlpineNeverInvokesSetupKeymap(t *testing.T) {
 		t.Fatalf("stepLocale(alpine /etc/zoneinfo): %v", err)
 	}
 	if linkDest, lErr := os.Readlink(filepath.Join(targetRoot, "etc/localtime")); lErr != nil || linkDest != "/etc/zoneinfo/Europe/Rome" {
-		t.Fatalf("etc/localtime = %q (%v), atteso /etc/zoneinfo/Europe/Rome", linkDest, lErr)
+		t.Fatalf("etc/localtime = %q (%v), expected /etc/zoneinfo/Europe/Rome", linkDest, lErr)
 	}
 
 	if err := stepKeyboard(ctx); err != nil {
@@ -1716,19 +1716,19 @@ func TestStepKeyboardAlpineNeverInvokesSetupKeymap(t *testing.T) {
 
 	copiedBmap, err := os.ReadFile(filepath.Join(targetRoot, "etc/keymap/it-winkeys.bmap.gz"))
 	if err != nil || string(copiedBmap) != "BMAP_IT_WINKEYS" {
-		t.Fatalf("mappa /etc/keymap/it-winkeys.bmap.gz non copiata correttamente: %q (%v)", string(copiedBmap), err)
+		t.Fatalf("/etc/keymap/it-winkeys.bmap.gz was not copied properly: %q (%v)", string(copiedBmap), err)
 	}
 
 	loadkmapConf, err := os.ReadFile(filepath.Join(targetRoot, "etc/conf.d/loadkmap"))
 	if err != nil || !strings.Contains(string(loadkmapConf), "KEYMAP=/etc/keymap/it-winkeys.bmap.gz") {
-		t.Fatalf("etc/conf.d/loadkmap non aggiornato: %q (%v)", string(loadkmapConf), err)
+		t.Fatalf("etc/conf.d/loadkmap was not updated: %q (%v)", string(loadkmapConf), err)
 	}
 
 	if bootLink, lErr := os.Readlink(filepath.Join(targetRoot, "etc/runlevels/boot/loadkmap")); lErr != nil || bootLink != "/etc/init.d/loadkmap" {
-		t.Fatalf("symlink /etc/runlevels/boot/loadkmap mancante o errato: %q (%v)", bootLink, lErr)
+		t.Fatalf("/etc/runlevels/boot/loadkmap symlink missing or invalid: %q (%v)", bootLink, lErr)
 	}
 
 	if l, v := parseAlpineLoadkmapConfig(string(loadkmapConf)); l != "it" || v != "winkeys" {
-		t.Fatalf("parseAlpineLoadkmapConfig = (%q, %q), atteso (it, winkeys)", l, v)
+		t.Fatalf("parseAlpineLoadkmapConfig = (%q, %q), expected (it, winkeys)", l, v)
 	}
 }

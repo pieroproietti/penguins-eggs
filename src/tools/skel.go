@@ -11,11 +11,11 @@ import (
 	"strings"
 )
 
-// SyncSkel rigenera /etc/skel partendo dalle configurazioni desktop dell'utente indicato
-// (o di SUDO_USER), sanitizzando segnalibri, history, credenziali di rete e portachiavi.
+// SyncSkel regenerates /etc/skel from the desktop configurations of the specified user
+// (or SUDO_USER), sanitizing bookmarks, history, network credentials, and keyrings.
 func SyncSkel(targetUser string, out io.Writer) error {
 	if os.Geteuid() != 0 {
-		return fmt.Errorf("tools skel richiede privilegi di root (esegui con sudo)")
+		return fmt.Errorf("tools skel requires root privileges (run with sudo)")
 	}
 
 	srcUser := strings.TrimSpace(targetUser)
@@ -23,7 +23,7 @@ func SyncSkel(targetUser string, out io.Writer) error {
 		srcUser = strings.TrimSpace(os.Getenv("SUDO_USER"))
 	}
 	if srcUser == "" || srcUser == "root" {
-		return fmt.Errorf("impossibile determinare l'utente sorgente: esegui tramite sudo da un utente desktop oppure passa --user <nome>")
+		return fmt.Errorf("cannot determine source user: run via sudo from a desktop user or pass --user <name>")
 	}
 
 	userHome := filepath.Join("/home", srcUser)
@@ -31,10 +31,10 @@ func SyncSkel(targetUser string, out io.Writer) error {
 		userHome = u.HomeDir
 	}
 	if st, err := os.Stat(userHome); err != nil || !st.IsDir() {
-		return fmt.Errorf("la home dell'utente %q non esiste: %s", srcUser, userHome)
+		return fmt.Errorf("home directory for user %q does not exist: %s", srcUser, userHome)
 	}
 
-	fmt.Fprintf(out, "==> Rigenerazione /etc/skel dalle configurazioni di %s (%s)...\n", srcUser, userHome)
+	fmt.Fprintf(out, "==> Regenerating /etc/skel from %s's configuration (%s)...\n", srcUser, userHome)
 	_ = os.RemoveAll("/etc/skel")
 	if err := os.MkdirAll("/etc/skel", 0755); err != nil {
 		return err
@@ -74,8 +74,8 @@ func SyncSkel(targetUser string, out io.Writer) error {
 		copyIntoDirIfExists(filepath.Join(userHome, extra), "/etc/skel", out)
 	}
 
-	// Sanitizzazione dati personali e credenziali
-	fmt.Fprintln(out, "==> Sanitizzazione dati personali e permessi root:root su /etc/skel...")
+	// Sanitize personal data and credentials
+	fmt.Fprintln(out, "==> Sanitizing personal data and setting root:root ownership on /etc/skel...")
 	for _, sensitive := range []string{
 		"/etc/skel/.config/user-dirs.dirs",
 		"/etc/skel/.config/user-dirs.locale",
@@ -104,7 +104,7 @@ func SyncSkel(targetUser string, out io.Writer) error {
 		return nil
 	})
 
-	fmt.Fprintln(out, "==> /etc/skel aggiornato con successo.")
+	fmt.Fprintln(out, "==> /etc/skel updated successfully.")
 	return nil
 }
 
@@ -125,7 +125,7 @@ func copyIntoDirIfExists(src string, destDir string, out io.Writer) {
 	if err != nil {
 		return
 	}
-	fmt.Fprintf(out, "  -> Copia: %s\n", src)
+	fmt.Fprintf(out, "  -> Copying: %s\n", src)
 	if rsync, lookErr := exec.LookPath("rsync"); lookErr == nil {
 		_ = exec.Command(rsync, "-a", src, destDir+"/").Run()
 		return

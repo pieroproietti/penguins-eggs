@@ -9,20 +9,20 @@ import (
 	"strings"
 )
 
-// GenerateGrub40 ispeziona una qualsiasi ISO Linux (tramite bsdtar o xorriso),
-// estrae kernel, initrd e parametri di boot loopback (incluso calcolo subvolume Btrfs),
-// e stampa oppure inietta il blocco in /etc/grub.d/40_custom.
+// GenerateGrub40 inspects any Linux ISO (via bsdtar or xorriso),
+// extracts kernel, initrd, and loopback boot parameters (including Btrfs subvolume resolution),
+// and prints or injects the menu entry block into /etc/grub.d/40_custom.
 func GenerateGrub40(isoPath string, appVersion string, write bool, out io.Writer) error {
 	absPath, err := filepath.Abs(isoPath)
 	if err != nil {
-		return fmt.Errorf("percorso ISO non valido: %w", err)
+		return fmt.Errorf("invalid ISO path: %w", err)
 	}
 	info, err := os.Stat(absPath)
 	if err != nil {
-		return fmt.Errorf("impossibile accedere a %s: %w", absPath, err)
+		return fmt.Errorf("cannot access %s: %w", absPath, err)
 	}
 	if info.IsDir() {
-		return fmt.Errorf("%s è una directory, atteso un file .iso", absPath)
+		return fmt.Errorf("%s is a directory, expected an .iso file", absPath)
 	}
 
 	var sizeStr string
@@ -38,7 +38,7 @@ func GenerateGrub40(isoPath string, appVersion string, write bool, out io.Writer
 
 	if _, err1 := os.Stat("/boot/grub"); os.IsNotExist(err1) {
 		if _, err2 := os.Stat("/boot/grub2"); os.IsNotExist(err2) {
-			fmt.Fprintln(out, "Avviso: /boot/grub e /boot/grub2 non trovati su questo host (la voce generata funziona su macchine gestite da GRUB).")
+			fmt.Fprintln(out, "Warning: /boot/grub and /boot/grub2 were not found on this host (the generated entry works on GRUB-managed machines).")
 		}
 	}
 
@@ -93,7 +93,7 @@ menuentry "penguins-eggs: %s" --class isoboot {
 
 	if write {
 		if os.Geteuid() != 0 {
-			return fmt.Errorf("--write richiede privilegi di root (esegui con sudo)")
+			return fmt.Errorf("--write requires root privileges (run with sudo)")
 		}
 		const targetFile = "/etc/grub.d/40_custom"
 		contentBytes, readErr := os.ReadFile(targetFile)
@@ -113,17 +113,17 @@ menuentry "penguins-eggs: %s" --class isoboot {
 
 		content = strings.TrimSpace(content) + "\n\n" + grubEntry + "\n"
 		if err := os.WriteFile(targetFile, []byte(content), 0755); err != nil {
-			return fmt.Errorf("scrittura %s fallita: %w", targetFile, err)
+			return fmt.Errorf("failed to write %s: %w", targetFile, err)
 		}
-		fmt.Fprintf(out, "==> Voce GRUB per '%s' salvata in %s.\n", isoName, targetFile)
-		fmt.Fprintf(out, "==> Applica le modifiche con: %s\n", updateCmd)
+		fmt.Fprintf(out, "==> GRUB entry for '%s' saved to %s.\n", isoName, targetFile)
+		fmt.Fprintf(out, "==> Apply changes with: %s\n", updateCmd)
 		return nil
 	}
 
 	if appVersion == "" {
 		appVersion = "devel"
 	}
-	fmt.Fprintf(out, "# penguins-eggs %s\n# Aggiungi a /etc/grub.d/40_custom oppure riesegui con '--write'.\n# Aggiorna GRUB con: '%s'\n# File: %s (%s)\n\n%s\n",
+	fmt.Fprintf(out, "# penguins-eggs %s\n# Add to /etc/grub.d/40_custom or re-run with '--write'.\n# Update GRUB with: '%s'\n# File: %s (%s)\n\n%s\n",
 		appVersion, updateCmd, isoName, sizeStr, grubEntry)
 	return nil
 }
@@ -200,7 +200,7 @@ func parseIsoBootConfig(configText string) (kernel, initrd, params string) {
 					if !strings.HasPrefix(k, "/") {
 						k = "/" + k
 					}
-					// Ignora moduli syslinux .c32 (es. vesamenu.c32)
+					// Ignore syslinux .c32 modules (e.g. vesamenu.c32)
 					if !strings.HasSuffix(strings.ToLower(k), ".c32") {
 						kernel = k
 						if len(fields) > 2 {

@@ -12,16 +12,16 @@ import (
 	"penguins-eggs/src/sys"
 )
 
-// PrerequisitesPlan descrive il gestore pacchetti rilevato e gli eventuali pacchetti
-// mancanti necessari per completare una rimasterizzazione ISO sul sistema target.
+// PrerequisitesPlan describes the detected package manager and any missing
+// packages required to complete an ISO remaster on the target system.
 type PrerequisitesPlan struct {
 	PkgManager      detect.PackageManager
 	MissingPackages []string
 }
 
-// CheckPrerequisites ispeziona rootDir verificando l'effettiva presenza su disco
-// dei binari di build (mksquashfs, xorriso, mkfs.vfat, mtools), degli hook initramfs live
-// e dei bootloader BIOS/UEFI, traducendo solo ciò che manca nei nomi pacchetto nativi.
+// CheckPrerequisites inspects rootDir to verify the actual presence on disk
+// of build binaries (mksquashfs, xorriso, mkfs.vfat, mtools), live initramfs hooks,
+// and BIOS/UEFI bootloaders, mapping only what is missing to native package names.
 func CheckPrerequisites(rootDir string, goarch string) (*PrerequisitesPlan, error) {
 	if rootDir == "" {
 		rootDir = "/"
@@ -51,7 +51,7 @@ func CheckPrerequisites(rootDir string, goarch string) (*PrerequisitesPlan, erro
 		}
 	}
 
-	// 1. Binari universali di compressione e creazione ISO/FAT
+	// 1. Universal compression and ISO/FAT creation binaries
 	if !hasSystemBinary(rootDir, "mksquashfs") {
 		if pkgMgr.Name() == "zypper" {
 			addPkg("squashfs")
@@ -76,10 +76,10 @@ func CheckPrerequisites(rootDir string, goarch string) (*PrerequisitesPlan, erro
 		addPkg("mtools")
 	}
 
-	// 2. Hook / moduli Initramfs Live
+	// 2. Live Initramfs hooks / modules
 	addPkg(missingInitramfsPackages(rootDir, pkgMgr.Name())...)
 
-	// 3. Bootloader UEFI e BIOS (richiesti solo se non è già presente penguins-bootloaders né i file nativi host)
+	// 3. UEFI and BIOS bootloaders (required only if neither penguins-bootloaders nor native host files are present)
 	if !hasBundledBootloaders(rootDir) {
 		if !hasUsableUEFI(rootDir, goarch) {
 			addPkg(missingUEFIPackages(pkgMgr.Name(), goarch)...)
@@ -89,9 +89,9 @@ func CheckPrerequisites(rootDir string, goarch string) (*PrerequisitesPlan, erro
 		}
 	}
 
-	// 4. Su Alpine Linux (apk / BusyBox) i tool di partizionamento, formattazione, gestione
-	// utenti e moduli GRUB per la successiva installazione su disco (krill) non fanno parte
-	// di busybox base: ne verifichiamo la presenza effettiva su disco.
+	// 4. On Alpine Linux (apk / BusyBox), partitioning, formatting, user management tools,
+	// and GRUB modules for subsequent disk installation (krill) are not part of base
+	// BusyBox: verify their actual presence on disk.
 	if pkgMgr.Name() == "apk" {
 		if !hasNonBusyboxBinary(rootDir, "lsblk") {
 			addPkg("lsblk")
@@ -131,8 +131,8 @@ func CheckPrerequisites(rootDir string, goarch string) (*PrerequisitesPlan, erro
 	}, nil
 }
 
-// CheckCryptedPrerequisites estende CheckPrerequisites aggiungendo i pacchetti richiesti
-// dalla modalità --crypted (BELL / LUKS2 live container su Debian/Devuan: cryptsetup, cryptsetup-initramfs, e2fsprogs).
+// CheckCryptedPrerequisites extends CheckPrerequisites by adding the packages required
+// for --crypted mode (BELL / LUKS2 live container on Debian/Devuan: cryptsetup, cryptsetup-initramfs, e2fsprogs).
 func CheckCryptedPrerequisites(rootDir string, goarch string) (*PrerequisitesPlan, error) {
 	plan, err := CheckPrerequisites(rootDir, goarch)
 	if err != nil {
@@ -166,7 +166,7 @@ func CheckCryptedPrerequisites(rootDir string, goarch string) (*PrerequisitesPla
 	return plan, nil
 }
 
-// EnsurePrerequisitesForMode verifica (ed eventualmente installa) i prerequisiti per la modalità scelta.
+// EnsurePrerequisitesForMode checks (and optionally installs) prerequisites for the selected mode.
 func EnsurePrerequisitesForMode(goarch string, mode sys.RemasterMode, assumeYes bool, dryRun bool, in io.Reader, out io.Writer) error {
 	var (
 		plan *PrerequisitesPlan
@@ -183,10 +183,10 @@ func EnsurePrerequisitesForMode(goarch string, mode sys.RemasterMode, assumeYes 
 	return runEnsurePlan(plan, assumeYes, dryRun, in, out)
 }
 
-// EnsurePrerequisites verifica i prerequisiti su "/" e, se manca qualcosa:
-// - con dryRun=true: stampa l'elenco senza installare nulla;
-// - con assumeYes=true: installa direttamente tramite il PackageManager rilevato;
-// - altrimenti: mostra l'elenco e chiede conferma interattiva [S/n] su in/out.
+// EnsurePrerequisites checks prerequisites on "/" and, if anything is missing:
+// - with dryRun=true: prints the list without installing anything;
+// - with assumeYes=true: installs directly via the detected PackageManager;
+// - otherwise: displays the list and prompts for interactive confirmation [Y/n] on in/out.
 func EnsurePrerequisites(goarch string, assumeYes bool, dryRun bool, in io.Reader, out io.Writer) error {
 	plan, err := CheckPrerequisites("/", goarch)
 	if err != nil {
@@ -202,33 +202,33 @@ func runEnsurePlan(plan *PrerequisitesPlan, assumeYes bool, dryRun bool, in io.R
 
 	pkgList := strings.Join(plan.MissingPackages, ", ")
 	if dryRun {
-		fmt.Fprintf(out, "[dry-run] Pacchetti mancanti (%s): %s\n", plan.PkgManager.Name(), pkgList)
+		fmt.Fprintf(out, "[dry-run] Missing packages (%s): %s\n", plan.PkgManager.Name(), pkgList)
 		return nil
 	}
 
 	if os.Geteuid() != 0 {
-		return fmt.Errorf("mancano i pacchetti [%s]: riesegui con sudo per installarli tramite %s", pkgList, plan.PkgManager.Name())
+		return fmt.Errorf("missing packages [%s]: re-run with sudo to install them via %s", pkgList, plan.PkgManager.Name())
 	}
 
 	if !assumeYes {
-		fmt.Fprintf(out, "Pacchetti mancanti rilevati (%s): %s\n", plan.PkgManager.Name(), pkgList)
-		fmt.Fprintf(out, "Installarli ora automaticamente? [S/n]: ")
+		fmt.Fprintf(out, "Missing packages detected (%s): %s\n", plan.PkgManager.Name(), pkgList)
+		fmt.Fprintf(out, "Install them automatically now? [Y/n]: ")
 
 		reader := bufio.NewReader(in)
 		line, readErr := reader.ReadString('\n')
 		if readErr != nil && len(strings.TrimSpace(line)) == 0 {
-			return fmt.Errorf("input non interattivo: passa il flag -y per autorizzare l'installazione automatica di [%s]", pkgList)
+			return fmt.Errorf("non-interactive input: pass the -y flag to authorize automatic installation of [%s]", pkgList)
 		}
 		ans := strings.ToLower(strings.TrimSpace(line))
 		if ans != "" && ans != "s" && ans != "si" && ans != "sì" && ans != "y" && ans != "yes" {
-			return fmt.Errorf("installazione prerequisiti annullata dall'utente")
+			return fmt.Errorf("prerequisite installation canceled by user")
 		}
 	} else {
-		fmt.Fprintf(out, "==> Installazione automatica prerequisiti (%s): %s\n", plan.PkgManager.Name(), pkgList)
+		fmt.Fprintf(out, "==> Automatically installing prerequisites (%s): %s\n", plan.PkgManager.Name(), pkgList)
 	}
 
 	if err := plan.PkgManager.Install("/", plan.MissingPackages...); err != nil {
-		return fmt.Errorf("installazione prerequisiti tramite %s fallita: %w", plan.PkgManager.Name(), err)
+		return fmt.Errorf("prerequisite installation via %s failed: %w", plan.PkgManager.Name(), err)
 	}
 	return nil
 }
@@ -236,9 +236,9 @@ func runEnsurePlan(plan *PrerequisitesPlan, assumeYes bool, dryRun bool, in io.R
 func missingInitramfsPackages(rootDir, pkgMgrName string) []string {
 	osRel := sys.ReadOSRelease(rootDir)
 
-	// Su Arch/Manjaro e derivate basate su mkinitcpio (escluse quelle basate su dracut come
-	// Garuda, EndeavourOS o sistemi Arch con dracut-hook), verifichiamo esplicitamente la presenza
-	// degli hook mkinitcpio live anche se sul sistema fosse presente 'dracut' come dipendenza collaterale.
+	// On mkinitcpio-based Arch/Manjaro and derivatives (excluding dracut-based ones such as
+	// Garuda, EndeavourOS, or Arch systems with dracut-hook), explicitly verify the presence
+	// of live mkinitcpio hooks even if 'dracut' happens to be installed as an incidental dependency.
 	if pkgMgrName == "pacman" && hasSystemBinary(rootDir, "mkinitcpio") && !detect.IsDracutSystem(rootDir) && !osRel.HasToken("garuda", "endeavouros") {
 		if osRel.HasToken("manjaro", "biglinux", "bigcommunity") {
 			if !(&detect.MisoDriver{}).Detect(rootDir) {
@@ -254,19 +254,19 @@ func missingInitramfsPackages(rootDir, pkgMgrName string) []string {
 
 	initDrv, err := detect.DetectInitramfsDriver(rootDir, detect.DefaultInitramfsDrivers())
 	if err == nil {
-		// Attenzione: su Fedora/openSUSE/Garuda il binario 'dracut' è sempre presente,
-		// ma il modulo 'dmsquash-live' può risiedere nel pacchetto separato 'dracut-live'.
+		// Note: on Fedora/openSUSE/Garuda the 'dracut' binary is always present,
+		// whereas the 'dmsquash-live' module may live in a separate 'dracut-live' package.
 		if initDrv.Name() == "dracut" && !hasDracutLiveModule(rootDir) {
 			if pkgMgrName == "dnf" {
 				return []string{"dracut-live"}
 			}
 			return []string{"dracut"}
 		}
-		// Su openKylin Detect scatta via /etc/os-release: OpenKylinDriver usa boot=live (/live),
-		// quindi servono esplicitamente live-boot + live-boot-initramfs-tools (non basta casper) e busybox-initramfs.
-		// Attenzione: su openKylin/Ubuntu busybox-static fornisce /bin/busybox e "Provides: busybox"
-		// ma NON include l'hook per initramfs-tools (senza busybox-initramfs mkinitramfs ripiega su klibc-utils
-		// privo di tail/grep/sed/tr, facendo fallire live-boot con "Unable to find a medium containing a live file system").
+		// On openKylin, Detect triggers via /etc/os-release: OpenKylinDriver uses boot=live (/live),
+		// so live-boot + live-boot-initramfs-tools (casper alone is insufficient) and busybox-initramfs are explicitly required.
+		// Note: on openKylin/Ubuntu, busybox-static provides /bin/busybox and "Provides: busybox",
+		// but does NOT include the initramfs-tools hook (without busybox-initramfs, mkinitramfs falls back to klibc-utils,
+		// which lacks tail/grep/sed/tr and causes live-boot to fail with "Unable to find a medium containing a live file system").
 		if initDrv.Name() == "openkylin" {
 			var kylinMissing []string
 			if !hasLiveBootScript(rootDir) {
@@ -286,8 +286,8 @@ func missingInitramfsPackages(rootDir, pkgMgrName string) []string {
 		return nil
 	}
 
-	// Nessun hook initramfs live ancora presente (macchina vergine):
-	// consultiamo /etc/os-release per scegliere il pacchetto live nativo della distro.
+	// No live initramfs hook present yet (virgin system):
+	// consult /etc/os-release to choose the distro's native live package.
 	switch pkgMgrName {
 	case "apt":
 		if osRel.HasToken("ubuntu") {
@@ -358,7 +358,7 @@ func missingBIOSPackages(pkgMgrName string) []string {
 	case "apk":
 		return []string{"syslinux", "grub-bios"}
 	}
-	// Su Fedora recente isolinux non è sempre presente o si usa pure-UEFI
+	// On recent Fedora releases, isolinux is not always available or pure-UEFI is used
 	return nil
 }
 
@@ -439,12 +439,12 @@ func hasLiveBootScript(rootDir string) bool {
 	return false
 }
 
-// hasInitramfsBusybox verifica che busybox sia effettivamente agganciato a initramfs-tools
-// (binario dedicato in lib/initramfs-tools o hook/conf-hook zz-busybox*).
-// NON deve mai accettare il solo /bin/busybox o /usr/bin/busybox di sistema: su openKylin e Ubuntu
-// il pacchetto preinstallato busybox-static fornisce /bin/busybox (e soddisfa "Provides: busybox"
-// per live-boot-initramfs-tools) ma è privo degli hook initramfs-tools, lasciando l'initrd con il
-// solo klibc-utils (senza tail, grep, sed, tr, awk) che impedisce a live-boot di trovare la ISO.
+// hasInitramfsBusybox verifies that busybox is actually wired into initramfs-tools
+// (dedicated binary in lib/initramfs-tools or zz-busybox* hook/conf-hook).
+// It MUST NEVER accept the system's /bin/busybox or /usr/bin/busybox alone: on openKylin and Ubuntu,
+// the preinstalled busybox-static package provides /bin/busybox (satisfying "Provides: busybox"
+// for live-boot-initramfs-tools) without initramfs-tools hooks, leaving the initrd with only
+// klibc-utils (lacking tail, grep, sed, tr, awk), which prevents live-boot from finding the ISO.
 func hasInitramfsBusybox(rootDir string) bool {
 	for _, rel := range []string{
 		"usr/lib/initramfs-tools/bin/busybox",
@@ -470,9 +470,9 @@ func hasSystemBinary(rootDir, name string) bool {
 	return false
 }
 
-// hasNonBusyboxBinary verifica che il comando esista come binario autonomo (es. pacchetti apk
-// "lsblk", "blkid", "dosfstools" con supporto completo a -J / -s / FAT12-16) e non sia soltanto
-// un applet minimale symlinkato a /bin/busybox.
+// hasNonBusyboxBinary verifies that the command exists as a standalone binary (e.g., apk packages
+// "lsblk", "blkid", "dosfstools" with full support for -J / -s / FAT12-16) and is not merely
+// a minimal applet symlinked to /bin/busybox.
 func hasNonBusyboxBinary(rootDir, name string) bool {
 	for _, dir := range []string{"usr/local/sbin", "usr/local/bin", "usr/sbin", "usr/bin", "sbin", "bin"} {
 		cand := filepath.Join(rootDir, dir, name)

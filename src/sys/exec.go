@@ -15,21 +15,21 @@ import (
 
 const SafeSystemPath = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-// FileExists controlla se un file o eseguibile esiste relativo a rootDir.
+// FileExists checks whether a non-directory file or executable exists relative to rootDir.
 func FileExists(rootDir, relPath string) bool {
 	fullPath := filepath.Join(rootDir, relPath)
 	info, err := os.Stat(fullPath)
 	return err == nil && !info.IsDir()
 }
 
-// RegularFileExists controlla se path esiste ed è un file regolare.
+// RegularFileExists checks whether path exists and is a regular file.
 func RegularFileExists(path string) bool {
 	st, err := os.Stat(path)
 	return err == nil && st.Mode().IsRegular()
 }
 
-// BuildCmd prepara un exec.Cmd diretto (se rootDir è "/") oppure tramite chroot,
-// garantendo che /usr/sbin e /sbin siano sempre nel PATH (fondamentale su Debian).
+// BuildCmd prepares an exec.Cmd directly (when rootDir is "/") or via chroot,
+// ensuring /usr/sbin and /sbin are always in PATH (essential on Debian).
 func BuildCmd(rootDir string, name string, args ...string) *exec.Cmd {
 	var cmd *exec.Cmd
 	if rootDir == "" || rootDir == "/" {
@@ -46,8 +46,8 @@ func BuildCmd(rootDir string, name string, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// RunCmd esegue un comando direttamente (se rootDir è "/") oppure tramite chroot,
-// allegando l'output diagnostico (stdout/stderr) in caso di errore.
+// RunCmd executes a command directly (when rootDir is "/") or via chroot,
+// attaching diagnostic output (stdout/stderr) on error.
 func RunCmd(rootDir string, name string, args ...string) error {
 	out, err := BuildCmd(rootDir, name, args...).CombinedOutput()
 	if err != nil {
@@ -60,13 +60,13 @@ func RunCmd(rootDir string, name string, args ...string) error {
 	return nil
 }
 
-// RunCmdOutput esegue un comando e restituisce lo stdout.
+// RunCmdOutput executes a command and returns its stdout.
 func RunCmdOutput(rootDir string, name string, args ...string) ([]byte, error) {
 	return BuildCmd(rootDir, name, args...).Output()
 }
 
-// LinuxUnameArch converte l'architettura Go (GOARCH) nel nome restituito da `uname -m`
-// usato dagli hook runtime archiso e miso (es. /arch/x86_64/airootfs.sfs).
+// LinuxUnameArch converts a Go architecture (GOARCH) into the `uname -m` name
+// expected by archiso and miso runtime hooks (e.g., /arch/x86_64/airootfs.sfs).
 func LinuxUnameArch(goarch string) string {
 	switch goarch {
 	case "amd64":
@@ -80,7 +80,7 @@ func LinuxUnameArch(goarch string) string {
 	}
 }
 
-// CopyFileStreaming copia src in dst in streaming tramite io.Copy creando le directory intermedie.
+// CopyFileStreaming streams src to dst via io.Copy, creating any intermediate directories.
 func CopyFileStreaming(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
 		return err
@@ -103,15 +103,15 @@ func CopyFileStreaming(src, dst string) error {
 	return out.Close()
 }
 
-// KernelInfo descrive il kernel individuato nel filesystem target.
+// KernelInfo describes the kernel detected in the target filesystem.
 type KernelInfo struct {
-	Version     string // Es. "6.12.57+deb13-amd64"
-	VmlinuzPath string // Percorso completo all'immagine kernel (vmlinuz)
+	Version     string // e.g., "6.12.57+deb13-amd64"
+	VmlinuzPath string // Full path to the kernel image (vmlinuz)
 }
 
-// DetectKernel individua la versione del kernel e il relativo file vmlinuz dentro rootDir.
-// Preferisce il kernel attualmente in esecuzione (uname -r) se i suoi moduli sono presenti
-// in rootDir, altrimenti seleziona la versione più recente installata in lib/modules.
+// DetectKernel locates the kernel version and its corresponding vmlinuz file inside rootDir.
+// It prefers the currently running kernel (uname -r) if its modules exist in rootDir;
+// otherwise it selects the newest version installed under lib/modules.
 func DetectKernel(rootDir string) (*KernelInfo, error) {
 	if rootDir == "" {
 		rootDir = "/"
@@ -125,7 +125,7 @@ func DetectKernel(rootDir string) (*KernelInfo, error) {
 	} else {
 		versions := listInstalledModuleVersions(rootDir)
 		if len(versions) == 0 {
-			return nil, fmt.Errorf("kernel: nessuna directory moduli trovata in %s/lib/modules", rootDir)
+			return nil, fmt.Errorf("kernel: no module directories found in %s/lib/modules", rootDir)
 		}
 		kver = versions[len(versions)-1]
 	}
@@ -199,8 +199,8 @@ func findVmlinuzForVersion(rootDir, kver string) (string, error) {
 		filepath.Join(rootDir, "usr/lib/modules", kver, "vmlinuz"),
 		filepath.Join(rootDir, "lib/modules", kver, "vmlinuz"),
 	}
-	// Su Alpine Linux i moduli risiedono in /lib/modules/<ver>-<rel>-<flavor> (es. 6.12.13-0-lts)
-	// mentre il kernel in /boot è nominato per flavor (/boot/vmlinuz-lts, /boot/vmlinuz-virt).
+	// On Alpine Linux, modules live in /lib/modules/<ver>-<rel>-<flavor> (e.g., 6.12.13-0-lts)
+	// while the kernel in /boot is named by flavor (/boot/vmlinuz-lts, /boot/vmlinuz-virt).
 	if dash := strings.LastIndexByte(kver, '-'); dash > 0 && dash+1 < len(kver) {
 		flavor := kver[dash+1:]
 		candidates = append(candidates, filepath.Join(rootDir, "boot", "vmlinuz-"+flavor))
@@ -217,7 +217,7 @@ func findVmlinuzForVersion(rootDir, kver string) (string, error) {
 		}
 	}
 
-	// Fallback: qualsiasi vmlinuz-* in /boot
+	// Fallback: any vmlinuz-* in /boot
 	matches, _ := filepath.Glob(filepath.Join(rootDir, "boot", "vmlinuz-*"))
 	sort.Strings(matches)
 	for i := len(matches) - 1; i >= 0; i-- {
@@ -226,12 +226,12 @@ func findVmlinuzForVersion(rootDir, kver string) (string, error) {
 		}
 	}
 
-	return "", fmt.Errorf("kernel: immagine vmlinuz non trovata in %s per versione %s", rootDir, kver)
+	return "", fmt.Errorf("kernel: vmlinuz image not found in %s for version %s", rootDir, kver)
 }
 
-// DetectEmbeddedEFIVendorFile ispeziona un binario GRUB EFI firmato/monolitico alla ricerca
-// del prefisso hardcoded "/EFI/<vendor>" (es. "debian", "ubuntu", "openkylin", "kylin").
-// Restituisce "" se non trova alcun prefisso vendor specifico o se è "BOOT".
+// DetectEmbeddedEFIVendorFile inspects a signed/monolithic GRUB EFI binary for a
+// hardcoded "/EFI/<vendor>" prefix (e.g., "debian", "ubuntu", "openkylin", "kylin").
+// Returns "" if no specific vendor prefix is found or if it is "BOOT".
 func DetectEmbeddedEFIVendorFile(efiPath string) string {
 	raw, err := os.ReadFile(efiPath)
 	if err != nil {
@@ -240,7 +240,7 @@ func DetectEmbeddedEFIVendorFile(efiPath string) string {
 	return DetectEmbeddedEFIVendor(raw)
 }
 
-// DetectEmbeddedEFIVendor estrae il nome della directory vendor da stringhe C-terminate "/EFI/<vendor>\x00".
+// DetectEmbeddedEFIVendor extracts the vendor directory name from null-terminated "/EFI/<vendor>\x00" strings.
 func DetectEmbeddedEFIVendor(raw []byte) string {
 	const needle = "/EFI/"
 	data := string(raw)
@@ -273,9 +273,9 @@ func DetectEmbeddedEFIVendor(raw []byte) string {
 
 const cryptAlphabet = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
-// HashShadowPassword genera un hash compatibile /etc/shadow ($6$ SHA-512 crypt)
-// usando esclusivamente la standard library di Go (zero CGO, zero dipendenze esterne).
-// Se password inizia già con "$", viene restituita invariata come hash precalcolato.
+// HashShadowPassword generates an /etc/shadow-compatible hash ($6$ SHA-512 crypt)
+// using only the Go standard library (zero CGO, zero external dependencies).
+// If password already starts with "$", it is returned unchanged as a precomputed hash.
 func HashShadowPassword(password string) (string, error) {
 	if strings.HasPrefix(password, "$") {
 		return password, nil
@@ -290,7 +290,7 @@ func HashShadowPassword(password string) (string, error) {
 func randomCryptSalt(length int) (string, error) {
 	buf := make([]byte, length)
 	if _, err := rand.Read(buf); err != nil {
-		return "", fmt.Errorf("generazione salt casuale: %w", err)
+		return "", fmt.Errorf("generate random salt: %w", err)
 	}
 	out := make([]byte, length)
 	for i, b := range buf {
@@ -299,7 +299,7 @@ func randomCryptSalt(length int) (string, error) {
 	return string(out), nil
 }
 
-// CryptSHA512 implementa la specifica glibc "$6$" (Ulrich Drepper, 5000 round).
+// CryptSHA512 implements the glibc "$6$" specification (Ulrich Drepper, 5000 rounds).
 func CryptSHA512(password, salt string) string {
 	salt = strings.TrimPrefix(salt, "$6$")
 	if idx := strings.IndexByte(salt, '$'); idx >= 0 {
@@ -342,7 +342,7 @@ func CryptSHA512(password, salt string) string {
 	}
 	sumA := hA.Sum(nil)
 
-	// Sequenza P di lunghezza keyLen derivata da DP = SHA512(key * keyLen)
+	// Sequence P of length keyLen derived from DP = SHA512(key * keyLen)
 	hDP := sha512.New()
 	for i := 0; i < keyLen; i++ {
 		hDP.Write(keyBytes)
@@ -356,7 +356,7 @@ func CryptSHA512(password, salt string) string {
 		seqP = append(seqP, sumDP[:rem]...)
 	}
 
-	// Sequenza S di lunghezza saltLen derivata da DS = SHA512(salt * (16 + sumA[0]))
+	// Sequence S of length saltLen derived from DS = SHA512(salt * (16 + sumA[0]))
 	hDS := sha512.New()
 	roundsDS := 16 + int(sumA[0])
 	for i := 0; i < roundsDS; i++ {
@@ -371,7 +371,7 @@ func CryptSHA512(password, salt string) string {
 		seqS = append(seqS, sumDS[:rem]...)
 	}
 
-	// 5000 round di stretching
+	// 5000 stretching rounds
 	cur := sumA
 	for i := 0; i < 5000; i++ {
 		hC := sha512.New()

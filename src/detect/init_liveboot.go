@@ -28,7 +28,7 @@ func (l *LiveBootDriver) Detect(rootDir string) bool {
 func (l *LiveBootDriver) Build(rootDir string, kernelVersion string, outputPath string) error {
 	cleanup, err := prepareInitramfsToolsConfig(rootDir)
 	if err != nil {
-		return fmt.Errorf("preparazione initramfs-tools: %w", err)
+		return fmt.Errorf("prepare initramfs-tools: %w", err)
 	}
 	defer cleanup()
 
@@ -36,23 +36,23 @@ func (l *LiveBootDriver) Build(rootDir string, kernelVersion string, outputPath 
 		return err
 	}
 
-	// Su Debian con live-tools installato, /usr/sbin/update-initramfs è spesso
-	// un wrapper (live-update-initramfs) che ignora la rigenerazione in chroot.
-	// Invocare direttamente mkinitramfs verso un file dedicato è deterministico
-	// e non altera l'initrd dell'host copiato in /boot.
+	// On Debian with live-tools installed, /usr/sbin/update-initramfs is often
+	// a wrapper (live-update-initramfs) that skips regeneration inside a chroot.
+	// Invoking mkinitramfs directly into a dedicated file is deterministic
+	// and avoids altering the host initrd copied into /boot.
 	if sys.FileExists(rootDir, "usr/sbin/mkinitramfs") || sys.FileExists(rootDir, "sbin/mkinitramfs") {
 		relTmp := filepath.Join("boot", "eggs-initrd.img")
 		hostTmp := filepath.Join(rootDir, relTmp)
 		return buildViaMkinitramfs(rootDir, kernelVersion, relTmp, hostTmp, outputPath, "live-boot")
 	}
 
-	// Fallback su update-initramfs (creando /.live-build per sbloccare eventuale live-tools)
+	// Fall back to update-initramfs (creating /.live-build to unblock live-tools if present)
 	marker := filepath.Join(rootDir, ".live-build")
 	_ = os.WriteFile(marker, nil, 0644)
 	defer os.Remove(marker)
 
 	if err := sys.RunCmd(rootDir, "update-initramfs", "-c", "-k", kernelVersion); err != nil {
-		return fmt.Errorf("errore update-initramfs su live-boot (%s): %w", kernelVersion, err)
+		return fmt.Errorf("update-initramfs failed on live-boot (%s): %w", kernelVersion, err)
 	}
 	srcInitrd := filepath.Join(rootDir, "boot", "initrd.img-"+kernelVersion)
 	return sys.CopyFileStreaming(srcInitrd, outputPath)
@@ -75,15 +75,15 @@ func buildViaMkinitramfs(rootDir, kernelVersion, relTmp, hostTmp, outputPath, dr
 	defer os.Remove(hostTmp)
 
 	if err := execInitramfsCmd(rootDir, "mkinitramfs", "-o", "/"+filepath.ToSlash(relTmp), kernelVersion); err != nil {
-		return fmt.Errorf("errore mkinitramfs su %s (%s): %w", driverLabel, kernelVersion, err)
+		return fmt.Errorf("mkinitramfs failed on %s (%s): %w", driverLabel, kernelVersion, err)
 	}
 	return sys.CopyFileStreaming(hostTmp, outputPath)
 }
 
-// prepareInitramfsToolsConfig assicura i moduli essenziali per boot da ISO/VM,
-// forza MODULES=most + BUSYBOX=y tramite un drop-in temporaneo (così mkinitramfs non
-// eredita MODULES=dep dell'host né ripiega silenziosamente su klibc-utils senza grep/tail)
-// e disabilita il resume da swap dell'host (che bloccherebbe il boot per 90s).
+// prepareInitramfsToolsConfig ensures essential modules for ISO/VM booting,
+// forces MODULES=most + BUSYBOX=y via a temporary drop-in (so mkinitramfs neither
+// inherits the host's MODULES=dep nor silently falls back to klibc-utils lacking grep/tail),
+// and disables resume from host swap (which would stall boot for 90s).
 func prepareInitramfsToolsConfig(rootDir string) (func(), error) {
 	initDir := filepath.Join(rootDir, "etc", "initramfs-tools")
 	confD := filepath.Join(initDir, "conf.d")
@@ -91,12 +91,12 @@ func prepareInitramfsToolsConfig(rootDir string) (func(), error) {
 		return nil, err
 	}
 
-	// Disabilita attesa UUID swap host
+	// Disable waiting for host swap UUID
 	if err := os.WriteFile(filepath.Join(confD, "resume"), []byte("RESUME=none\n"), 0644); err != nil {
 		return nil, err
 	}
 
-	// Drop-in temporaneo rimosso a fine build dell'initrd live (non inquina lo SquashFS)
+	// Temporary drop-in removed after building the live initrd (does not pollute SquashFS)
 	liveDropin := filepath.Join(confD, "zz-eggs-live")
 	liveConf := "# Temporary penguins-eggs live initramfs overrides\nMODULES=most\nBUSYBOX=y\nRESUME=none\n"
 	if err := os.WriteFile(liveDropin, []byte(liveConf), 0644); err != nil {
@@ -106,7 +106,7 @@ func prepareInitramfsToolsConfig(rootDir string) (func(), error) {
 		_ = os.Remove(liveDropin)
 	}
 
-	// Assicura moduli storage virtuale, lettori ottici/loop e filesystem live
+	// Ensure virtual storage, optical/loop device, and live filesystem modules
 	modulesPath := filepath.Join(initDir, "modules")
 	existing, _ := os.ReadFile(modulesPath)
 	lines := strings.Split(string(existing), "\n")

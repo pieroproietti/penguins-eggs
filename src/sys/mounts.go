@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-// RemasterMode definisce la modalità di preparazione della live.
+// RemasterMode defines the live preparation mode.
 type RemasterMode string
 
 const (
@@ -31,16 +31,16 @@ const (
 	ebusyRetryWait = 100 * time.Millisecond
 )
 
-// BootstrapOptions configura la creazione dell'ambiente chroot in OverlayFS.
+// BootstrapOptions configures creation of the OverlayFS chroot environment.
 type BootstrapOptions struct {
-	WorkDir  string       // Es. "/home/eggs"
+	WorkDir  string       // e.g., "/home/eggs"
 	Mode     RemasterMode // standard, clone, crypted
-	UseTmpfs bool         // Monta tmpfs su liveroot/tmp (disabilitabile in container/CI ristretti)
+	UseTmpfs bool         // Mounts tmpfs on liveroot/tmp (can be disabled in restricted containers/CI)
 }
 
-// BootstrapLiveRoot costruisce la vista isolata del filesystem host dentro <WorkDir>/liveroot
-// usando bind-mount sola lettura/privati e OverlayFS scrivibili su /usr e /var.
-// In caso di errore intermedio avvia automaticamente EternitDecontaminate su WorkDir.
+// BootstrapLiveRoot builds an isolated view of the host filesystem inside <WorkDir>/liveroot
+// using read-only/private bind mounts and writable OverlayFS mounts on /usr and /var.
+// On any intermediate error, it automatically triggers EternitDecontaminate on WorkDir.
 func BootstrapLiveRoot(opts BootstrapOptions) (liveRoot string, err error) {
 	cleanWorkDir, err := ValidateWorkDir(opts.WorkDir)
 	if err != nil {
@@ -53,8 +53,8 @@ func BootstrapLiveRoot(opts BootstrapOptions) (liveRoot string, err error) {
 	liveRoot = filepath.Join(cleanWorkDir, "liveroot")
 	overlayDir := filepath.Join(cleanWorkDir, ".overlay")
 
-	// Paracadute automatico: se un qualsiasi passaggio del bootstrap fallisce,
-	// Eternit smonta subito tutto ciò che è stato agganciato fino a quel punto.
+	// Automatic fail-safe: if any bootstrap step fails,
+	// Eternit immediately unmounts everything attached up to that point.
 	defer func() {
 		if err != nil {
 			_ = EternitDecontaminate(cleanWorkDir)
@@ -68,12 +68,12 @@ func BootstrapLiveRoot(opts BootstrapOptions) (liveRoot string, err error) {
 		filepath.Join(overlayDir, "workdir"),
 	} {
 		if err := os.MkdirAll(dir, 0755); err != nil {
-			return "", fmt.Errorf("creazione directory %s: %w", dir, err)
+			return "", fmt.Errorf("create directory %s: %w", dir, err)
 		}
 	}
 
-	// 1. Self-bind di liveroot + MS_PRIVATE (necessario es. a pacman CheckSpace in chroot
-	//    senza propagare mount sull'host).
+	// 1. Self-bind liveroot + MS_PRIVATE (needed e.g. for pacman CheckSpace in chroot
+	//    without propagating mounts back to the host).
 	if err := ensureBindMount(liveRoot, liveRoot); err != nil {
 		return "", fmt.Errorf("self-bind liveroot: %w", err)
 	}
@@ -81,31 +81,31 @@ func BootstrapLiveRoot(opts BootstrapOptions) (liveRoot string, err error) {
 		return "", fmt.Errorf("make-private liveroot: %w", err)
 	}
 
-	// 2. Copie fisiche modificabili (/etc, /boot e link kernel in /)
+	// 2. Mutable physical copies (/etc, /boot, and kernel links in /)
 	for _, dirName := range []string{"etc", "boot"} {
 		src := filepath.Join("/", dirName)
 		dst := filepath.Join(liveRoot, dirName)
 		if err := CopyTreePreserving(src, dst); err != nil {
-			return "", fmt.Errorf("copia fisica %s: %w", src, err)
+			return "", fmt.Errorf("physical copy %s: %w", src, err)
 		}
 	}
 	for _, kLink := range []string{"vmlinuz", "initrd.img", "vmlinuz.old", "initrd.img.old"} {
 		src := filepath.Join("/", kLink)
 		if _, statErr := os.Lstat(src); statErr == nil {
 			if err := copyEntryPreserving(src, filepath.Join(liveRoot, kLink)); err != nil {
-				return "", fmt.Errorf("copia link kernel %s: %w", src, err)
+				return "", fmt.Errorf("copy kernel link %s: %w", src, err)
 			}
 		}
 	}
 
-	// 3. Symlink usrmerge o bind-mount di sistema
+	// 3. Usrmerge symlinks or system bind mounts
 	for _, entry := range []string{"bin", "sbin", "lib", "lib64", "opt", "root", "srv"} {
 		src := filepath.Join("/", entry)
 		dst := filepath.Join(liveRoot, entry)
 
 		info, statErr := os.Lstat(src)
 		if statErr != nil {
-			continue // Directory opzionale non presente sull'host (es. /lib64 su alcune distro)
+			continue // Optional directory absent on the host (e.g., /lib64 on some distros)
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			target, err := os.Readlink(src)
@@ -126,8 +126,8 @@ func BootstrapLiveRoot(opts BootstrapOptions) (liveRoot string, err error) {
 		}
 	}
 
-	// 4. Bind-mount di /home in sola lettura e MS_SLAVE (solo clone / crypted)
-	//    Evita mount-bomb quando WorkDir stesso risiede dentro /home (es. /home/eggs).
+	// 4. Read-only and MS_SLAVE bind mount of /home (clone / crypted only)
+	//    Prevents mount bombs when WorkDir itself resides under /home (e.g., /home/eggs).
 	if opts.Mode == ModeClone || opts.Mode == ModeCrypted {
 		homeDst := filepath.Join(liveRoot, "home")
 		if err := os.MkdirAll(homeDst, 0755); err != nil {
@@ -150,7 +150,7 @@ func BootstrapLiveRoot(opts BootstrapOptions) (liveRoot string, err error) {
 		}
 	}
 
-	// 5. OverlayFS scrivibili per /usr e /var
+	// 5. Writable OverlayFS mounts for /usr and /var
 	for _, ovl := range []string{"usr", "var"} {
 		lower := filepath.Join(overlayDir, "lowerdir", ovl)
 		upper := filepath.Join(overlayDir, "upperdir", ovl)
@@ -177,7 +177,7 @@ func BootstrapLiveRoot(opts BootstrapOptions) (liveRoot string, err error) {
 		}
 	}
 
-	// 6. Filesystem virtuali del kernel (/proc, /sys, /dev, /run)
+	// 6. Virtual kernel filesystems (/proc, /sys, /dev, /run)
 	if err := ensureTypedMount("proc", filepath.Join(liveRoot, "proc"), "proc", 0, ""); err != nil {
 		return "", err
 	}
@@ -191,7 +191,7 @@ func BootstrapLiveRoot(opts BootstrapOptions) (liveRoot string, err error) {
 		return "", err
 	}
 
-	// 7. /tmp (directory sticky 1777 + tmpfs opzionale)
+	// 7. /tmp (sticky 1777 directory + optional tmpfs)
 	tmpDst := filepath.Join(liveRoot, "tmp")
 	if err := os.MkdirAll(tmpDst, 0777); err != nil {
 		return "", err
@@ -240,7 +240,7 @@ func ensureTypedMount(source, target, fstype string, flags uintptr, data string)
 	return syscall.Mount(source, target, fstype, flags, data)
 }
 
-// CopyTreePreserving copia ricorsivamente una directory preservando symlink, permessi e uid/gid.
+// CopyTreePreserving recursively copies a directory while preserving symlinks, permissions, and uid/gid.
 func CopyTreePreserving(srcDir, dstDir string) error {
 	return filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -251,7 +251,7 @@ func CopyTreePreserving(srcDir, dstDir string) error {
 			return err
 		}
 		target := filepath.Join(dstDir, rel)
-		// Non copiare il contenuto della partizione ESP montata dell'host (/boot/efi)
+		// Do not copy the contents of the host's mounted ESP partition (/boot/efi)
 		if path == "/boot/efi" && d.IsDir() {
 			if err := os.MkdirAll(target, 0755); err != nil {
 				return err
@@ -325,29 +325,29 @@ func copyEntryPreserving(src, dst string) error {
 		return nil
 
 	default:
-		// Ignora socket, FIFO o device node eventualmente presenti in /etc
+		// Ignore sockets, FIFOs, or device nodes that might exist under /etc
 		return nil
 	}
 }
 
-// ValidateWorkDir normalizza workDir e rifiuta percorsi vuoti o pericolosi (come "/").
+// ValidateWorkDir normalizes workDir and rejects empty or dangerous paths (such as "/").
 func ValidateWorkDir(workDir string) (string, error) {
 	trimmed := strings.TrimSpace(workDir)
 	if trimmed == "" {
-		return "", errors.New("eternit: workDir vuoto")
+		return "", errors.New("eternit: empty workDir")
 	}
 	clean := filepath.Clean(trimmed)
 	if !filepath.IsAbs(clean) {
-		return "", fmt.Errorf("eternit: workDir deve essere un percorso assoluto: %q", workDir)
+		return "", fmt.Errorf("eternit: workDir must be an absolute path: %q", workDir)
 	}
 	if clean == "/" {
-		return "", errors.New("eternit: rifiutato smontaggio su root host '/'")
+		return "", errors.New("eternit: refusing to unmount host root '/'")
 	}
 	return clean, nil
 }
 
-// unescapeMountPath decodifica le sequenze ottali usate dal kernel in /proc/mounts
-// (es. \040 per spazio, \011 per tab, \012 per newline, \134 per backslash).
+// unescapeMountPath decodes octal escape sequences used by the kernel in /proc/mounts
+// (e.g., \040 for space, \011 for tab, \012 for newline, \134 for backslash).
 func unescapeMountPath(raw string) string {
 	if !strings.ContainsRune(raw, '\\') {
 		return raw
@@ -368,15 +368,15 @@ func unescapeMountPath(raw string) string {
 	return b.String()
 }
 
-// isUnderWorkDir verifica che mountPath coincida con cleanWorkDir o sia un suo sottopercorso,
-// evitando falsi positivi di prefisso (es. /home/eggs NON deve toccare /home/eggs-backup).
+// isUnderWorkDir checks whether mountPath equals cleanWorkDir or is a subpath under it,
+// avoiding false prefix matches (e.g., /home/eggs MUST NOT touch /home/eggs-backup).
 func isUnderWorkDir(mountPath, cleanWorkDir string) bool {
 	return mountPath == cleanWorkDir || strings.HasPrefix(mountPath, cleanWorkDir+"/")
 }
 
-// parseWorkDirMounts estrae da un reader in formato /proc/mounts tutti i mount point
-// appartenenti a cleanWorkDir, ordinati dal più profondo al più superficiale.
-// A parità di profondità (es. self-bind multipli sullo stesso path), rispetta l'ordine LIFO.
+// parseWorkDirMounts extracts from a /proc/mounts-formatted reader all mount points
+// belonging to cleanWorkDir, ordered from deepest to shallowest.
+// For equal path depth (e.g., multiple self-binds on the same path), it preserves LIFO order.
 func parseWorkDirMounts(r io.Reader, cleanWorkDir string) ([]string, error) {
 	type indexedMount struct {
 		path  string
@@ -398,14 +398,14 @@ func parseWorkDirMounts(r io.Reader, cleanWorkDir string) ([]string, error) {
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("eternit: errore lettura mount table: %w", err)
+		return nil, fmt.Errorf("eternit: failed reading mount table: %w", err)
 	}
 
 	sort.Slice(found, func(i, j int) bool {
 		if len(found[i].path) != len(found[j].path) {
 			return len(found[i].path) > len(found[j].path)
 		}
-		// LIFO per mount sovrapposti sullo stesso identico percorso
+		// LIFO for stacked mounts on the exact same path
 		return found[i].order > found[j].order
 	})
 
@@ -416,8 +416,8 @@ func parseWorkDirMounts(r io.Reader, cleanWorkDir string) ([]string, error) {
 	return result, nil
 }
 
-// FindWorkDirMounts legge /proc/mounts e restituisce la lista ordinata bottom-up
-// dei mount point ancorati a workDir.
+// FindWorkDirMounts reads /proc/mounts and returns the bottom-up ordered list
+// of mount points rooted under workDir.
 func FindWorkDirMounts(workDir string) ([]string, error) {
 	cleanWorkDir, err := ValidateWorkDir(workDir)
 	if err != nil {
@@ -426,14 +426,14 @@ func FindWorkDirMounts(workDir string) ([]string, error) {
 
 	f, err := os.Open("/proc/mounts")
 	if err != nil {
-		return nil, fmt.Errorf("eternit: impossibile aprire /proc/mounts: %w", err)
+		return nil, fmt.Errorf("eternit: failed opening /proc/mounts: %w", err)
 	}
 	defer f.Close()
 
 	return parseWorkDirMounts(f, cleanWorkDir)
 }
 
-// IsMountPoint verifica se targetPath risulta attualmente montato in /proc/mounts.
+// IsMountPoint checks whether targetPath is currently listed as mounted in /proc/mounts.
 func IsMountPoint(targetPath string) (bool, error) {
 	cleanTarget := filepath.Clean(targetPath)
 	f, err := os.Open("/proc/mounts")
@@ -455,14 +455,14 @@ func IsMountPoint(targetPath string) (bool, error) {
 	return false, scanner.Err()
 }
 
-// umountPath smonta un singolo percorso con retry bloccante su EBUSY e fallback lazy MNT_DETACH.
+// umountPath unmounts a single path with blocking retries on EBUSY and a lazy MNT_DETACH fallback.
 func umountPath(path string) error {
 	err := syscall.Unmount(path, 0)
 	if err == nil {
 		return nil
 	}
 	if !errors.Is(err, syscall.EBUSY) {
-		// Se già smontato nel frattempo (EINVAL / ENOENT), non è un errore bloccante
+		// If already unmounted in the meantime (EINVAL / ENOENT), treat as non-fatal
 		if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOENT) {
 			return nil
 		}
@@ -483,7 +483,7 @@ func umountPath(path string) error {
 		}
 	}
 
-	fmt.Fprintf(os.Stderr, "[eternit] %s ancora occupato dopo %d tentativi, forzo lazy detach (MNT_DETACH)\n", path, ebusyRetries)
+	fmt.Fprintf(os.Stderr, "[eternit] %s still busy after %d attempts, forcing lazy detach (MNT_DETACH)\n", path, ebusyRetries)
 	if err := syscall.Unmount(path, syscall.MNT_DETACH); err != nil {
 		if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOENT) {
 			return nil
@@ -493,8 +493,8 @@ func umountPath(path string) error {
 	return nil
 }
 
-// EternitDecontaminate smonta in sicurezza dal basso verso l'alto tutti i mount point
-// presenti sotto workDir e sincronizza i buffer del kernel.
+// EternitDecontaminate safely unmounts bottom-up all mount points
+// under workDir and flushes kernel buffers.
 func EternitDecontaminate(workDir string) error {
 	cleanWorkDir, err := ValidateWorkDir(workDir)
 	if err != nil {
@@ -510,12 +510,12 @@ func EternitDecontaminate(workDir string) error {
 		return nil
 	}
 
-	fmt.Fprintf(os.Stderr, "[eternit] Decontaminazione avviata su %s (%d mount attivi)\n", cleanWorkDir, len(mounts))
+	fmt.Fprintf(os.Stderr, "[eternit] Decontamination started on %s (%d active mounts)\n", cleanWorkDir, len(mounts))
 
 	var errs []error
 	for _, mp := range mounts {
 		if err := umountPath(mp); err != nil {
-			fmt.Fprintf(os.Stderr, "[eternit] ERRORE su %s: %v\n", mp, err)
+			fmt.Fprintf(os.Stderr, "[eternit] ERROR on %s: %v\n", mp, err)
 			errs = append(errs, err)
 		}
 	}
@@ -523,16 +523,16 @@ func EternitDecontaminate(workDir string) error {
 	syscall.Sync()
 
 	if len(errs) > 0 {
-		return fmt.Errorf("eternit: decontaminazione incompleta per %s (%d errori)", cleanWorkDir, len(errs))
+		return fmt.Errorf("eternit: incomplete decontamination for %s (%d errors)", cleanWorkDir, len(errs))
 	}
 
-	fmt.Fprintf(os.Stderr, "[eternit] Area messa in sicurezza: %s\n", cleanWorkDir)
+	fmt.Fprintf(os.Stderr, "[eternit] Workspace secured: %s\n", cleanWorkDir)
 	return nil
 }
 
-// EternitGuard intercetta i segnali di interruzione (SIGINT, SIGTERM, SIGHUP)
-// e garantisce che EternitDecontaminate venga eseguita una sola volta sia su
-// uscita normale/errore/panic (tramite defer Close()) sia su kill/Ctrl+C.
+// EternitGuard intercepts termination signals (SIGINT, SIGTERM, SIGHUP)
+// and guarantees that EternitDecontaminate runs once on either
+// normal/error/panic exit (via defer Close()) or kill/Ctrl+C.
 type EternitGuard struct {
 	workDir string
 	sigCh   chan os.Signal
@@ -542,8 +542,8 @@ type EternitGuard struct {
 	lastErr error
 }
 
-// StartEternitGuard attiva immediatamente la sentinella sui segnali per workDir.
-// Uso tipico:
+// StartEternitGuard immediately activates the signal guard for workDir.
+// Typical usage:
 //
 //	guard, err := sys.StartEternitGuard(workDir)
 //	if err != nil { return err }
@@ -565,9 +565,9 @@ func StartEternitGuard(workDir string) (*EternitGuard, error) {
 	go func() {
 		select {
 		case sig := <-g.sigCh:
-			fmt.Fprintf(os.Stderr, "\n[eternit] Ricevuto segnale %v: avvio smontaggio di emergenza su %s...\n", sig, g.workDir)
+			fmt.Fprintf(os.Stderr, "\n[eternit] Received signal %v: starting emergency unmount on %s...\n", sig, g.workDir)
 			_ = g.teardown()
-			// Termina con exit code convenzionale 128 + signal
+			// Exit with conventional code 128 + signal
 			code := 130
 			if s, ok := sig.(syscall.Signal); ok {
 				code = 128 + int(s)
@@ -593,7 +593,7 @@ func (g *EternitGuard) teardown() error {
 	return g.lastErr
 }
 
-// Close disarma il listener dei segnali ed esegue la decontaminazione finale (idempotente).
+// Close disarms the signal listener and performs final decontamination (idempotent).
 func (g *EternitGuard) Close() error {
 	return g.teardown()
 }

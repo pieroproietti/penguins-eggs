@@ -13,12 +13,12 @@ import (
 	"syscall"
 )
 
-// ClientConfigTarget descrive un file JSON di configurazione client MCP supportato.
+// ClientConfigTarget describes a supported MCP client JSON configuration file.
 type ClientConfigTarget struct {
 	Name         string
 	RelativePath string
-	ServersKey   string // Default: "mcpServers" (es. "context_servers" per Zed)
-	UseZedSchema bool   // Zed richiede {"command": {"path": ..., "args": [...]}}
+	ServersKey   string // Default: "mcpServers" (e.g. "context_servers" for Zed)
+	UseZedSchema bool   // Zed expects {"command": {"path": ..., "args": [...]}}
 }
 
 func (t ClientConfigTarget) serversKey() string {
@@ -55,8 +55,8 @@ var defaultClientTargets = []ClientConfigTarget{
 
 const mcpSudoersPath = "/etc/sudoers.d/penguins-eggs-mcp"
 
-// buildSudoersContent genera il contenuto di /etc/sudoers.d/penguins-eggs-mcp
-// deduplicando i percorsi standard ed escludendo binari temporanei (es. /tmp/go-build*) o non sicuri.
+// buildSudoersContent generates the contents of /etc/sudoers.d/penguins-eggs-mcp,
+// deduplicating standard paths and excluding temporary (e.g. /tmp/go-build*) or unsafe binaries.
 func buildSudoersContent(extraBins ...string) string {
 	candidates := []string{
 		"/usr/bin/eggs",
@@ -99,14 +99,14 @@ func isSafeSudoersBinaryPath(p string) bool {
 	return true
 }
 
-// ensureAntigravityConfigDir assicura che ~/.gemini/config esista (con ownership corretta),
-// così Antigravity IDE e Antigravity CLI rilevano subito mcp_config.json.
+// ensureAntigravityConfigDir ensures that ~/.gemini/config exists (with proper ownership),
+// so Antigravity IDE and Antigravity CLI immediately detect mcp_config.json.
 func ensureAntigravityConfigDir(homeDir string, isPrimaryUser bool, uid, gid int) {
 	geminiDir := filepath.Join(homeDir, ".gemini")
 	geminiExisted := true
 	if _, err := os.Stat(geminiDir); os.IsNotExist(err) {
 		if !isPrimaryUser {
-			// Per /root secondario, crea config solo se /root/.gemini esiste già.
+			// For secondary /root, only create config if /root/.gemini already exists.
 			return
 		}
 		geminiExisted = false
@@ -131,19 +131,19 @@ func ensureAntigravityConfigDir(homeDir string, isPrimaryUser bool, uid, gid int
 	}
 }
 
-// Enable configura la regola sudoers NOPASSWD e registra il server MCP nei client AI rilevati.
+// Enable configures the NOPASSWD sudoers rule and registers the MCP server in detected AI clients.
 func Enable(out io.Writer) error {
 	if os.Geteuid() != 0 {
-		return fmt.Errorf("mcp enable richiede privilegi di root (esegui: sudo eggs mcp enable)")
+		return fmt.Errorf("mcp enable requires root privileges (run: sudo eggs mcp enable)")
 	}
 
 	eggsBin := ResolveEggsBinaryPath()
 	chefBin := ResolveChefBinaryPath()
 	sudoersContent := buildSudoersContent(eggsBin, chefBin)
 	if err := os.WriteFile(mcpSudoersPath, []byte(sudoersContent), 0440); err != nil {
-		return fmt.Errorf("scrittura %s fallita: %w", mcpSudoersPath, err)
+		return fmt.Errorf("failed to write %s: %w", mcpSudoersPath, err)
 	}
-	fmt.Fprintf(out, "==> Regola sudoers creata: %s\n", mcpSudoersPath)
+	fmt.Fprintf(out, "==> Created sudoers rule: %s\n", mcpSudoersPath)
 
 	targetUser, targetHome, uid, gid := detectTargetUserHome()
 
@@ -162,32 +162,32 @@ func Enable(out io.Writer) error {
 			if st, err := os.Stat(filepath.Dir(filePath)); err == nil && st.IsDir() {
 				ok, uErr := upsertClientMCPNodeWithKey(filePath, target.serversKey(), target.buildNode(eggsBin))
 				if uErr != nil {
-					fmt.Fprintf(out, "==> Saltato %s (%s): %v (file esistente preservato)\n", target.Name, filePath, uErr)
+					fmt.Fprintf(out, "==> Skipped %s (%s): %v (existing file preserved)\n", target.Name, filePath, uErr)
 					continue
 				}
 				if ok {
 					if isPrimary && uid != 0 {
 						_ = os.Chown(filePath, uid, gid)
 					}
-					fmt.Fprintf(out, "==> Configurato MCP in %s (%s)\n", target.Name, filePath)
+					fmt.Fprintf(out, "==> Configured MCP in %s (%s)\n", target.Name, filePath)
 					configured++
 				}
 			}
 		}
 	}
 
-	fmt.Fprintf(out, "==> MCP penguins-eggs abilitato per %s (%d client aggiornati).\n", targetUser, configured)
+	fmt.Fprintf(out, "==> penguins-eggs MCP enabled for %s (%d client(s) updated).\n", targetUser, configured)
 	return nil
 }
 
-// Disable rimuove la regola sudoers e il nodo penguins-eggs dai file JSON dei client.
+// Disable removes the sudoers rule and the penguins-eggs entry from client JSON files.
 func Disable(out io.Writer) error {
 	if os.Geteuid() != 0 {
-		return fmt.Errorf("mcp disable richiede privilegi di root (esegui: sudo eggs mcp disable)")
+		return fmt.Errorf("mcp disable requires root privileges (run: sudo eggs mcp disable)")
 	}
 
 	if err := os.Remove(mcpSudoersPath); err == nil {
-		fmt.Fprintf(out, "==> Rimossa regola sudoers: %s\n", mcpSudoersPath)
+		fmt.Fprintf(out, "==> Removed sudoers rule: %s\n", mcpSudoersPath)
 	}
 
 	_, targetHome, uid, gid := detectTargetUserHome()
@@ -203,18 +203,18 @@ func Disable(out io.Writer) error {
 				if homeDir == targetHome && uid != 0 {
 					_ = os.Chown(filePath, uid, gid)
 				}
-				fmt.Fprintf(out, "==> Rimosso MCP da %s (%s)\n", target.Name, filePath)
+				fmt.Fprintf(out, "==> Removed MCP from %s (%s)\n", target.Name, filePath)
 			}
 		}
 	}
 
-	fmt.Fprintln(out, "==> MCP penguins-eggs disabilitato.")
+	fmt.Fprintln(out, "==> penguins-eggs MCP disabled.")
 	return nil
 }
 
-// Status stampa lo stato di sudoers, configurazioni client e processi daemon `eggs mcp start`.
+// Status prints the status of sudoers, client configurations, and running `eggs mcp start` daemon processes.
 func Status(out io.Writer) error {
-	fmt.Fprintln(out, "=== Stato MCP penguins-eggs ===")
+	fmt.Fprintln(out, "=== penguins-eggs MCP Status ===")
 	if _, err := os.Stat(mcpSudoersPath); err == nil {
 		fmt.Fprintf(out, "Sudoers:          ENABLED (%s)\n", mcpSudoersPath)
 	} else {
@@ -242,17 +242,17 @@ func Status(out io.Writer) error {
 	return nil
 }
 
-// Stop invia SIGTERM a tutti i processi `eggs mcp start` attivi.
+// Stop sends SIGTERM to all active `eggs mcp start` processes.
 func Stop(out io.Writer) error {
 	pids := findRunningMCPPids()
 	if len(pids) == 0 {
-		fmt.Fprintln(out, "Nessun processo 'eggs mcp start' attivo.")
+		fmt.Fprintln(out, "No active 'eggs mcp start' process found.")
 		return nil
 	}
 	for _, pid := range pids {
 		if proc, err := os.FindProcess(pid); err == nil {
 			_ = proc.Signal(syscall.SIGTERM)
-			fmt.Fprintf(out, "==> Inviato SIGTERM al server MCP (PID %d)\n", pid)
+			fmt.Fprintf(out, "==> Sent SIGTERM to MCP server (PID %d)\n", pid)
 		}
 	}
 	return nil
@@ -280,9 +280,9 @@ func upsertClientMCPNode(filePath string, node map[string]interface{}) bool {
 	return err == nil && ok
 }
 
-// upsertClientMCPNodeWithKey aggiorna o inserisce il server "penguins-eggs" sotto la chiave serversKey.
-// Se il file esiste già ed è non vuoto ma non è JSON standard valido (es. JSONC con commenti //),
-// restituisce errore senza MAI sovrascrivere il file dell'utente.
+// upsertClientMCPNodeWithKey inserts or updates the "penguins-eggs" server under serversKey.
+// If the file already exists and is non-empty but not valid standard JSON (e.g. JSONC with // comments),
+// it returns an error without EVER overwriting the user's file.
 func upsertClientMCPNodeWithKey(filePath, serversKey string, node map[string]interface{}) (bool, error) {
 	if serversKey == "" {
 		serversKey = "mcpServers"
@@ -292,7 +292,7 @@ func upsertClientMCPNodeWithKey(filePath, serversKey string, node map[string]int
 		trimmed := bytes.TrimSpace(content)
 		if len(trimmed) > 0 {
 			if jErr := json.Unmarshal(trimmed, &dataMap); jErr != nil {
-				return false, fmt.Errorf("JSON non standard o con commenti (%w)", jErr)
+				return false, fmt.Errorf("non-standard JSON or contains comments (%w)", jErr)
 			}
 		}
 	} else if !os.IsNotExist(err) {
@@ -301,7 +301,7 @@ func upsertClientMCPNodeWithKey(filePath, serversKey string, node map[string]int
 
 	if existing, exists := dataMap[serversKey]; exists && existing != nil {
 		if _, ok := existing.(map[string]interface{}); !ok {
-			return false, fmt.Errorf("chiave %q esistente ma non oggetto JSON", serversKey)
+			return false, fmt.Errorf("key %q exists but is not a JSON object", serversKey)
 		}
 	}
 
@@ -379,7 +379,7 @@ func hasClientMCPNodeWithKey(filePath, serversKey string) bool {
 	return exists
 }
 
-// findRunningMCPPids ispeziona /proc/<pid>/cmdline in Go puro senza dipendere da pgrep.
+// findRunningMCPPids inspects /proc/<pid>/cmdline in pure Go without relying on pgrep.
 func findRunningMCPPids() []int {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {

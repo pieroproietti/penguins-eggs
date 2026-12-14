@@ -10,8 +10,8 @@ import (
 )
 
 func runSysinstall(args []string) int {
-	// Consente il sottocomando motore sia prima dei flag (`eggs sysinstall krill --unattended`)
-	// sia dopo i flag (`eggs sysinstall --unattended krill`), usando solo `flag` della stdlib.
+	// Allow the engine subcommand either before flags (`eggs sysinstall krill --unattended`)
+	// or after flags (`eggs sysinstall --unattended krill`), using only stdlib `flag`.
 	positionalEngine := ""
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		switch strings.ToLower(args[0]) {
@@ -23,40 +23,40 @@ func runSysinstall(args []string) int {
 
 	fs := flag.NewFlagSet("sysinstall", flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Println("Uso:")
-		fmt.Println("  sudo eggs sysinstall [auto|calamares|krill] [opzioni]")
-		fmt.Println("\nInstalla il sistema live su disco fisso:")
-		fmt.Println("  - senza argomenti seleziona automaticamente Calamares (se installato con sessione")
-		fmt.Println("    grafica X11/Wayland attiva) oppure ripiega sull'installer testuale Krill TUI;")
-		fmt.Println("  - specificando 'calamares' o 'krill' forza il motore richiesto.")
-		fmt.Println("\nOpzioni:")
+		fmt.Println("Usage:")
+		fmt.Println("  sudo eggs sysinstall [auto|calamares|krill] [options]")
+		fmt.Println("\nInstall the live system onto local disk storage:")
+		fmt.Println("  - with no arguments, automatically selects Calamares (when installed inside an")
+		fmt.Println("    active X11/Wayland graphical session) or falls back to the Krill TUI installer;")
+		fmt.Println("  - passing 'calamares' or 'krill' forces the requested engine.")
+		fmt.Println("\nOptions:")
 		fs.PrintDefaults()
-		fmt.Println("\nEsempi:")
+		fmt.Println("\nExamples:")
 		fmt.Println("  sudo eggs sysinstall")
 		fmt.Println("  sudo eggs sysinstall calamares")
 		fmt.Println("  sudo eggs sysinstall krill")
 		fmt.Println("  sudo eggs sysinstall krill --unattended --fstype btrfs --hostname colibri")
 	}
 
-	engineFlag := fs.String("engine", "", "Motore installer: auto, calamares o krill (default: auto)")
-	unattended := fs.Bool("unattended", false, "Installazione non interattiva con Krill (ATTENZIONE: formatta il disco target)")
-	unattendedShort := fs.Bool("u", false, "Alias di --unattended")
-	device := fs.String("device", "", "Disco di destinazione per Krill (es. /dev/vda, /dev/sda)")
-	fsType := fs.String("fstype", "", "Filesystem root per Krill (ext4, btrfs, xfs, f2fs)")
-	swapChoice := fs.String("swap", "none", "Modalità swap per Krill (none, small, suspend, file)")
-	hostname := fs.String("hostname", "", "Hostname del sistema installato")
-	login := fs.String("user", krill.DefaultKrillUser, "Username amministratore in modalità standard (Krill)")
-	password := fs.String("password", krill.DefaultKrillPass, "Password utente in modalità standard (Krill)")
-	rootPassword := fs.String("root-password", "", "Password di root per Krill (default: uguale alla password utente)")
-	autologin := fs.Bool("autologin", true, "Abilita login automatico per il nuovo utente (Krill)")
-	squashPath := fs.String("squashfs", "", "Percorso immagine SquashFS sorgente (default: rilevamento automatico live)")
-	noPoweroff := fs.Bool("no-poweroff", false, "Non spegnere/riavviare automaticamente al termine di --unattended")
-	noCountdown := fs.Bool("no-countdown", false, "Salta il conto alla rovescia iniziale di 3 secondi in --unattended")
-	finalize := fs.Bool("finalize", false, "Finalizza un sistema già estratto (Detect-first: pulizia live, initramfs e bootloader)")
-	targetRoot := fs.String("target-root", "", "Percorso mount root del sistema installato per --finalize (default: $ROOT o /tmp/calamares-root-*)")
-	initramfsFlag := fs.String("initramfs", "", "Driver initramfs per --finalize (es. dracut; default: auto-rilevato)")
-	anonymous := fs.Bool("anonymous", false, "Disattiva l'invio della telemetria anonima census")
-	dryRun := fs.Bool("dry-run", false, "Valida ambiente, motore e piano senza modificare dischi né richiedere root")
+	engineFlag := fs.String("engine", "", "Installer engine: auto, calamares, or krill (default: auto)")
+	unattended := fs.Bool("unattended", false, "Non-interactive installation with Krill (WARNING: formats the target disk)")
+	unattendedShort := fs.Bool("u", false, "Alias for --unattended")
+	device := fs.String("device", "", "Target disk for Krill (e.g. /dev/vda, /dev/sda)")
+	fsType := fs.String("fstype", "", "Root filesystem for Krill (ext4, btrfs, xfs, f2fs)")
+	swapChoice := fs.String("swap", "none", "Swap mode for Krill (none, small, suspend, file)")
+	hostname := fs.String("hostname", "", "Hostname for the installed system")
+	login := fs.String("user", krill.DefaultKrillUser, "Administrator username in standard mode (Krill)")
+	password := fs.String("password", krill.DefaultKrillPass, "User password in standard mode (Krill)")
+	rootPassword := fs.String("root-password", "", "Root password for Krill (default: same as user password)")
+	autologin := fs.Bool("autologin", true, "Enable automatic login for the new user (Krill)")
+	squashPath := fs.String("squashfs", "", "Source SquashFS image path (default: automatic live detection)")
+	noPoweroff := fs.Bool("no-poweroff", false, "Do not power off or reboot automatically after --unattended")
+	noCountdown := fs.Bool("no-countdown", false, "Skip the initial 3-second countdown in --unattended")
+	finalize := fs.Bool("finalize", false, "Finalize an already-extracted system (detect-first: live cleanup, initramfs, and bootloader)")
+	targetRoot := fs.String("target-root", "", "Mounted root path of the installed system for --finalize (default: $ROOT or /tmp/calamares-root-*)")
+	initramfsFlag := fs.String("initramfs", "", "Initramfs driver for --finalize (e.g. dracut; default: auto-detected)")
+	anonymous := fs.Bool("anonymous", false, "Opt out of anonymous census telemetry")
+	dryRun := fs.Bool("dry-run", false, "Validate environment, engine, and plan without modifying disks or requiring root")
 
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -65,10 +65,10 @@ func runSysinstall(args []string) int {
 		return 2
 	}
 
-	// Hook interno / di ripristino invocato da Calamares (`eggs sysinstall --finalize --target-root @@ROOT@@`)
+	// Internal / recovery hook invoked by Calamares (`eggs sysinstall --finalize --target-root @@ROOT@@`)
 	if *finalize {
 		if !*dryRun && os.Geteuid() != 0 {
-			fmt.Fprintln(os.Stderr, "Errore sysinstall --finalize: sono richiesti privilegi di root.")
+			fmt.Fprintln(os.Stderr, "Error in sysinstall --finalize: root privileges are required.")
 			return 1
 		}
 		if err := krill.FinalizeInstalledSystem(krill.FinalizeOptions{
@@ -78,7 +78,7 @@ func runSysinstall(args []string) int {
 			DryRun:          *dryRun,
 			Output:          os.Stdout,
 		}); err != nil {
-			fmt.Fprintf(os.Stderr, "Errore finalizzazione sistema installato: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Error finalizing installed system: %v\n", err)
 			return 1
 		}
 		if !*dryRun {
@@ -108,17 +108,17 @@ func runSysinstall(args []string) int {
 		krill.HasActiveDisplay(),
 	)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Errore selezione installer: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Installer selection error: %v\n", err)
 		return 1
 	}
 
 	if !krill.IsLive() && strings.TrimSpace(*squashPath) == "" {
-		fmt.Fprintln(os.Stderr, "Errore sysinstall: il sistema corrente non è una sessione live attiva (avvia dalla ISO generata con 'eggs produce').")
+		fmt.Fprintln(os.Stderr, "Sysinstall error: the current system is not an active live session (boot from an ISO created with 'eggs produce').")
 		return 1
 	}
 
 	if !*dryRun && os.Geteuid() != 0 {
-		fmt.Fprintln(os.Stderr, "Errore sysinstall: sono richiesti privilegi di root (esegui con 'sudo eggs sysinstall').")
+		fmt.Fprintln(os.Stderr, "Sysinstall error: root privileges are required (run with 'sudo eggs sysinstall').")
 		return 1
 	}
 
@@ -129,14 +129,14 @@ func runSysinstall(args []string) int {
 			if sq == "" {
 				found, fErr := krill.FindSquashfsPath()
 				if fErr != nil {
-					fmt.Fprintf(os.Stderr, "Errore preflight Calamares: %v\n", fErr)
+					fmt.Fprintf(os.Stderr, "Calamares preflight error: %v\n", fErr)
 					return 1
 				}
 				sq = found
 			}
 			tmpCfg, tErr := os.MkdirTemp("", "eggs-calamares-dryrun-")
 			if tErr != nil {
-				fmt.Fprintf(os.Stderr, "Errore creazione temp dir: %v\n", tErr)
+				fmt.Fprintf(os.Stderr, "Error creating temp dir: %v\n", tErr)
 				return 1
 			}
 			defer os.RemoveAll(tmpCfg)
@@ -147,11 +147,11 @@ func runSysinstall(args []string) int {
 				AppVersion: AppVersion,
 				Anonymous:  *anonymous,
 			}); err != nil {
-				fmt.Fprintf(os.Stderr, "Errore generazione configurazione Calamares: %v\n", err)
+				fmt.Fprintf(os.Stderr, "Error generating Calamares configuration: %v\n", err)
 				return 1
 			}
-			fmt.Printf("[dry-run] Motore selezionato: Calamares GUI (squashfs: %s)\n", sq)
-			fmt.Println("[dry-run] Configurazione Calamares validata con successo.")
+			fmt.Printf("[dry-run] Selected engine: Calamares GUI (squashfs: %s)\n", sq)
+			fmt.Println("[dry-run] Calamares configuration validated successfully.")
 			return 0
 		}
 
@@ -160,7 +160,7 @@ func runSysinstall(args []string) int {
 			AppVersion: AppVersion,
 			Anonymous:  *anonymous,
 		}); err != nil {
-			fmt.Fprintf(os.Stderr, "Errore Calamares: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Calamares error: %v\n", err)
 			return 1
 		}
 		return 0
@@ -191,7 +191,7 @@ func runSysinstall(args []string) int {
 			runErr = krill.RunKrillTUI(krillOpts)
 		}
 		if runErr != nil {
-			fmt.Fprintf(os.Stderr, "Errore Krill: %v\n", runErr)
+			fmt.Fprintf(os.Stderr, "Krill error: %v\n", runErr)
 			return 1
 		}
 		return 0

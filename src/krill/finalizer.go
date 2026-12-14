@@ -17,20 +17,20 @@ import (
 	"penguins-eggs/src/sys"
 )
 
-// FinalizeOptions configura la finalizzazione Go-nativa (Detect-first) di un sistema
-// appena estratto su disco, sia da Krill (chiamata diretta) sia da Calamares (`eggs sysinstall --finalize`).
+// FinalizeOptions configures Go-native (Detect-first) finalization of a freshly
+// extracted system on disk, invoked either directly by Krill or by Calamares (`eggs sysinstall --finalize`).
 type FinalizeOptions struct {
-	TargetRoot      string    // Mount point del sistema installato (se vuoto o "@@ROOT@@", auto-rilevato)
-	TargetDevice    string    // Disco fisico opzionale (es. /dev/vda o $KRILL_TARGET_DEVICE)
-	DistroID        string    // Bootloader ID opzionale (se vuoto, letto da <TargetRoot>/etc/os-release)
-	InitramfsDriver string    // Driver initramfs esplicito opzionale (es. "dracut")
-	DryRun          bool      // Esegue solo la risoluzione e il Detect-first senza modificare il chroot
-	Output          io.Writer // Destinazione log (default: os.Stdout)
+	TargetRoot      string    // Mount point of the installed system (auto-detected when empty or "@@ROOT@@")
+	TargetDevice    string    // Optional physical disk (e.g. /dev/vda or $KRILL_TARGET_DEVICE)
+	DistroID        string    // Optional bootloader ID (read from <TargetRoot>/etc/os-release when empty)
+	InitramfsDriver string    // Optional explicit initramfs driver (e.g. "dracut")
+	DryRun          bool      // Only run target resolution and Detect-first inspection without modifying chroot
+	Output          io.Writer // Log destination (default: os.Stdout)
 }
 
 var chrootExec = chrootRun
 
-// TargetProfile descrive il profilo rilevato (Detect-first) sul filesystem installato.
+// TargetProfile describes the profile detected (Detect-first) on the installed filesystem.
 type TargetProfile struct {
 	TargetRoot          string
 	TargetDisk          string
@@ -52,11 +52,11 @@ type efiArchSpec struct {
 	ShimBin    string
 }
 
-// ResolveTargetRoot individua il mount point del sistema installato:
-//  1. percorso esplicito (ignorando vuoto o placeholder Calamares "@@ROOT@@");
-//  2. variabile d'ambiente $ROOT impostata da Calamares;
-//  3. scansione di /proc/mounts per mount virtuali /tmp/calamares-root-*/proc;
-//  4. directory /tmp/calamares-root-* presente su disco.
+// ResolveTargetRoot locates the mount point of the installed system:
+//  1. explicit path (ignoring empty or the Calamares placeholder "@@ROOT@@");
+//  2. $ROOT environment variable set by Calamares;
+//  3. scanning /proc/mounts for /tmp/calamares-root-*/proc virtual mounts;
+//  4. existing /tmp/calamares-root-* directory on disk.
 func ResolveTargetRoot(explicit string) (string, error) {
 	cand := strings.TrimSpace(explicit)
 	if cand == "@@ROOT@@" {
@@ -93,21 +93,21 @@ func ResolveTargetRoot(explicit string) (string, error) {
 	}
 
 	if cand == "" {
-		return "", fmt.Errorf("target root non trovata (specifica --target-root oppure imposta ROOT)")
+		return "", fmt.Errorf("target root not found (specify --target-root or set ROOT)")
 	}
 	clean := filepath.Clean(cand)
 	if clean == "/" {
-		return "", fmt.Errorf("rifiutato --finalize su '/' per sicurezza del sistema host")
+		return "", fmt.Errorf("refusing --finalize on '/' to protect the host system")
 	}
 	st, err := os.Stat(clean)
 	if err != nil || !st.IsDir() {
-		return "", fmt.Errorf("target root non valida o inesistente: %s", clean)
+		return "", fmt.Errorf("invalid or nonexistent target root: %s", clean)
 	}
 	return clean, nil
 }
 
-// DetectInstalledTarget ispeziona il filesystem target appena estratto applicando
-// l'approccio Detect-first sui due assi PackageManager e InitramfsDriver.
+// DetectInstalledTarget inspects the freshly extracted target filesystem applying
+// the Detect-first approach across the PackageManager and InitramfsDriver axes.
 func DetectInstalledTarget(targetRoot string, explicitDevice string, explicitDistroID string) (*TargetProfile, error) {
 	return detectInstalledTarget(targetRoot, explicitDevice, explicitDistroID, "")
 }
@@ -131,7 +131,7 @@ func detectInstalledTarget(targetRoot string, explicitDevice string, explicitDis
 		initName = ""
 	}
 	if initName == "" {
-		// Prima che CleanLiveArtifacts rimuova live.conf, leggiamo eventuale initramfs salvato da `eggs produce`
+		// Before CleanLiveArtifacts removes live.conf, read any initramfs driver saved by `eggs produce`
 		if liveMeta := ReadLiveMetadata(cleanRoot, ""); liveMeta.InitramfsDriver != "" {
 			cand := strings.ToLower(strings.TrimSpace(liveMeta.InitramfsDriver))
 			if !(prefersInitramfsTools && cand == "dracut") {
@@ -150,7 +150,7 @@ func detectInstalledTarget(targetRoot string, explicitDevice string, explicitDis
 		}
 	}
 
-	// Fallback basato sui binari effettivamente presenti nel target se gli hook live sono già stati rimossi
+	// Fallback based on binaries actually present in the target if live hooks were already removed
 	if initName == "" {
 		switch {
 		case prefersInitramfsTools || hasTargetInitramfsToolsBin(cleanRoot):
@@ -197,12 +197,12 @@ func detectInstalledTarget(targetRoot string, explicitDevice string, explicitDis
 	}, nil
 }
 
-// FinalizeInstalledSystem esegue in Go puro (Detect-first, senza script bash esterni)
-// i 4 passi finali condivisi da Krill e Calamares:
-//  1. pulizia artefatti live e ripristino eventuali diversioni OEM;
-//  2. generazione chiavi SSH host e abilitazione servizi di rete;
-//  3. rigenerazione initramfs nativa della distribuzione rilevata sul target;
-//  4. installazione e configurazione del bootloader (GRUB UEFI/BIOS, systemd-boot o U-Boot RISC-V).
+// FinalizeInstalledSystem executes in pure Go (Detect-first, with no external bash scripts)
+// the 4 final steps shared by Krill and Calamares:
+//  1. clean live artifacts and restore any OEM diversions;
+//  2. generate SSH host keys and enable networking services;
+//  3. regenerate the native initramfs for the distro detected on the target;
+//  4. install and configure the bootloader (GRUB UEFI/BIOS, systemd-boot, or RISC-V U-Boot).
 func FinalizeInstalledSystem(opts FinalizeOptions) error {
 	out := opts.Output
 	if out == nil {
@@ -214,41 +214,41 @@ func FinalizeInstalledSystem(opts FinalizeOptions) error {
 		return err
 	}
 
-	fmt.Fprintf(out, "==> [penguins-eggs] Finalizzazione Detect-first in %s (distro=%s, pkg=%s, initramfs=%s, selinux=%s, uefi=%v, disk=%s)\n",
+	fmt.Fprintf(out, "==> [penguins-eggs] Detect-first finalization in %s (distro=%s, pkg=%s, initramfs=%s, selinux=%s, uefi=%v, disk=%s)\n",
 		prof.TargetRoot, prof.DistroID, orUnknown(prof.PkgManagerName), orUnknown(prof.InitramfsDriverName), prof.SELinux.Summary(), prof.IsUEFI, orUnknown(prof.TargetDisk))
 
 	if opts.DryRun {
-		fmt.Fprintln(out, "[dry-run] Profilo target rilevato con successo. Nessuna modifica eseguita nel chroot.")
+		fmt.Fprintln(out, "[dry-run] Target profile detected successfully. No changes made inside chroot.")
 		return nil
 	}
 
 	if err := ensureTargetVirtualMounts(prof.TargetRoot, out); err != nil {
-		return fmt.Errorf("preparazione mount virtuali chroot: %w", err)
+		return fmt.Errorf("preparing chroot virtual mounts: %w", err)
 	}
 
-	fmt.Fprintln(out, "-> [1/4] Pulizia artefatti sessione live...")
+	fmt.Fprintln(out, "-> [1/4] Cleaning live session artifacts...")
 	if err := CleanLiveArtifacts(prof.TargetRoot, out); err != nil {
-		return fmt.Errorf("pulizia artefatti live: %w", err)
+		return fmt.Errorf("cleaning live artifacts: %w", err)
 	}
 
-	fmt.Fprintln(out, "-> [2/4] Generazione chiavi SSH host e attivazione rete...")
+	fmt.Fprintln(out, "-> [2/4] Generating SSH host keys and enabling networking...")
 	configureTargetSSHAndNetwork(prof.TargetRoot, out)
 
-	fmt.Fprintln(out, "-> [3/4] Rigenerazione initramfs del sistema installato...")
+	fmt.Fprintln(out, "-> [3/4] Regenerating installed system initramfs...")
 	if err := regenerateTargetInitramfs(prof, out); err != nil {
-		return fmt.Errorf("rigenerazione initramfs: %w", err)
+		return fmt.Errorf("regenerating initramfs: %w", err)
 	}
 
-	fmt.Fprintln(out, "-> [4/4] Installazione e configurazione bootloader...")
+	fmt.Fprintln(out, "-> [4/4] Installing and configuring bootloader...")
 	if err := installTargetBootloader(prof, out); err != nil {
-		return fmt.Errorf("installazione bootloader: %w", err)
+		return fmt.Errorf("installing bootloader: %w", err)
 	}
 
-	fmt.Fprintln(out, "==> [penguins-eggs] Finalizzazione completata con successo.")
+	fmt.Fprintln(out, "==> [penguins-eggs] Finalization completed successfully.")
 	return nil
 }
 
-// CleanLiveArtifacts rimuove dal filesystem installato tutti i file temporanei della sessione live.
+// CleanLiveArtifacts removes all temporary live-session files from the installed filesystem.
 func CleanLiveArtifacts(targetRoot string, out io.Writer) error {
 	tpath := func(rel string) string { return filepath.Join(targetRoot, rel) }
 
@@ -284,9 +284,9 @@ func CleanLiveArtifacts(targetRoot string, out io.Writer) error {
 	} {
 		_ = os.RemoveAll(tpath(relDir))
 	}
-	_ = os.Remove(tpath("etc/systemd/system/getty@tty1.service.d")) // Rimuove solo se vuota
+	_ = os.Remove(tpath("etc/systemd/system/getty@tty1.service.d")) // Remove only if empty
 
-	// Rimuove eventuale --autologin da /etc/inittab (SysVinit / Devuan)
+	// Strip any --autologin flag from /etc/inittab (SysVinit / Devuan)
 	inittabPath := tpath("etc/inittab")
 	if raw, err := os.ReadFile(inittabPath); err == nil {
 		cleaned := stripInittabAutologin(string(raw))
@@ -295,7 +295,7 @@ func CleanLiveArtifacts(targetRoot string, out io.Writer) error {
 		}
 	}
 
-	// Rimuove eventuali copie di install-system.desktop dai desktop utente e skel
+	// Remove any copies of install-system.desktop from user desktops and skel
 	for _, base := range []string{"home", "root", "etc/skel"} {
 		rootBase := tpath(base)
 		if !pathExists(rootBase) {
@@ -316,9 +316,9 @@ func CleanLiveArtifacts(targetRoot string, out io.Writer) error {
 		})
 	}
 
-	// Ripristina eventuale diversione OEM (es. wrapper Python di openKylin con blocco UUID ESP 2C9D-17A5) su grub-install.
-	// Nota: NON passare --local a dpkg-divert --remove, altrimenti fallisce con "mismatch on package"
-	// quando la diversione è registrata da un pacchetto .deb OEM.
+	// Restore any OEM diversion (e.g. openKylin's Python wrapper hardcoding ESP UUID 2C9D-17A5) on grub-install.
+	// Note: do NOT pass --local to dpkg-divert --remove, otherwise it fails with "mismatch on package"
+	// when the diversion was registered by an OEM .deb package.
 	for _, divertedRel := range []string{
 		"usr/sbin/grub-install.openkylin-original",
 		"usr/sbin/grub-install.distrib",
@@ -337,8 +337,8 @@ func CleanLiveArtifacts(targetRoot string, out io.Writer) error {
 		break
 	}
 
-	// Rimuove eventuale drop-in LUKS stantio di Calamares/Garuda dell'host originale
-	// quando il nuovo target non utilizza /crypto_keyfile.bin o non ha volumi LUKS attivi.
+	// Remove any stale Calamares/Garuda LUKS drop-in inherited from the source host
+	// when the new target does not use /crypto_keyfile.bin or has no active LUKS volumes.
 	calLuksDropin := tpath("etc/dracut.conf.d/calamares-luks.conf")
 	if raw, err := os.ReadFile(calLuksDropin); err == nil {
 		if !hasActiveTargetCrypttab(targetRoot) ||
@@ -347,8 +347,8 @@ func CleanLiveArtifacts(targetRoot string, out io.Writer) error {
 		}
 	}
 
-	// Garantisce che il gruppo amministratore del target (es. %wheel su Alpine/Arch dove il pacchetto
-	// sudo lascia la regola commentata di default) resti abilitato dopo la rimozione di 99-live.
+	// Ensure the target admin group (e.g. %wheel on Alpine/Arch where the sudo package
+	// leaves the rule commented out by default) stays enabled after removing 99-live.
 	ensureTargetAdminPrivileges(targetRoot)
 
 	return nil
@@ -542,13 +542,13 @@ func configureTargetSSHAndNetwork(targetRoot string, out io.Writer) {
 func regenerateTargetInitramfs(prof *TargetProfile, out io.Writer) error {
 	root := prof.TargetRoot
 
-	// Riallinea modules.dep per ogni kernel installato prima di invocare il generatore initramfs,
-	// evitando falsi errori libkmod su moduli assenti o cambiati rispetto all'host sorgente.
+	// Refresh modules.dep for every installed kernel before invoking the initramfs generator,
+	// avoiding false libkmod errors on missing or updated modules compared to the source host.
 	modKvers := listTargetKernelModules(root)
 	runTargetDepmod(root, modKvers, out)
 
-	// Sulle famiglie Debian/Ubuntu/Devuan, se update-initramfs (initramfs-tools) è installato nel target,
-	// ha sempre la precedenza su dracut (che resta fallback solo quando initramfs-tools è assente).
+	// On Debian/Ubuntu/Devuan families, if update-initramfs (initramfs-tools) is installed in the target,
+	// it always takes precedence over dracut (which remains a fallback only when initramfs-tools is absent).
 	debianHasInitramfsTools := (prof.PkgManagerName == "apt" || detect.IsDebianFamily(root)) && hasTargetInitramfsToolsBin(root)
 	if debianHasInitramfsTools {
 		return regenerateDebianInitramfsTools(prof, modKvers, out)
@@ -560,7 +560,7 @@ func regenerateTargetInitramfs(prof *TargetProfile, out io.Writer) error {
 
 	if usesDracut {
 		if !hasTargetBin(root, "dracut") {
-			return fmt.Errorf("sistema configurato per dracut ma eseguibile 'dracut' non trovato in %s", root)
+			return fmt.Errorf("system configured for dracut, but 'dracut' executable not found in %s", root)
 		}
 		if prof.PkgManagerName == "pacman" {
 			ensureTargetMachineID(root, out)
@@ -592,7 +592,7 @@ func regenerateTargetInitramfs(prof *TargetProfile, out io.Writer) error {
 		return regenerateAlpineMkinitfs(prof, modKvers, out)
 	}
 
-	// Fallback puramente guidato dai binari rilevati nel target
+	// Fallback driven purely by binaries detected in the target
 	switch {
 	case hasTargetInitramfsToolsBin(root):
 		return regenerateDebianInitramfsTools(prof, modKvers, out)
@@ -603,7 +603,7 @@ func regenerateTargetInitramfs(prof *TargetProfile, out io.Writer) error {
 	case hasTargetBin(root, "mkinitcpio"):
 		return chrootExec(root, out, "mkinitcpio", "-P")
 	default:
-		return fmt.Errorf("nessun generatore initramfs supportato rilevato in %s", root)
+		return fmt.Errorf("no supported initramfs generator detected in %s", root)
 	}
 }
 
@@ -619,7 +619,7 @@ func runTargetDepmod(targetRoot string, kvers []string, out io.Writer) {
 	}
 	for _, kver := range kvers {
 		if err := chrootExec(targetRoot, out, "depmod", "-a", kver); err != nil {
-			fmt.Fprintf(out, "   [initramfs] avviso depmod -a %s: %v\n", kver, err)
+			fmt.Fprintf(out, "   [initramfs] warning: depmod -a %s: %v\n", kver, err)
 		}
 	}
 }
@@ -687,7 +687,7 @@ func regenerateDebianInitramfsTools(prof *TargetProfile, kvers []string, out io.
 		return nil
 	}
 
-	return fmt.Errorf("nessun binario initramfs-tools trovato in %s", root)
+	return fmt.Errorf("no initramfs-tools binary found in %s", root)
 }
 
 func allBootInitrdsExist(targetRoot string, kvers []string) bool {
@@ -741,8 +741,8 @@ func resolveDracutBootImagePath(prof *TargetProfile, kver string) string {
 	root := prof.TargetRoot
 	bootDir := filepath.Join(root, "boot")
 
-	// 1. Verifica file initrd/initramfs già presenti in /boot per questo kernel
-	//    (nell'ordine di ricerca di /etc/grub.d/10_linux).
+	// 1. Check initrd/initramfs files already present in /boot for this kernel
+	//    (in /etc/grub.d/10_linux lookup order).
 	for _, cand := range []string{
 		"initrd.img-" + kver,
 		"initramfs-" + kver + ".img",
@@ -754,7 +754,7 @@ func resolveDracutBootImagePath(prof *TargetProfile, kver string) string {
 		}
 	}
 
-	// 2. Verifica la convenzione di naming usata da eventuali altri kernel presenti in /boot.
+	// 2. Check the naming convention used by any other kernels present in /boot.
 	if entries, err := os.ReadDir(bootDir); err == nil {
 		hasInitrdImg, hasInitramfsImg, hasInitrdPlain := false, false, false
 		for _, e := range entries {
@@ -784,7 +784,7 @@ func resolveDracutBootImagePath(prof *TargetProfile, kver string) string {
 		}
 	}
 
-	// 3. Verifica eventuale configurazione GRUB preesistente (/boot/grub/grub.cfg o /boot/grub2/grub.cfg).
+	// 3. Check any pre-existing GRUB configuration (/boot/grub/grub.cfg or /boot/grub2/grub.cfg).
 	for _, grubCfgRel := range []string{"boot/grub/grub.cfg", "boot/grub2/grub.cfg"} {
 		raw, err := os.ReadFile(filepath.Join(root, grubCfgRel))
 		if err != nil {
@@ -801,9 +801,9 @@ func resolveDracutBootImagePath(prof *TargetProfile, kver string) string {
 		}
 	}
 
-	// 4. Default canonico per famiglia distribuzione:
+	// 4. Canonical default by distro family:
 	//    - Debian/Ubuntu/Devuan (apt): /boot/initrd.img-<kver>
-	//    - Fedora/RHEL/openSUSE e altre: /boot/initramfs-<kver>.img
+	//    - Fedora/RHEL/openSUSE and others: /boot/initramfs-<kver>.img
 	if prof.PkgManagerName == "apt" || detect.IsDebianFamily(root) {
 		return "/boot/initrd.img-" + kver
 	}
@@ -815,15 +815,15 @@ func regenerateStandardDracut(prof *TargetProfile, out io.Writer) error {
 	machineID := ensureTargetMachineID(root, out)
 	kvers := listTargetKernelVersions(root)
 
-	// Se sul target esiste un layout BLS su ESP (/boot/efi/loader/entries), crea preventivamente
-	// /boot/efi/<machine-id>/<kver> così dracut può scrivervi senza fallire su ESP appena formattata.
+	// If an ESP BLS layout (/boot/efi/loader/entries) exists on the target, pre-create
+	// /boot/efi/<machine-id>/<kver> so dracut can write to a freshly formatted ESP without failing.
 	if isTargetEFIBLSLayout(root) {
 		if machineID != "" {
 			if len(kvers) > 0 {
 				for _, kver := range kvers {
 					blsDir := filepath.Join(root, "boot/efi", machineID, kver)
 					if err := os.MkdirAll(blsDir, 0755); err != nil {
-						return fmt.Errorf("creazione directory BLS %s: %w", blsDir, err)
+						return fmt.Errorf("creating BLS directory %s: %w", blsDir, err)
 					}
 				}
 			} else {
@@ -841,8 +841,8 @@ func regenerateStandardDracut(prof *TargetProfile, out io.Writer) error {
 		return nil
 	}
 
-	// Sistema con boot via GRUB (nessun layout BLS /boot/efi/loader/entries): passa esplicitamente
-	// il percorso classico in /boot con --no-uefi evitando che dracut tenti /boot/efi/<machine-id>/<kver>.
+	// GRUB-booted system (no /boot/efi/loader/entries BLS layout): explicitly pass the
+	// classic /boot image path with --no-uefi so dracut never tries /boot/efi/<machine-id>/<kver>.
 	if err := os.MkdirAll(filepath.Join(root, "boot"), 0755); err != nil {
 		return err
 	}
@@ -893,7 +893,7 @@ type pacmanKernelTarget struct {
 func resolvePacmanKernels(targetRoot string) ([]pacmanKernelTarget, error) {
 	kvers := listTargetKernelModules(targetRoot)
 	if len(kvers) == 0 {
-		return nil, fmt.Errorf("nessuna directory moduli kernel trovata in %s/lib/modules", targetRoot)
+		return nil, fmt.Errorf("no kernel module directory found in %s/lib/modules", targetRoot)
 	}
 
 	var kernels []pacmanKernelTarget
@@ -938,11 +938,11 @@ func regeneratePacmanDracut(prof *TargetProfile, out io.Writer) error {
 		return err
 	}
 
-	// Assicura che /boot/vmlinuz-<pkgbase> (o vmlinuz-<kver>) sia presente per ogni kernel
-	// prima della generazione initramfs e di grub-mkconfig / systemd-boot.
+	// Ensure /boot/vmlinuz-<pkgbase> (or vmlinuz-<kver>) is present for every kernel
+	// before initramfs generation and grub-mkconfig / systemd-boot.
 	ensurePacmanBootVmlinuz(targetRoot)
 
-	// Rimuove eventuali vecchie immagini initramfs-* stantie dell'host/live prima di rigenerarle.
+	// Remove any stale initramfs-* images inherited from the host/live session before regenerating.
 	if entries, err := os.ReadDir(bootDir); err == nil {
 		for _, e := range entries {
 			name := e.Name()
@@ -979,8 +979,8 @@ func regeneratePacmanDracut(prof *TargetProfile, out io.Writer) error {
 			return err
 		}
 
-		// Se in /boot esiste anche vmlinuz-<kver> distinto da vmlinuz-<pkgbase>, allinea
-		// l'initramfs corrispondente allo stesso identico kernel (mai incrociando kernel diversi).
+		// If /boot also contains a vmlinuz-<kver> distinct from vmlinuz-<pkgbase>, align
+		// the matching initramfs to the exact same kernel (never cross-linking different kernels).
 		if kt.PkgBase != "" && kt.PkgBase != kt.Kver && pathExists(filepath.Join(bootDir, "vmlinuz-"+kt.Kver)) {
 			kverInitPath := filepath.Join(bootDir, fmt.Sprintf("initramfs-%s.img", kt.Kver))
 			if !pathExists(kverInitPath) {
@@ -1059,7 +1059,7 @@ func regenerateAlpineMkinitfs(prof *TargetProfile, modKvers []string, out io.Wri
 		}
 	}
 	if len(kvers) == 0 {
-		return fmt.Errorf("nessun kernel trovato in %s/lib/modules per mkinitfs", root)
+		return fmt.Errorf("no kernel found in %s/lib/modules for mkinitfs", root)
 	}
 
 	built := 0
@@ -1073,7 +1073,7 @@ func regenerateAlpineMkinitfs(prof *TargetProfile, modKvers []string, out io.Wri
 		}
 	}
 	if built == 0 {
-		return fmt.Errorf("nessuna immagine initramfs generata da mkinitfs in %s", root)
+		return fmt.Errorf("no initramfs image generated by mkinitfs in %s", root)
 	}
 	return nil
 }
@@ -1101,9 +1101,9 @@ func alpineInitramfsTargetsForKernel(targetRoot, kver string) []string {
 	return targets
 }
 
-// ensureAlpineMkinitfsConfig rimuove eventuali residui oalive da /etc/mkinitfs/mkinitfs.conf,
-// assicura i controller storage standard presenti in features.d (virtio, scsi, ata, nvme, usb)
-// e aggiunge dinamicamente la feature del filesystem root (es. btrfs, xfs, f2fs) se necessaria.
+// ensureAlpineMkinitfsConfig strips any leftover oalive feature from /etc/mkinitfs/mkinitfs.conf,
+// ensures standard storage controllers available in features.d (virtio, scsi, ata, nvme, usb) are enabled,
+// and dynamically adds the root filesystem feature (e.g. btrfs, xfs, f2fs) when needed.
 func ensureAlpineMkinitfsConfig(targetRoot, confPath, rootFsType string) {
 	raw, err := os.ReadFile(confPath)
 	if err != nil {
@@ -1178,8 +1178,8 @@ func targetHasMkinitfsFeature(targetRoot, feat string) bool {
 func installTargetBootloader(prof *TargetProfile, out io.Writer) error {
 	root := prof.TargetRoot
 
-	// Disabilita BLS su sistemi DNF o con relabel SELinux, così grub2-mkconfig
-	// applica sempre i parametri di /etc/default/grub (incluso Kamikaze enforcing=0).
+	// Disable BLS on DNF systems or targets requiring SELinux relabeling so grub2-mkconfig
+	// always applies /etc/default/grub parameters (including Kamikaze enforcing=0).
 	disableBLS := prof.PkgManagerName == "dnf" || prof.SELinux.NeedsTargetRelabel()
 	grubDefaultPath := filepath.Join(root, "etc/default/grub")
 	enableGrubOSProber(grubDefaultPath, disableBLS)
@@ -1198,8 +1198,8 @@ func installTargetBootloader(prof *TargetProfile, out io.Writer) error {
 		ensureBtrfsRootBootSymlink(prof, out)
 	}
 
-	// Su Alpine con filesystem root Btrfs (subvolume /@), un bind-mount di / su se stesso dentro il chroot
-	// consente a grub-probe / grub-mkconfig di rilevare correttamente il layout Btrfs senza fallire.
+	// On Alpine with a Btrfs root filesystem (subvolume /@), bind-mounting / onto itself inside chroot
+	// lets grub-probe / grub-mkconfig accurately detect the Btrfs layout without failing.
 	if prof.PkgManagerName == "apk" && prof.RootFsType == "btrfs" {
 		if err := chrootExec(root, out, "mount", "--bind", "/", "/"); err == nil {
 			defer func() {
@@ -1208,23 +1208,23 @@ func installTargetBootloader(prof *TargetProfile, out io.Writer) error {
 		}
 	}
 
-	// Gestione universale SELinux post-installazione (indipendente dalla distro):
-	//  - se il target supporta autorelabel systemd + GRUB, attiva /.autorelabel e il
-	//    servizio Kamikaze (Fase 1: primo boot con enforcing=0 per completare il relabeling;
-	//    Fase 2: krill-selinux-cleanup.service ripristina GRUB enforcing e riavvia);
-	//  - altrimenti disabilita SELinux in fallback sicuro per evitare blocchi su file unlabeled_t.
+	// Distro-agnostic post-install SELinux handling:
+	//  - if the target supports systemd autorelabel + GRUB, create /.autorelabel and arm the
+	//    Kamikaze service (Phase 1: first boot with enforcing=0 to complete relabeling;
+	//    Phase 2: krill-selinux-cleanup.service restores enforcing GRUB and reboots);
+	//  - otherwise safely disable SELinux as a fallback to prevent boot hangs on unlabeled_t files.
 	armKamikaze := false
 	origGrubTimeout := "5"
 	if prof.SELinux.NeedsTargetRelabel() {
 		if canArmSELinuxKamikaze(prof) {
-			fmt.Fprintln(out, "   [SELinux] Predisposizione /.autorelabel e iniezione Kamikaze (Fase 1: enforcing=0)...")
+			fmt.Fprintln(out, "   [SELinux] Preparing /.autorelabel and injecting Kamikaze (Phase 1: enforcing=0)...")
 			if err := os.WriteFile(filepath.Join(root, ".autorelabel"), []byte("-F\n"), 0644); err != nil {
-				return fmt.Errorf("scrittura /.autorelabel: %w", err)
+				return fmt.Errorf("writing /.autorelabel: %w", err)
 			}
 			origGrubTimeout = injectKamikazeGrubDefaults(filepath.Join(root, "etc/default/grub"))
 			armKamikaze = true
 		} else {
-			fmt.Fprintln(out, "   [SELinux] Supporto selinux-autorelabel/GRUB assente: disabilitazione SELinux sul target...")
+			fmt.Fprintln(out, "   [SELinux] selinux-autorelabel/GRUB support unavailable: disabling SELinux on target...")
 			disableTargetSELinuxFallback(root)
 		}
 	}
@@ -1242,9 +1242,9 @@ func installTargetBootloader(prof *TargetProfile, out io.Writer) error {
 	}
 
 	if armKamikaze {
-		fmt.Fprintln(out, "   [SELinux] Attivazione servizio Kamikaze post-relabel (Fase 2: krill-selinux-cleanup.service)...")
+		fmt.Fprintln(out, "   [SELinux] Enabling post-relabel Kamikaze service (Phase 2: krill-selinux-cleanup.service)...")
 		if err := installKamikazeSELinuxService(prof, origGrubTimeout, out); err != nil {
-			return fmt.Errorf("installazione servizio Kamikaze SELinux: %w", err)
+			return fmt.Errorf("installing SELinux Kamikaze service: %w", err)
 		}
 	}
 	return nil
@@ -1254,7 +1254,7 @@ func installUEFIBootloader(prof *TargetProfile, out io.Writer) error {
 	root := prof.TargetRoot
 	arch := currentEFIArchSpec()
 
-	// Arch / Pacman con systemd-boot (quando loader.conf è presente o grub-install non è installato)
+	// Arch / Pacman with systemd-boot (when loader.conf is present or grub-install is not installed)
 	useSystemdBoot := prof.PkgManagerName == "pacman" && (pathExists(filepath.Join(root, "boot/loader/loader.conf")) ||
 		pathExists(filepath.Join(root, "boot/efi/loader/loader.conf")) ||
 		(!hasTargetBin(root, "grub-install") && hasTargetBin(root, "bootctl")))
@@ -1274,8 +1274,8 @@ func installUEFIBootloader(prof *TargetProfile, out io.Writer) error {
 	espIDDir := filepath.Join(root, "boot/efi/EFI", prof.DistroID)
 	espBootDir := filepath.Join(root, "boot/efi/EFI/BOOT")
 
-	// Su Fedora/RHEL i pacchetti grub2-efi depositano shim/grub pre-firmati nella directory /boot/efi/EFI
-	// del filesystem root prima che la ESP FAT venga montata sopra: se la ESP è vuota li recuperiamo.
+	// On Fedora/RHEL, grub2-efi packages place pre-signed shim/grub binaries under /boot/efi/EFI
+	// on the root filesystem before the FAT ESP is mounted on top: recover them if the ESP is empty.
 	if prof.PkgManagerName == "dnf" &&
 		!pathExists(filepath.Join(espIDDir, arch.ShimBin)) &&
 		!pathExists(filepath.Join(espIDDir, arch.GrubBin)) {
@@ -1299,23 +1299,23 @@ func installUEFIBootloader(prof *TargetProfile, out io.Writer) error {
 	}
 
 	if err := chrootExec(root, out, grubInstall, installArgs...); err != nil {
-		// Tollera errori di scrittura NVRAM efibootmgr in VM/QEMU se il binario .efi è stato scritto sulla ESP
+		// Tolerate efibootmgr NVRAM write errors in VMs/QEMU if the .efi binary was written to the ESP
 		hasEFI := pathExists(filepath.Join(espIDDir, arch.GrubBin)) ||
 			pathExists(filepath.Join(espIDDir, arch.ShimBin)) ||
 			pathExists(filepath.Join(espIDDir, "grub.efi"))
 		if !hasEFI {
-			return fmt.Errorf("%s UEFI fallito senza generare %s: %w", grubInstall, arch.GrubBin, err)
+			return fmt.Errorf("%s UEFI failed without generating %s: %w", grubInstall, arch.GrubBin, err)
 		}
 	}
 
-	// Popola sempre anche il percorso removibile standard /EFI/BOOT/BOOT<ARCH>.EFI
+	// Always populate the standard removable fallback path /EFI/BOOT/BOOT<ARCH>.EFI
 	if err := os.MkdirAll(espBootDir, 0755); err == nil {
 		populateFallbackESPBoot(espIDDir, espBootDir, arch)
 	}
 
-	// Se il binario GRUB EFI firmato incorpora un prefisso vendor diverso da prof.DistroID
-	// (es. /EFI/kylin o /EFI/ubuntu su openKylin), replica lo stub grub.cfg anche lì
-	// per evitare che al riavvio si fermi sul prompt "grub>".
+	// If the signed GRUB EFI binary embeds a vendor prefix different from prof.DistroID
+	// (e.g. /EFI/kylin or /EFI/ubuntu on openKylin), mirror the stub grub.cfg there as well
+	// so rebooting does not drop into a bare "grub>" prompt.
 	mirrorVendorESPGrubCfg(root, espIDDir, prof.DistroID, arch)
 
 	if prof.PkgManagerName == "apt" && hasTargetBin(root, "update-grub") {
@@ -1455,7 +1455,7 @@ func installBIOSBootloader(prof *TargetProfile, out io.Writer) error {
 	root := prof.TargetRoot
 	disk := prof.TargetDisk
 	if disk == "" {
-		return fmt.Errorf("impossibile determinare il disco fisico di destinazione per grub-install BIOS")
+		return fmt.Errorf("unable to determine target physical disk for BIOS grub-install")
 	}
 
 	grubInstall := "grub-install"
@@ -1503,7 +1503,7 @@ func installSpacemitRISCVBootloader(prof *TargetProfile, out io.Writer) error {
 	return nil
 }
 
-// --- HELPER CHROOT, MOUNT E RILEVAMENTO DISCO ---
+// --- CHROOT, MOUNT, AND DISK DETECTION HELPERS ---
 
 func ensureTargetVirtualMounts(targetRoot string, out io.Writer) error {
 	type vMount struct {
@@ -1629,9 +1629,9 @@ func ensurePacmanBootVmlinuz(targetRoot string) {
 	}
 }
 
-// sanitizeTargetGrubCmdline rimuove o aggiorna da /etc/default/grub eventuali UUID stantii
-// dell'host originale (es. resume=UUID=..., rd.luks.uuid=..., cryptdevice=...) che su sistemi
-// dracut/systemd bloccherebbero il boot del nuovo sistema in attesa di partizioni inesistenti.
+// sanitizeTargetGrubCmdline removes or updates stale UUIDs inherited from the source host
+// in /etc/default/grub (e.g. resume=UUID=..., rd.luks.uuid=..., cryptdevice=...), which on
+// dracut/systemd systems would block the newly installed system waiting for nonexistent partitions.
 func sanitizeTargetGrubCmdline(grubDefaultPath string, swapUUID string, hasActiveCrypt bool) {
 	raw, err := os.ReadFile(grubDefaultPath)
 	if err != nil {
@@ -1698,8 +1698,8 @@ func rewriteStaleGrubLine(line, key, swapUUID string, hasActiveCrypt bool) strin
 	return fmt.Sprintf("%s=%s%s%s", key, quote, strings.Join(out, " "), quote)
 }
 
-// alignAlpineGrubRootFs allinea su Alpine Linux i parametri rootfstype= e modules=
-// in /etc/default/grub (che upstream cabla a ext4) con il vero filesystem root scelto in Krill.
+// alignAlpineGrubRootFs aligns the rootfstype= and modules= parameters in /etc/default/grub
+// on Alpine Linux (which upstream hardcodes to ext4) with the actual root filesystem chosen in Krill.
 func alignAlpineGrubRootFs(grubDefaultPath, rootFsType string) {
 	fsType := strings.ToLower(strings.TrimSpace(rootFsType))
 	if fsType == "" {

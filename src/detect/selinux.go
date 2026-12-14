@@ -9,7 +9,7 @@ import (
 	"penguins-eggs/src/sys"
 )
 
-// SELinuxMode rappresenta la modalità configurata o runtime di SELinux.
+// SELinuxMode represents the configured or runtime SELinux mode.
 type SELinuxMode string
 
 const (
@@ -19,17 +19,17 @@ const (
 	SELinuxEnforcing  SELinuxMode = "enforcing"
 )
 
-// SELinuxStatus descrive lo stato di SELinux rilevato su un filesystem target o sull'host attivo.
+// SELinuxStatus describes the SELinux state detected on a target filesystem or running host.
 type SELinuxStatus struct {
-	Present        bool        // Configurazione o runtime SELinux rilevati sul sistema
-	ConfiguredMode SELinuxMode // Modalità in /etc/selinux/config, /usr/etc/selinux/config o /etc/default/grub
-	PolicyType     string      // SELINUXTYPE (es. "targeted")
-	RuntimeMode    SELinuxMode // Stato del kernel in /sys/fs/selinux/enforce (valorizzato quando rootDir == "/")
-	HasAutorelabel bool        // Presenza di selinux-autorelabel.service / generator per processare /.autorelabel
+	Present        bool        // SELinux configuration or runtime detected on the system
+	ConfiguredMode SELinuxMode // Mode in /etc/selinux/config, /usr/etc/selinux/config, or /etc/default/grub
+	PolicyType     string      // SELINUXTYPE (e.g., "targeted")
+	RuntimeMode    SELinuxMode // Kernel state in /sys/fs/selinux/enforce (populated when rootDir == "/")
+	HasAutorelabel bool        // Presence of selinux-autorelabel.service / generator to process /.autorelabel
 }
 
-// NeedsLiveDisable indica se la ISO live generata da questo sistema richiede `selinux=0`
-// sulla riga di comando del kernel (necessario perché lo SquashFS viene compresso con -no-xattrs).
+// NeedsLiveDisable reports whether the live ISO built from this system requires `selinux=0`
+// on the kernel command line (necessary because SquashFS is compressed with -no-xattrs).
 func (s SELinuxStatus) NeedsLiveDisable() bool {
 	return s.ConfiguredMode == SELinuxEnforcing ||
 		s.ConfiguredMode == SELinuxPermissive ||
@@ -37,16 +37,16 @@ func (s SELinuxStatus) NeedsLiveDisable() bool {
 		s.RuntimeMode == SELinuxPermissive
 }
 
-// NeedsTargetRelabel indica se il sistema installato su disco si aspetta SELinux attivo
-// (enforcing o permissive) e richiede quindi il ciclo di relabeling al primo boot.
+// NeedsTargetRelabel reports whether the installed disk system expects SELinux active
+// (enforcing or permissive) and therefore requires a relabeling pass on first boot.
 func (s SELinuxStatus) NeedsTargetRelabel() bool {
 	return s.ConfiguredMode == SELinuxEnforcing || s.ConfiguredMode == SELinuxPermissive
 }
 
-// Summary restituisce una descrizione compatta per `eggs detect` e per il report di preflight.
+// Summary returns a compact description for `eggs detect` and the preflight report.
 func (s SELinuxStatus) Summary() string {
 	if !s.Present {
-		return "non presente"
+		return "not present"
 	}
 	mode := s.ConfiguredMode
 	if mode == "" || mode == SELinuxNone {
@@ -65,7 +65,7 @@ func (s SELinuxStatus) Summary() string {
 	}
 	if s.NeedsTargetRelabel() {
 		if s.HasAutorelabel {
-			details = append(details, "autorelabel=sì")
+			details = append(details, "autorelabel=yes")
 		} else {
 			details = append(details, "autorelabel=no")
 		}
@@ -76,9 +76,9 @@ func (s SELinuxStatus) Summary() string {
 	return fmt.Sprintf("%s (%s)", mode, strings.Join(details, ", "))
 }
 
-// DetectSELinux ispeziona in modo agnostico dalla distribuzione la configurazione SELinux
-// in `rootDir` (file `/etc/selinux/config`, fallback `/usr/etc/selinux/config`, `/etc/default/grub`,
-// supporto systemd `selinux-autorelabel` ed eventuale stato runtime in `/sys/fs/selinux/enforce`).
+// DetectSELinux inspects SELinux configuration in `rootDir` in a distro-agnostic way
+// (`/etc/selinux/config`, `/usr/etc/selinux/config` fallback, `/etc/default/grub`,
+// systemd `selinux-autorelabel` support, and runtime state in `/sys/fs/selinux/enforce`).
 func DetectSELinux(rootDir string) SELinuxStatus {
 	if strings.TrimSpace(rootDir) == "" {
 		rootDir = "/"
@@ -90,7 +90,7 @@ func DetectSELinux(rootDir string) SELinuxStatus {
 		RuntimeMode:    SELinuxNone,
 	}
 
-	// 1. Configurazione esplicita (/etc/selinux/config oppure /usr/etc/selinux/config su layout transazionali/SUSE)
+	// 1. Explicit configuration (/etc/selinux/config or /usr/etc/selinux/config on transactional/SUSE layouts)
 	for _, relCfg := range []string{"etc/selinux/config", "usr/etc/selinux/config"} {
 		raw, err := os.ReadFile(filepath.Join(cleanRoot, relCfg))
 		if err != nil {
@@ -107,7 +107,7 @@ func DetectSELinux(rootDir string) SELinuxStatus {
 		break
 	}
 
-	// 2. Fallback da /etc/default/grub (es. distro che attivano SELinux via `security=selinux` senza /etc/selinux/config)
+	// 2. Fallback from /etc/default/grub (e.g., distros enabling SELinux via `security=selinux` without /etc/selinux/config)
 	if rawGrub, err := os.ReadFile(filepath.Join(cleanRoot, "etc/default/grub")); err == nil {
 		if grubMode := detectSELinuxFromGrubDefaults(string(rawGrub)); grubMode != SELinuxNone {
 			st.Present = true
@@ -117,7 +117,7 @@ func DetectSELinux(rootDir string) SELinuxStatus {
 		}
 	}
 
-	// 3. Verifica disponibilità del meccanismo systemd di autorelabel al boot (`/.autorelabel`)
+	// 3. Check availability of systemd boot-time autorelabel mechanism (`/.autorelabel`)
 	for _, relUnit := range []string{
 		"usr/lib/systemd/system/selinux-autorelabel.service",
 		"lib/systemd/system/selinux-autorelabel.service",
@@ -131,7 +131,7 @@ func DetectSELinux(rootDir string) SELinuxStatus {
 		}
 	}
 
-	// 4. Stato runtime del kernel (solo durante l'ispezione dell'host vivo "/")
+	// 4. Kernel runtime state (only when inspecting the live host "/")
 	if cleanRoot == "/" {
 		if rawEnf, err := os.ReadFile("/sys/fs/selinux/enforce"); err == nil {
 			st.Present = true
@@ -149,8 +149,8 @@ func DetectSELinux(rootDir string) SELinuxStatus {
 	return st
 }
 
-// ApplySELinuxBootParams aggiunge `selinux=0` ai parametri di avvio della ISO live
-// quando il sistema sorgente utilizza SELinux (evitando blocchi su SquashFS `-no-xattrs`).
+// ApplySELinuxBootParams appends `selinux=0` to the live ISO boot parameters
+// when the source system uses SELinux (preventing denials on `-no-xattrs` SquashFS).
 func ApplySELinuxBootParams(boot BootParams, selinux SELinuxStatus) BootParams {
 	if !selinux.NeedsLiveDisable() {
 		return boot

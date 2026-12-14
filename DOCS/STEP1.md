@@ -1,90 +1,90 @@
-# STEP 1 — I Due Assi Ortogonali e il Rilevamento (`src/detect/`)
+# STEP 1 — Orthogonal Axes and Capability Detection (`src/detect/`)
 
-> **Filo di Arianna**: questo documento fotografa decisioni, file e invarianti dello **Stadio 1**, aggiornato ai package attuali (`src/detect/` e `src/sys/`), così da poter uscire dal codice e rientrarci settimane dopo sapendo subito dove mettere le mani.
-
----
-
-## 1. Il problema che risolviamo
-
-Nel codice storico il supporto multi-distribuzione tendeva a stratificarsi in alberi genealogici rigidi (`famiglia Debian`, `famiglia Arch`, `famiglia RedHat`) pieni di eccezioni (`if distro == "garuda"`, `if distro == "openkylin"`, `if distro == "ubuntu"`).
-
-In realtà, durante una rimasterizzazione Linux entrano in gioco **due meccanismi ortogonali e indipendenti** tra loro (più la dimensione trasversale di SELinux):
-1. **Chi gestisce i pacchetti e la cache** (`PackageManager`).
-2. **Chi costruisce l'initramfs live e definisce i parametri di boot** (`InitramfsDriver`).
-
-Separando questi assi in interfacce Go minimali basate sulla sola standard library, ogni combinazione (anche trasversale, come **Garuda Linux = `pacman` + `dracut`**) funziona per composizione naturale senza scrivere codice speciale.
+> **Architecture Notes**: This document records the design decisions, files, and invariants of **Stage 1**, kept current with `src/detect/` and `src/sys/` for quick navigation.
 
 ---
 
-## 2. I contratti (`src/detect/profile.go`)
+## 1. Problem Statement
 
-Tutte le astrazioni vivono in `src/detect/profile.go`:
+Legacy multi-distro code tends to harden into rigid family trees (`Debian family`, `Arch family`, `RedHat family`) riddled with distro-name exceptions (`if distro == "garuda"`, `if distro == "openkylin"`, `if distro == "ubuntu"`).
+
+In practice, Linux remastering relies on **two orthogonal, independent mechanisms** (plus cross-cutting SELinux handling):
+1. **Package and cache management** (`PackageManager`).
+2. **Live initramfs generation and boot parameters** (`InitramfsDriver`).
+
+Modeling these axes as minimal standard-library Go interfaces lets any combination—including cross-family setups like **Garuda Linux = `pacman` + `dracut`**—work naturally by composition without special-case branches.
+
+---
+
+## 2. Core Contracts (`src/detect/profile.go`)
+
+All core abstractions live in `src/detect/profile.go`:
 
 - **`PackageManager`** (`Name`, `Detect`, `CleanCache`, `IsInstalled`, `Install`, `Remove`)  
-  Opera sempre rispetto a un `rootDir` esplicito (`"/"` per l'host vivo, oppure il percorso di un chroot / `liveroot`).
+  Always operates against an explicit `rootDir` (`"/"` for the live host, or a chroot / `liveroot` path).
 - **`InitramfsDriver`** (`Name`, `Detect`, `Build`, `BootConfig`)  
-  Genera l'immagine initramfs per un kernel specifico e restituisce `BootParams` (`LiveDir`, `KernelArgs`, `SquashFSName`, `InitramfsName`) per il bootloader.
+  Builds the initramfs image for a target kernel and returns `BootParams` (`LiveDir`, `KernelArgs`, `SquashFSName`, `InitramfsName`) for the bootloader.
 - **`DetectProfile(rootDir, pkgDrivers, initDrivers)`**  
-  Interroga in sequenza le due slice, rileva lo stato SELinux (`src/detect/selinux.go`) e compone un `SystemProfile{PkgManager, Initramfs, SELinux}`.
+  Evaluates both driver slices in order, detects SELinux state (`src/detect/selinux.go`), and returns a `SystemProfile{PkgManager, Initramfs, SELinux}`.
 
-L'esecuzione dei comandi (diretta se `rootDir == "/"` o incapsulata in `chroot <rootDir>` altrimenti) e la copia file in streaming (`CopyFileStreaming` tramite `io.Copy`, per non saturare la RAM su initramfs grandi) sono isolate in `src/sys/exec.go`.
+Command execution (direct when `rootDir == "/"` or wrapped in `chroot <rootDir>` otherwise) and streaming file copies (`CopyFileStreaming` via `io.Copy`, avoiding high RAM usage on large initramfs images) are isolated in `src/sys/exec.go`.
 
 ---
 
-## 3. Decisioni architetturali da non rompere
+## 3. Architectural Invariants
 
-### A. Un file per ogni gestore reale (`dnf` e `zypper` separati, niente `rpm` generico)
-Un wrapper unico `rpm` costringerebbe a reintrodurre `switch` interni in ogni metodo e diventerebbe ingestibile appena cambiano i flag (`--no-recommends`) o i nomi dei pacchetti bootloader tra Fedora e openSUSE.  
-I gestori implementati sono quindi **cinque file puri senza ramificazioni**:
-- `src/detect/pkg_apt.go` (`apt` + `dpkg-query`, con `DEBIAN_FRONTEND=noninteractive`)
-- `src/detect/pkg_pacman.go` (`pacman -S --noconfirm --needed`, pulizia diretta di `var/cache/pacman/pkg`)
+### A. One File per Concrete Package Manager (Separate `dnf` and `zypper`, No Generic `rpm`)
+A shared `rpm` wrapper would force internal `switch` statements back into every method as soon as flags (`--no-recommends`) or bootloader package names diverge between Fedora and openSUSE.  
+Instead, five branch-free implementations handle each package manager directly:
+- `src/detect/pkg_apt.go` (`apt` + `dpkg-query`, with `DEBIAN_FRONTEND=noninteractive`)
+- `src/detect/pkg_pacman.go` (`pacman -S --noconfirm --needed`, direct cleanup of `var/cache/pacman/pkg`)
 - `src/detect/pkg_dnf.go` (`dnf` + `rpm -q`)
 - `src/detect/pkg_zypper.go` (`zypper --non-interactive` + `rpm -q`)
-- `src/detect/pkg_apk.go` (`apk` su Alpine Linux / `musl`)
+- `src/detect/pkg_apk.go` (`apk` on Alpine Linux / `musl`)
 
-### B. L'ordine di registrazione in `DefaultInitramfsDrivers()` è significativo
-Le distribuzioni derivate spesso conservano sul filesystem anche gli script della distribuzione madre (es. openKylin e Ubuntu hanno `initramfs-tools` come Debian; Manjaro ha `mkinitcpio` come Arch).
+### B. Registration Order in `DefaultInitramfsDrivers()` Matters
+Derivative distributions often retain parent-distro scripts on disk (e.g., openKylin and Ubuntu ship `initramfs-tools` like Debian; Manjaro ships `mkinitcpio` like Arch).
 
-Per intercettare sempre il driver giusto senza inserire controlli incrociati ("se sono Debian ma *non* Ubuntu e *non* openKylin..."), `DefaultInitramfsDrivers()` valuta i driver **dal più specifico al più generico**:
+To match the right driver without negative cross-checks ("if Debian and *not* Ubuntu and *not* openKylin..."), `DefaultInitramfsDrivers()` evaluates drivers **from most specific to most generic**:
 
-1. `OpenKylinDriver` (`src/detect/init_openkylin.go`) — verifica `ID=openkylin` in `/etc/os-release` o `kylin-os-installer`
-2. `CasperDriver` (`src/detect/init_casper.go`) — verifica gli script `casper` di Ubuntu/Mint
-3. `LiveBootDriver` (`src/detect/init_liveboot.go`) — verifica `live-boot` standard di Debian/Devuan
-4. `MisoDriver` (`src/detect/init_miso.go`, motore comune `init_mkinitcpio.go`) — verifica gli hook `miso` di Manjaro
-5. `ArchisoDriver` (`src/detect/init_archiso.go`, motore comune `init_mkinitcpio.go`) — verifica gli hook `archiso` di Arch e derivate dirette
-6. `AlpineDriver` (`src/detect/init_alpine.go`) — verifica `mkinitfs` di Alpine Linux
-7. `DracutDriver` (`src/detect/init_dracut.go`) — verifica `dracut` (`dmsquash-live`) per Fedora, openSUSE, Garuda, EndeavourOS
+1. `OpenKylinDriver` (`src/detect/init_openkylin.go`) — checks `ID=openkylin` in `/etc/os-release` or `kylin-os-installer`
+2. `CasperDriver` (`src/detect/init_casper.go`) — checks Ubuntu/Mint `casper` scripts
+3. `LiveBootDriver` (`src/detect/init_liveboot.go`) — checks standard Debian/Devuan `live-boot`
+4. `MisoDriver` (`src/detect/init_miso.go`, shared engine `init_mkinitcpio.go`) — checks Manjaro `miso` hooks
+5. `ArchisoDriver` (`src/detect/init_archiso.go`, shared engine `init_mkinitcpio.go`) — checks Arch `archiso` hooks
+6. `AlpineDriver` (`src/detect/init_alpine.go`) — checks Alpine Linux `mkinitfs`
+7. `DracutDriver` (`src/detect/init_dracut.go`) — checks `dracut` (`dmsquash-live`) for Fedora, openSUSE, Garuda, EndeavourOS
 
-> **Regola d'oro**: se in futuro aggiungi una derivata specializzata, inseriscila in `DefaultInitramfsDrivers()` **prima** del driver generico della sua famiglia e aggiungi un profilo simulato in `testdata/roots/`.
+> **Rule of thumb**: When adding a specialized derivative, register it in `DefaultInitramfsDrivers()` **before** its parent family's generic driver and add a simulated rootfs under `testdata/roots/`.
 
 ---
 
-## 4. I 10 profili simulati (`testdata/roots/`)
+## 4. Simulated Profiles (`testdata/roots/`)
 
-Per testare il rilevamento in millisecondi senza container né permessi di root, `testdata/roots/` contiene 10 alberature minime realistiche verificate da `src/detect/detect_test.go`:
+To test detection in milliseconds without containers or root privileges, `testdata/roots/` provides 10 minimal rootfs trees verified by `src/detect/detect_test.go`:
 
-| Profilo | `PackageManager` | `InitramfsDriver` | Note di verifica |
+| Profile | `PackageManager` | `InitramfsDriver` | Verification Notes |
 | :--- | :--- | :--- | :--- |
 | `alpine` | `apk` | `alpine` | `apk` + `mkinitfs` (`musl`) |
-| `arch` | `pacman` | `archiso` | Hook `usr/lib/initcpio/hooks/archiso` |
-| `debian` | `apt` | `live-boot` | Script `initramfs-tools/scripts/live` |
-| `devuan` | `apt` | `live-boot` | Come Debian, indipendente da systemd |
+| `arch` | `pacman` | `archiso` | `usr/lib/initcpio/hooks/archiso` hook |
+| `debian` | `apt` | `live-boot` | `initramfs-tools/scripts/live` script |
+| `devuan` | `apt` | `live-boot` | Same as Debian, systemd-independent |
 | `fedora` | `dnf` | `dracut` | `dnf` + `rpm` + `dracut` (+ SELinux) |
-| `garuda` | `pacman` | `dracut` | Incrocio puro tra famiglia Arch e `dracut` |
-| `manjaro` | `pacman` | `miso` | Hook `usr/lib/initcpio/hooks/miso` |
-| `openkylin` | `apt` | `openkylin` | Contiene anche `scripts/live` per testare la priorità su `live-boot` |
+| `garuda` | `pacman` | `dracut` | Cross-family pairing: Arch packages + `dracut` |
+| `manjaro` | `pacman` | `miso` | `usr/lib/initcpio/hooks/miso` hook |
+| `openkylin` | `apt` | `openkylin` | Also includes `scripts/live` to verify priority over `live-boot` |
 | `opensuse` | `zypper` | `dracut` | `zypper` + `rpm` + `dracut` |
-| `ubuntu` | `apt` | `casper` | Script `initramfs-tools/scripts/casper` |
+| `ubuntu` | `apt` | `casper` | `initramfs-tools/scripts/casper` script |
 
 ---
 
-## 5. Comandi di verifica rapida
+## 5. Quick Verification
 
 ```bash
-# Eseguire la suite sui 10 profili simulati
+# Run the test suite across all 10 simulated profiles
 go test -v ./src/detect
 
-# Testare manualmente il rilevamento sull'host corrente o su un profilo simulato
+# Manually test detection on the current host or a simulated rootfs
 go run ./src/cmd detect
 go run ./src/cmd detect testdata/roots/garuda
 ```

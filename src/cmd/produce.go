@@ -81,7 +81,7 @@ func runProduce(args []string) int {
 
 	isCrypted := *crypted || *cryptedClone
 	if *clone && isCrypted {
-		fmt.Fprintln(os.Stderr, "Errore produce: i flag --clone e --crypted sono mutuamente esclusivi.")
+		fmt.Fprintln(os.Stderr, "Produce error: --clone and --crypted flags are mutually exclusive.")
 		return 2
 	}
 
@@ -99,7 +99,7 @@ func runProduce(args []string) int {
 		var err error
 		luksPass, luksCfg, err = promptLuksSettings(isAssumeYes)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Errore configurazione LUKS: %v\n", err)
+			fmt.Fprintf(os.Stderr, "LUKS configuration error: %v\n", err)
 			return 1
 		}
 	}
@@ -127,7 +127,7 @@ func runProduce(args []string) int {
 	}
 
 	if err := ovary.Produce(opts); err != nil {
-		fmt.Fprintf(os.Stderr, "Errore produce: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Produce error: %v\n", err)
 		return 1
 	}
 	return 0
@@ -144,7 +144,7 @@ func runPrerequisites(args []string) int {
 		fs.PrintDefaults()
 	}
 
-	assumeYes := fs.Bool("y", false, "Automatically install missing packages without [S/n] prompt")
+	assumeYes := fs.Bool("y", false, "Automatically install missing packages without [Y/n] prompt")
 	assumeYesLong := fs.Bool("yes", false, "Alias for -y")
 	dryRun := fs.Bool("dry-run", false, "Only list missing packages without installing")
 	rootDir := fs.String("root", "/", "Root directory to inspect (read-only if different from /)")
@@ -159,29 +159,29 @@ func runPrerequisites(args []string) int {
 	if *rootDir != "/" {
 		plan, err := ovary.CheckPrerequisites(*rootDir, runtime.GOARCH)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Errore verifica prerequisiti su %s: %v\n", *rootDir, err)
+			fmt.Fprintf(os.Stderr, "Error checking prerequisites on %s: %v\n", *rootDir, err)
 			return 1
 		}
 		if len(plan.MissingPackages) == 0 {
-			fmt.Printf("Tutti i prerequisiti sono presenti in %s (%s).\n", *rootDir, plan.PkgManager.Name())
+			fmt.Printf("All prerequisites are present in %s (%s).\n", *rootDir, plan.PkgManager.Name())
 			return 0
 		}
-		fmt.Printf("Pacchetti mancanti in %s (%s): %s\n", *rootDir, plan.PkgManager.Name(), strings.Join(plan.MissingPackages, ", "))
+		fmt.Printf("Missing packages in %s (%s): %s\n", *rootDir, plan.PkgManager.Name(), strings.Join(plan.MissingPackages, ", "))
 		return 0
 	}
 
 	plan, err := ovary.CheckPrerequisites("/", runtime.GOARCH)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Errore verifica prerequisiti: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Error checking prerequisites: %v\n", err)
 		return 1
 	}
 	if len(plan.MissingPackages) == 0 {
-		fmt.Printf("Tutti i prerequisiti sono già soddisfatti (%s).\n", plan.PkgManager.Name())
+		fmt.Printf("All prerequisites are already satisfied (%s).\n", plan.PkgManager.Name())
 		return 0
 	}
 
 	if err := ovary.EnsurePrerequisites(runtime.GOARCH, *assumeYes || *assumeYesLong, *dryRun, os.Stdin, os.Stdout); err != nil {
-		fmt.Fprintf(os.Stderr, "Errore prerequisites: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Prerequisites error: %v\n", err)
 		return 1
 	}
 	return 0

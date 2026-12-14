@@ -121,40 +121,40 @@ func TestSimulatedProfiles(t *testing.T) {
 			rootDir := filepath.Join("..", "..", "testdata", "roots", tc.distro)
 			profile, err := DetectProfile(rootDir, pkgManagers, initDrivers)
 			if err != nil {
-				t.Fatalf("DetectProfile(%s) fallito: %v", rootDir, err)
+				t.Fatalf("DetectProfile(%s) failed: %v", rootDir, err)
 			}
 
 			if got := profile.PkgManager.Name(); got != tc.wantPkg {
-				t.Errorf("PkgManager = %q, atteso %q", got, tc.wantPkg)
+				t.Errorf("PkgManager = %q, expected %q", got, tc.wantPkg)
 			}
 			if got := profile.Initramfs.Name(); got != tc.wantInit {
-				t.Errorf("Initramfs = %q, atteso %q", got, tc.wantInit)
+				t.Errorf("Initramfs = %q, expected %q", got, tc.wantInit)
 			}
 
 			boot := profile.BootConfig(tc.volID)
 			if boot.LiveDir != tc.wantLiveDir {
-				t.Errorf("BootParams.LiveDir = %q, atteso %q", boot.LiveDir, tc.wantLiveDir)
+				t.Errorf("BootParams.LiveDir = %q, expected %q", boot.LiveDir, tc.wantLiveDir)
 			}
 			if boot.SquashFSName != tc.wantSquashFS {
-				t.Errorf("BootParams.SquashFSName = %q, atteso %q", boot.SquashFSName, tc.wantSquashFS)
+				t.Errorf("BootParams.SquashFSName = %q, expected %q", boot.SquashFSName, tc.wantSquashFS)
 			}
 			for _, sub := range tc.wantKernelSub {
 				if !strings.Contains(boot.KernelArgs, sub) {
-					t.Errorf("BootParams.KernelArgs = %q, manca %q", boot.KernelArgs, sub)
+					t.Errorf("BootParams.KernelArgs = %q, missing %q", boot.KernelArgs, sub)
 				}
 			}
 			if strings.Contains(boot.KernelArgs, "EGGS_LIVE") {
-				t.Errorf("BootParams.KernelArgs contiene label statica EGGS_LIVE: %q", boot.KernelArgs)
+				t.Errorf("BootParams.KernelArgs contains static label EGGS_LIVE: %q", boot.KernelArgs)
 			}
 			if tc.distro == "fedora" {
 				if profile.SELinux.ConfiguredMode != SELinuxEnforcing || !profile.SELinux.HasAutorelabel {
-					t.Errorf("Fedora SELinux inatteso: %+v", profile.SELinux)
+					t.Errorf("unexpected Fedora SELinux state: %+v", profile.SELinux)
 				}
 				if !strings.Contains(boot.KernelArgs, "selinux=0") {
-					t.Errorf("Fedora BootParams.KernelArgs deve includere selinux=0, ottenuto %q", boot.KernelArgs)
+					t.Errorf("Fedora BootParams.KernelArgs must include selinux=0, got %q", boot.KernelArgs)
 				}
 			} else if strings.Contains(boot.KernelArgs, "selinux=0") {
-				t.Errorf("%s senza SELinux non deve iniettare selinux=0: %q", tc.distro, boot.KernelArgs)
+				t.Errorf("%s without SELinux must not inject selinux=0: %q", tc.distro, boot.KernelArgs)
 			}
 		})
 	}
@@ -184,7 +184,7 @@ func TestArchisoBuildInjectsLiveHooksAndRestoresDropins(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Popola gli hook install/runtime di mkinitcpio + mkinitcpio-archiso (omettendo consolefont per testare il filtro)
+	// Populate mkinitcpio + mkinitcpio-archiso install/runtime hooks (omitting consolefont to test filtering)
 	for _, h := range []string{"archiso", "archiso_loop_mnt"} {
 		p := filepath.Join(rootDir, "usr/lib/initcpio/hooks", h)
 		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
@@ -210,68 +210,68 @@ func TestArchisoBuildInjectsLiveHooksAndRestoresDropins(t *testing.T) {
 	var capturedCfg string
 	execInitramfsCmd = func(rDir string, name string, args ...string) error {
 		if name != "mkinitcpio" {
-			t.Fatalf("binario inatteso %q, atteso mkinitcpio", name)
+			t.Fatalf("unexpected binary %q, expected mkinitcpio", name)
 		}
-		// Durante l'esecuzione di mkinitcpio i drop-in *.conf devono essere oscurati
+		// During mkinitcpio execution, *.conf drop-ins must be stashed
 		if _, err := os.Stat(etcDropin); !os.IsNotExist(err) {
-			t.Errorf("drop-in %s non oscurato durante mkinitcpio", etcDropin)
+			t.Errorf("drop-in %s not stashed during mkinitcpio", etcDropin)
 		}
 		if _, err := os.Stat(usrDropin); !os.IsNotExist(err) {
-			t.Errorf("drop-in %s non oscurato durante mkinitcpio", usrDropin)
+			t.Errorf("drop-in %s not stashed during mkinitcpio", usrDropin)
 		}
 
 		rawCfg, err := os.ReadFile(filepath.Join(rDir, "etc/mkinitcpio-eggs.conf"))
 		if err != nil {
-			t.Fatalf("mkinitcpio-eggs.conf mancante durante build: %v", err)
+			t.Fatalf("mkinitcpio-eggs.conf missing during build: %v", err)
 		}
 		capturedCfg = string(rawCfg)
 
-		// Simula la generazione in /boot/eggs-initrd.img dentro il chroot
+		// Simulate generation at /boot/eggs-initrd.img inside the chroot
 		return os.WriteFile(filepath.Join(rDir, "boot/eggs-initrd.img"), []byte("FAKE-ARCHISO-INITRAMFS"), 0644)
 	}
 
 	drv := &ArchisoDriver{}
 	if err := drv.Build(rootDir, "6.12.7-arch1-1", outInitrd); err != nil {
-		t.Fatalf("ArchisoDriver.Build fallita: %v", err)
+		t.Fatalf("ArchisoDriver.Build failed: %v", err)
 	}
 
 	wantHooks := "HOOKS=(base udev microcode modconf kms archiso archiso_loop_mnt block filesystems keyboard keymap)"
 	if !strings.Contains(capturedCfg, wantHooks) {
-		t.Errorf("HOOKS generati non corretti:\ngot:\n%s\nwant substring:\n%s", capturedCfg, wantHooks)
+		t.Errorf("incorrect generated HOOKS:\ngot:\n%s\nwant substring:\n%s", capturedCfg, wantHooks)
 	}
 	if strings.Contains(capturedCfg, "autodetect") || strings.Contains(capturedCfg, "fsck") {
-		t.Errorf("la config live non deve contenere autodetect o fsck:\n%s", capturedCfg)
+		t.Errorf("live config must not contain autodetect or fsck:\n%s", capturedCfg)
 	}
 
-	// Verifica copia verso l'host fuori dal chroot
+	// Verify copy to host outside the chroot
 	gotImg, err := os.ReadFile(outInitrd)
 	if err != nil || string(gotImg) != "FAKE-ARCHISO-INITRAMFS" {
-		t.Fatalf("immagine initramfs finale non copiata correttamente: %q (%v)", string(gotImg), err)
+		t.Fatalf("final initramfs image not copied properly: %q (%v)", string(gotImg), err)
 	}
 
-	// Verifica pulizia file temporanei e ripristino integrale di /etc/mkinitcpio.conf e dei drop-in
+	// Verify cleanup of temporary files and full restoration of /etc/mkinitcpio.conf and drop-ins
 	if _, err := os.Stat(filepath.Join(rootDir, "etc/mkinitcpio-eggs.conf")); !os.IsNotExist(err) {
-		t.Errorf("mkinitcpio-eggs.conf temporaneo non rimosso da liveroot")
+		t.Errorf("temporary mkinitcpio-eggs.conf not removed from liveroot")
 	}
 	if _, err := os.Stat(filepath.Join(rootDir, "boot/eggs-initrd.img")); !os.IsNotExist(err) {
-		t.Errorf("boot/eggs-initrd.img temporaneo non rimosso da liveroot")
+		t.Errorf("temporary boot/eggs-initrd.img not removed from liveroot")
 	}
 	afterConf, _ := os.ReadFile(filepath.Join(rootDir, "etc/mkinitcpio.conf"))
 	if string(afterConf) != origConf {
-		t.Errorf("/etc/mkinitcpio.conf alterato:\ngot:  %q\nwant: %q", string(afterConf), origConf)
+		t.Errorf("/etc/mkinitcpio.conf modified:\ngot:  %q\nwant: %q", string(afterConf), origConf)
 	}
 	if _, err := os.Stat(etcDropin); err != nil {
-		t.Errorf("drop-in %s non ripristinato: %v", etcDropin, err)
+		t.Errorf("drop-in %s not restored: %v", etcDropin, err)
 	}
 	if _, err := os.Stat(usrDropin); err != nil {
-		t.Errorf("drop-in %s non ripristinato: %v", usrDropin, err)
+		t.Errorf("drop-in %s not restored: %v", usrDropin, err)
 	}
 
 	boot := drv.BootConfig("ARCH_DYNAMIC_HOST")
 	if !strings.Contains(boot.KernelArgs, "cow_spacesize=2G") ||
 		!strings.Contains(boot.KernelArgs, "archisolabel=ARCH_DYNAMIC_HOST") ||
 		!strings.Contains(boot.KernelArgs, "archisobasedir=live") {
-		t.Errorf("KernelArgs archiso incompleti: %q", boot.KernelArgs)
+		t.Errorf("incomplete archiso KernelArgs: %q", boot.KernelArgs)
 	}
 }
 
@@ -280,12 +280,12 @@ func TestArchisoBuildFailsClearlyWhenHooksMissing(t *testing.T) {
 	drv := &ArchisoDriver{}
 	err := drv.Build(rootDir, "6.12.7-arch1-1", filepath.Join(t.TempDir(), "initrd.img"))
 	if err == nil || !strings.Contains(err.Error(), "mkinitcpio-archiso") {
-		t.Fatalf("atteso errore esplicito su mkinitcpio-archiso mancante, ottenuto: %v", err)
+		t.Fatalf("expected explicit error about missing mkinitcpio-archiso, got: %v", err)
 	}
 }
 
 func TestDetectSELinuxOrthogonalAcrossDistros(t *testing.T) {
-	// 1. Sistema Debian/apt con SELinux attivo -> selinux=0 iniettato anche su live-boot
+	// 1. Debian/apt system with active SELinux -> selinux=0 injected even on live-boot
 	debRoot := t.TempDir()
 	for _, f := range []string{
 		"usr/bin/apt-get",
@@ -313,14 +313,14 @@ func TestDetectSELinuxOrthogonalAcrossDistros(t *testing.T) {
 		t.Fatalf("DetectProfile(debian+selinux): %v", err)
 	}
 	if !prof.SELinux.NeedsLiveDisable() || !prof.SELinux.NeedsTargetRelabel() || !prof.SELinux.HasAutorelabel {
-		t.Fatalf("stato SELinux Debian errato: %+v", prof.SELinux)
+		t.Fatalf("incorrect Debian SELinux state: %+v", prof.SELinux)
 	}
 	boot := prof.BootConfig("DEBIAN_SELINUX_HOST")
 	if !strings.Contains(boot.KernelArgs, "boot=live") || !strings.Contains(boot.KernelArgs, "selinux=0") {
-		t.Fatalf("KernelArgs Debian+SELinux atteso selinux=0: %q", boot.KernelArgs)
+		t.Fatalf("expected selinux=0 in Debian+SELinux KernelArgs: %q", boot.KernelArgs)
 	}
 
-	// 2. Layout /usr/etc/selinux/config (es. openSUSE Tumbleweed/Slowroll) + modalità permissive
+	// 2. /usr/etc/selinux/config layout (e.g., openSUSE Tumbleweed/Slowroll) + permissive mode
 	suseRoot := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(suseRoot, "usr/etc/selinux"), 0755); err != nil {
 		t.Fatal(err)
@@ -330,10 +330,10 @@ func TestDetectSELinuxOrthogonalAcrossDistros(t *testing.T) {
 	}
 	stSuse := DetectSELinux(suseRoot)
 	if !stSuse.Present || stSuse.ConfiguredMode != SELinuxPermissive || !stSuse.NeedsLiveDisable() || !stSuse.NeedsTargetRelabel() {
-		t.Fatalf("stato SELinux /usr/etc errato: %+v", stSuse)
+		t.Fatalf("incorrect /usr/etc SELinux state: %+v", stSuse)
 	}
 
-	// 3. SELinux esplicitamente disabilitato -> nessun selinux=0 né relabel richiesto
+	// 3. Explicitly disabled SELinux -> neither selinux=0 nor relabel required
 	disabledRoot := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(disabledRoot, "etc/selinux"), 0755); err != nil {
 		t.Fatal(err)
@@ -343,7 +343,7 @@ func TestDetectSELinuxOrthogonalAcrossDistros(t *testing.T) {
 	}
 	stDis := DetectSELinux(disabledRoot)
 	if !stDis.Present || stDis.ConfiguredMode != SELinuxDisabled || stDis.NeedsLiveDisable() || stDis.NeedsTargetRelabel() {
-		t.Fatalf("stato SELinux disabled errato: %+v", stDis)
+		t.Fatalf("incorrect disabled SELinux state: %+v", stDis)
 	}
 }
 
@@ -361,7 +361,7 @@ func TestDracutPriorityOnGarudaAndDracutArchWithCoexistingMkinitcpio(t *testing.
 		}
 	}
 
-	// 1. Garuda Linux (pacman + dracut) anche con mkinitcpio e archiso installati (es. garuda-tools)
+	// 1. Garuda Linux (pacman + dracut) even when mkinitcpio and archiso are installed (e.g., garuda-tools)
 	garudaWithArchiso := t.TempDir()
 	writeTree(t, garudaWithArchiso, map[string]string{
 		"etc/os-release":                           "ID=garuda\nID_LIKE=arch\n",
@@ -374,18 +374,18 @@ func TestDracutPriorityOnGarudaAndDracutArchWithCoexistingMkinitcpio(t *testing.
 		"usr/lib/dracut/modules.d/90dmsquash-live": "# dmsquash\n",
 	})
 	if !IsDracutSystem(garudaWithArchiso) {
-		t.Fatal("IsDracutSystem(garudaWithArchiso) atteso true")
+		t.Fatal("expected IsDracutSystem(garudaWithArchiso) to be true")
 	}
 	profGaruda, err := DetectProfile(garudaWithArchiso, DefaultPackageManagers(), DefaultInitramfsDrivers())
 	if err != nil {
 		t.Fatalf("DetectProfile(garudaWithArchiso): %v", err)
 	}
 	if profGaruda.PkgManager.Name() != "pacman" || profGaruda.Initramfs.Name() != "dracut" {
-		t.Fatalf("Garuda con archiso collaterale deve usare pacman+dracut, ottenuto %s+%s",
+		t.Fatalf("Garuda with incidental archiso must use pacman+dracut, got %s+%s",
 			profGaruda.PkgManager.Name(), profGaruda.Initramfs.Name())
 	}
 
-	// 2. Arch generica configurata con dracut-hook / dracut-rebuild anche con archiso presente
+	// 2. Generic Arch configured with dracut-hook / dracut-rebuild even when archiso is present
 	archWithDracutHook := t.TempDir()
 	writeTree(t, archWithDracutHook, map[string]string{
 		"etc/os-release":                                 "ID=arch\n",
@@ -400,10 +400,10 @@ func TestDracutPriorityOnGarudaAndDracutArchWithCoexistingMkinitcpio(t *testing.
 		t.Fatalf("DetectProfile(archWithDracutHook): %v", err)
 	}
 	if profArchDracut.Initramfs.Name() != "dracut" {
-		t.Fatalf("Arch con 90-dracut-install.hook deve usare dracut, ottenuto %s", profArchDracut.Initramfs.Name())
+		t.Fatalf("Arch with 90-dracut-install.hook must use dracut, got %s", profArchDracut.Initramfs.Name())
 	}
 
-	// 3. Arch standard basata su mkinitcpio con dracut solo come dipendenza collaterale -> archiso
+	// 3. Standard mkinitcpio-based Arch with dracut present only as an incidental dependency -> archiso
 	stdArch := t.TempDir()
 	writeTree(t, stdArch, map[string]string{
 		"etc/os-release":                 "ID=arch\n",
@@ -414,14 +414,14 @@ func TestDracutPriorityOnGarudaAndDracutArchWithCoexistingMkinitcpio(t *testing.
 		"etc/mkinitcpio.conf":            "HOOKS=(base udev autodetect)\n",
 	})
 	if IsDracutSystem(stdArch) {
-		t.Fatal("IsDracutSystem(stdArch) atteso false quando mkinitcpio è il generatore primario")
+		t.Fatal("expected IsDracutSystem(stdArch) to be false when mkinitcpio is the primary generator")
 	}
 	profStdArch, err := DetectProfile(stdArch, DefaultPackageManagers(), DefaultInitramfsDrivers())
 	if err != nil {
 		t.Fatalf("DetectProfile(stdArch): %v", err)
 	}
 	if profStdArch.Initramfs.Name() != "archiso" {
-		t.Fatalf("Arch standard con mkinitcpio deve usare archiso, ottenuto %s", profStdArch.Initramfs.Name())
+		t.Fatalf("standard Arch with mkinitcpio must use archiso, got %s", profStdArch.Initramfs.Name())
 	}
 }
 
@@ -446,19 +446,19 @@ func TestAlpineProfileAndDynamicKernelArgs(t *testing.T) {
 		t.Fatalf("DetectProfile(alpine): %v", err)
 	}
 	if prof.PkgManager.Name() != "apk" || prof.Initramfs.Name() != "alpine" {
-		t.Fatalf("profilo Alpine inatteso: %s + %s", prof.PkgManager.Name(), prof.Initramfs.Name())
+		t.Fatalf("unexpected Alpine profile: %s + %s", prof.PkgManager.Name(), prof.Initramfs.Name())
 	}
 
 	boot := prof.BootConfig("ALPINE_3_21_0_ALPINELIVE")
 	if boot.LiveDir != "live" || boot.SquashFSName != "filesystem.squashfs" {
-		t.Fatalf("BootParams Alpine inattesi: %+v", boot)
+		t.Fatalf("unexpected Alpine BootParams: %+v", boot)
 	}
 	for _, want := range []string{
 		"alpinelivelabel=ALPINE_3_21_0_ALPINELIVE",
 		"alpinelivesquashfs=/mnt/live/filesystem.squashfs",
 	} {
 		if !strings.Contains(boot.KernelArgs, want) {
-			t.Errorf("KernelArgs Alpine privi di %q: %q", want, boot.KernelArgs)
+			t.Errorf("Alpine KernelArgs missing %q: %q", want, boot.KernelArgs)
 		}
 	}
 }
@@ -477,8 +477,8 @@ func TestInitramfsToolsPriorityOverDracutOnDebianUbuntuDevuan(t *testing.T) {
 		}
 	}
 
-	// 1. Ubuntu 26.x ibrida con update-initramfs + casper + dracut (e anche live.conf con initramfs=dracut):
-	//    deve preferire initramfs-tools (casper) e mai considerare il sistema come dracut primario.
+	// 1. Hybrid Ubuntu 26.x with update-initramfs + casper + dracut (and even live.conf with initramfs=dracut):
+	//    must prefer initramfs-tools (casper) and never treat the system as primary dracut.
 	ubuntuHybrid := t.TempDir()
 	writeTree(t, ubuntuHybrid, map[string]string{
 		"etc/os-release":                           "ID=ubuntu\nID_LIKE=debian\nVERSION_ID=\"26.04\"\n",
@@ -490,22 +490,22 @@ func TestInitramfsToolsPriorityOverDracutOnDebianUbuntuDevuan(t *testing.T) {
 		"etc/penguins-eggs.d/live.conf":            "mode=standard\ninitramfs=dracut\n",
 	})
 	if !PrefersInitramfsTools(ubuntuHybrid) {
-		t.Fatal("PrefersInitramfsTools(ubuntuHybrid) atteso true")
+		t.Fatal("expected PrefersInitramfsTools(ubuntuHybrid) to be true")
 	}
 	if IsDracutSystem(ubuntuHybrid) {
-		t.Fatal("IsDracutSystem(ubuntuHybrid) atteso false quando update-initramfs è presente")
+		t.Fatal("expected IsDracutSystem(ubuntuHybrid) to be false when update-initramfs is present")
 	}
 	profUbuntu, err := DetectProfile(ubuntuHybrid, DefaultPackageManagers(), DefaultInitramfsDrivers())
 	if err != nil {
 		t.Fatalf("DetectProfile(ubuntuHybrid): %v", err)
 	}
 	if profUbuntu.PkgManager.Name() != "apt" || profUbuntu.Initramfs.Name() != "casper" {
-		t.Fatalf("Ubuntu ibrida con update-initramfs+dracut deve usare apt+casper, ottenuto %s+%s",
+		t.Fatalf("hybrid Ubuntu with update-initramfs+dracut must use apt+casper, got %s+%s",
 			profUbuntu.PkgManager.Name(), profUbuntu.Initramfs.Name())
 	}
 
-	// 2. Ubuntu 26.x / Debian vergine con update-initramfs + dracut ma senza casper/live-boot ancora installati:
-	//    DracutDriver.Detect deve restituire false per non scavalcare initramfs-tools.
+	// 2. Virgin Ubuntu 26.x / Debian with update-initramfs + dracut without casper/live-boot installed yet:
+	//    DracutDriver.Detect must return false so it does not override initramfs-tools.
 	ubuntuVirginHybrid := t.TempDir()
 	writeTree(t, ubuntuVirginHybrid, map[string]string{
 		"etc/os-release":            "ID=ubuntu\nID_LIKE=debian\n",
@@ -514,13 +514,13 @@ func TestInitramfsToolsPriorityOverDracutOnDebianUbuntuDevuan(t *testing.T) {
 		"usr/bin/dracut":            "#!/bin/sh\n",
 	})
 	if (&DracutDriver{}).Detect(ubuntuVirginHybrid) {
-		t.Fatal("DracutDriver.Detect(ubuntuVirginHybrid) atteso false quando update-initramfs è presente")
+		t.Fatal("expected DracutDriver.Detect(ubuntuVirginHybrid) to be false when update-initramfs is present")
 	}
 	if drv, err := DetectInitramfsDriver(ubuntuVirginHybrid, DefaultInitramfsDrivers()); err == nil {
-		t.Fatalf("DetectInitramfsDriver su Ubuntu vergine senza casper non deve scegliere %q", drv.Name())
+		t.Fatalf("DetectInitramfsDriver on virgin Ubuntu without casper must not select %q", drv.Name())
 	}
 
-	// 3. Debian / Devuan con update-initramfs + live-boot + dracut -> live-boot
+	// 3. Debian / Devuan with update-initramfs + live-boot + dracut -> live-boot
 	for _, distroID := range []string{"debian", "devuan"} {
 		debHybrid := t.TempDir()
 		writeTree(t, debHybrid, map[string]string{
@@ -531,18 +531,18 @@ func TestInitramfsToolsPriorityOverDracutOnDebianUbuntuDevuan(t *testing.T) {
 			"usr/share/initramfs-tools/scripts/live": "# live-boot\n",
 		})
 		if IsDracutSystem(debHybrid) {
-			t.Fatalf("IsDracutSystem(%s ibrida) atteso false", distroID)
+			t.Fatalf("expected IsDracutSystem(hybrid %s) to be false", distroID)
 		}
 		profDeb, err := DetectProfile(debHybrid, DefaultPackageManagers(), DefaultInitramfsDrivers())
 		if err != nil {
-			t.Fatalf("DetectProfile(%s ibrida): %v", distroID, err)
+			t.Fatalf("DetectProfile(hybrid %s): %v", distroID, err)
 		}
 		if profDeb.Initramfs.Name() != "live-boot" {
-			t.Fatalf("%s ibrida con update-initramfs+dracut deve usare live-boot, ottenuto %s", distroID, profDeb.Initramfs.Name())
+			t.Fatalf("hybrid %s with update-initramfs+dracut must use live-boot, got %s", distroID, profDeb.Initramfs.Name())
 		}
 	}
 
-	// 4. Ubuntu / Debian priva di update-initramfs (initramfs-tools assente, solo dracut) -> fallback su dracut
+	// 4. Ubuntu / Debian without update-initramfs (initramfs-tools absent, dracut only) -> fall back to dracut
 	ubuntuPureDracut := t.TempDir()
 	writeTree(t, ubuntuPureDracut, map[string]string{
 		"etc/os-release":  "ID=ubuntu\nID_LIKE=debian\nVERSION_ID=\"26.04\"\n",
@@ -550,17 +550,17 @@ func TestInitramfsToolsPriorityOverDracutOnDebianUbuntuDevuan(t *testing.T) {
 		"usr/bin/dracut":  "#!/bin/sh\n",
 	})
 	if PrefersInitramfsTools(ubuntuPureDracut) {
-		t.Fatal("PrefersInitramfsTools(ubuntuPureDracut) atteso false quando initramfs-tools non è installato")
+		t.Fatal("expected PrefersInitramfsTools(ubuntuPureDracut) to be false when initramfs-tools is not installed")
 	}
 	if !IsDracutSystem(ubuntuPureDracut) {
-		t.Fatal("IsDracutSystem(ubuntuPureDracut) atteso true in assenza di initramfs-tools")
+		t.Fatal("expected IsDracutSystem(ubuntuPureDracut) to be true when initramfs-tools is absent")
 	}
 	profPureDracut, err := DetectProfile(ubuntuPureDracut, DefaultPackageManagers(), DefaultInitramfsDrivers())
 	if err != nil {
 		t.Fatalf("DetectProfile(ubuntuPureDracut): %v", err)
 	}
 	if profPureDracut.PkgManager.Name() != "apt" || profPureDracut.Initramfs.Name() != "dracut" {
-		t.Fatalf("Ubuntu priva di initramfs-tools deve ripiegare su apt+dracut, ottenuto %s+%s",
+		t.Fatalf("Ubuntu without initramfs-tools must fall back to apt+dracut, got %s+%s",
 			profPureDracut.PkgManager.Name(), profPureDracut.Initramfs.Name())
 	}
 }
@@ -583,17 +583,17 @@ func TestOpenKylinBuildEnforcesBusyboxAndMostModulesDropin(t *testing.T) {
 	var capturedDropin, capturedModules string
 	execInitramfsCmd = func(rDir string, name string, args ...string) error {
 		if name != "mkinitramfs" {
-			t.Fatalf("binario inatteso %q, atteso mkinitramfs", name)
+			t.Fatalf("unexpected binary %q, expected mkinitramfs", name)
 		}
 		rawDropin, err := os.ReadFile(filepath.Join(rDir, "etc/initramfs-tools/conf.d/zz-eggs-live"))
 		if err != nil {
-			t.Fatalf("drop-in zz-eggs-live mancante durante mkinitramfs: %v", err)
+			t.Fatalf("drop-in zz-eggs-live missing during mkinitramfs: %v", err)
 		}
 		capturedDropin = string(rawDropin)
 
 		rawMods, err := os.ReadFile(filepath.Join(rDir, "etc/initramfs-tools/modules"))
 		if err != nil {
-			t.Fatalf("etc/initramfs-tools/modules mancante: %v", err)
+			t.Fatalf("etc/initramfs-tools/modules missing: %v", err)
 		}
 		capturedModules = string(rawMods)
 
@@ -602,23 +602,23 @@ func TestOpenKylinBuildEnforcesBusyboxAndMostModulesDropin(t *testing.T) {
 
 	drv := &OpenKylinDriver{}
 	if err := drv.Build(rootDir, "6.6.0-kylin", outInitrd); err != nil {
-		t.Fatalf("OpenKylinDriver.Build fallita: %v", err)
+		t.Fatalf("OpenKylinDriver.Build failed: %v", err)
 	}
 
 	for _, want := range []string{"MODULES=most", "BUSYBOX=y", "RESUME=none"} {
 		if !strings.Contains(capturedDropin, want) {
-			t.Errorf("zz-eggs-live privo di %q:\n%s", want, capturedDropin)
+			t.Errorf("zz-eggs-live missing %q:\n%s", want, capturedDropin)
 		}
 	}
 	for _, mod := range []string{"virtio_blk", "virtio_scsi", "sr_mod", "cdrom", "loop", "squashfs", "isofs", "overlay"} {
 		if !strings.Contains(capturedModules, mod) {
-			t.Errorf("initramfs-tools/modules privo di %q:\n%s", mod, capturedModules)
+			t.Errorf("initramfs-tools/modules missing %q:\n%s", mod, capturedModules)
 		}
 	}
 
-	// Il drop-in temporaneo zz-eggs-live deve essere rimosso dopo la build
+	// Temporary zz-eggs-live drop-in must be removed after the build
 	if _, err := os.Stat(filepath.Join(rootDir, "etc/initramfs-tools/conf.d/zz-eggs-live")); !os.IsNotExist(err) {
-		t.Errorf("zz-eggs-live non rimosso da liveroot dopo Build")
+		t.Errorf("zz-eggs-live not removed from liveroot after Build")
 	}
 }
 
@@ -630,14 +630,14 @@ func TestAlpineDriverBuildOASidecarAndCleanup(t *testing.T) {
 	origMkinitfsConf := "features=\"ata base ide scsi usb virtio ext4\"\n"
 
 	files := map[string]string{
-		"sbin/mkinitfs":                           "#!/bin/sh\n",
-		"usr/share/mkinitfs/initramfs-init":       origInit,
-		"etc/mkinitfs/mkinitfs.conf":              origMkinitfsConf,
-		"etc/mkinitfs/features.d/base.files":      "/bin/busybox\n",
-		"etc/mkinitfs/features.d/virtio.modules":  "kernel/drivers/virtio\n",
+		"sbin/mkinitfs":                            "#!/bin/sh\n",
+		"usr/share/mkinitfs/initramfs-init":        origInit,
+		"etc/mkinitfs/mkinitfs.conf":               origMkinitfsConf,
+		"etc/mkinitfs/features.d/base.files":       "/bin/busybox\n",
+		"etc/mkinitfs/features.d/virtio.modules":   "kernel/drivers/virtio\n",
 		"etc/mkinitfs/features.d/squashfs.modules": "kernel/fs/squashfs\n",
-		"etc/mkinitfs/features.d/ext4.modules":    "kernel/fs/ext4\n",
-		"etc/mkinitfs/features.d/btrfs.modules":   "kernel/fs/btrfs\n",
+		"etc/mkinitfs/features.d/ext4.modules":     "kernel/fs/ext4\n",
+		"etc/mkinitfs/features.d/btrfs.modules":    "kernel/fs/btrfs\n",
 	}
 	for rel, content := range files {
 		full := filepath.Join(rootDir, rel)
@@ -656,25 +656,25 @@ func TestAlpineDriverBuildOASidecarAndCleanup(t *testing.T) {
 	var capturedArgs []string
 	execInitramfsCmd = func(rDir string, name string, args ...string) error {
 		if name != "mkinitfs" {
-			t.Fatalf("binario inatteso %q, atteso mkinitfs", name)
+			t.Fatalf("unexpected binary %q, expected mkinitfs", name)
 		}
 		capturedArgs = append([]string{}, args...)
 
 		rawCustomInit, err := os.ReadFile(filepath.Join(rDir, "tmp/initramfs-penguins-eggs-init"))
 		if err != nil {
-			t.Fatalf("custom init OA-SIDECAR mancante durante mkinitfs: %v", err)
+			t.Fatalf("custom OA-SIDECAR init missing during mkinitfs: %v", err)
 		}
 		capturedInit = string(rawCustomInit)
 
 		rawLiveConf, err := os.ReadFile(filepath.Join(rDir, "etc/mkinitfs/eggs-live.conf"))
 		if err != nil {
-			t.Fatalf("eggs-live.conf mancante durante mkinitfs: %v", err)
+			t.Fatalf("eggs-live.conf missing during mkinitfs: %v", err)
 		}
 		capturedLiveConf = string(rawLiveConf)
 
 		rawMods, err := os.ReadFile(filepath.Join(rDir, "etc/mkinitfs/features.d/oalive.modules"))
 		if err != nil {
-			t.Fatalf("oalive.modules mancante durante mkinitfs: %v", err)
+			t.Fatalf("oalive.modules missing during mkinitfs: %v", err)
 		}
 		capturedOAMods = string(rawMods)
 
@@ -683,38 +683,38 @@ func TestAlpineDriverBuildOASidecarAndCleanup(t *testing.T) {
 
 	drv := &AlpineDriver{}
 	if err := drv.Build(rootDir, "6.12.13-0-lts", outInitrd); err != nil {
-		t.Fatalf("AlpineDriver.Build fallita: %v", err)
+		t.Fatalf("AlpineDriver.Build failed: %v", err)
 	}
 
 	wantArgs := "-i /tmp/initramfs-penguins-eggs-init -c /etc/mkinitfs/eggs-live.conf -o /boot/eggs-initrd.img 6.12.13-0-lts"
 	if strings.Join(capturedArgs, " ") != wantArgs {
-		t.Fatalf("argomenti mkinitfs = %q, atteso %q", strings.Join(capturedArgs, " "), wantArgs)
+		t.Fatalf("mkinitfs args = %q, expected %q", strings.Join(capturedArgs, " "), wantArgs)
 	}
 
 	for _, want := range []string{"[OA-SIDECAR]", "virtio_pci", "modalias", "alpinelivelabel=*", "/sysroot/lib/live/mount", "switch_root -c /dev/console /sysroot /sbin/init"} {
 		if !strings.Contains(capturedInit, want) {
-			t.Errorf("custom init OA-SIDECAR privo di %q:\n%s", want, capturedInit)
+			t.Errorf("custom OA-SIDECAR init missing %q:\n%s", want, capturedInit)
 		}
 	}
 	for _, feat := range []string{"base", "virtio", "ext4", "btrfs", "squashfs", "oalive"} {
 		if !strings.Contains(capturedLiveConf, feat) {
-			t.Errorf("eggs-live.conf privo della feature %q: %s", feat, capturedLiveConf)
+			t.Errorf("eggs-live.conf missing feature %q: %s", feat, capturedLiveConf)
 		}
 	}
 	for _, mod := range []string{"kernel/fs/isofs", "kernel/fs/squashfs", "kernel/fs/overlayfs", "kernel/fs/loop"} {
 		if !strings.Contains(capturedOAMods, mod) {
-			t.Errorf("oalive.modules privo di %q: %s", mod, capturedOAMods)
+			t.Errorf("oalive.modules missing %q: %s", mod, capturedOAMods)
 		}
 	}
 
-	// Verifica isolamento: initramfs-init e mkinitfs.conf originali intatti e tutti i temporanei rimossi
+	// Verify isolation: original initramfs-init and mkinitfs.conf intact and all temporary files removed
 	afterInit, _ := os.ReadFile(filepath.Join(rootDir, "usr/share/mkinitfs/initramfs-init"))
 	if string(afterInit) != origInit {
-		t.Errorf("initramfs-init originale modificato su disco!")
+		t.Errorf("original initramfs-init modified on disk!")
 	}
 	afterConf, _ := os.ReadFile(filepath.Join(rootDir, "etc/mkinitfs/mkinitfs.conf"))
 	if string(afterConf) != origMkinitfsConf {
-		t.Errorf("mkinitfs.conf originale modificato su disco!")
+		t.Errorf("original mkinitfs.conf modified on disk!")
 	}
 	for _, tmpRel := range []string{
 		"tmp/initramfs-penguins-eggs-init",
@@ -723,7 +723,7 @@ func TestAlpineDriverBuildOASidecarAndCleanup(t *testing.T) {
 		"boot/eggs-initrd.img",
 	} {
 		if _, err := os.Stat(filepath.Join(rootDir, tmpRel)); !os.IsNotExist(err) {
-			t.Errorf("file temporaneo %s non rimosso dopo AlpineDriver.Build", tmpRel)
+			t.Errorf("temporary file %s not removed after AlpineDriver.Build", tmpRel)
 		}
 	}
 }

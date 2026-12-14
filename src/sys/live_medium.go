@@ -6,13 +6,13 @@ import (
 	"strings"
 )
 
-// LiveMediumMountPoints elenca in ordine di priorità i mountpoint reali del supporto live
-// utilizzati dalle diverse famiglie di initramfs (live-boot, dracut, archiso, miso, casper, alpine).
+// LiveMediumMountPoints lists in priority order the actual live medium mountpoints
+// used across initramfs families (live-boot, dracut, archiso, miso, casper, alpine).
 var LiveMediumMountPoints = []string{
 	"/run/live/medium",       // Debian, Devuan, openKylin, Ubuntu/Mint (live-boot / casper)
 	"/lib/live/mount/medium", // live-boot legacy
 	"/run/initramfs/live",    // Fedora, openSUSE, Garuda, EndeavourOS (dracut dmsquash-live)
-	"/run/archiso/bootmnt",   // Arch Linux e derivate (archiso)
+	"/run/archiso/bootmnt",   // Arch Linux and derivatives (archiso)
 	"/run/miso/bootmnt",      // Manjaro / BigLinux (miso)
 	"/cdrom",                 // Ubuntu / Mint (casper)
 	"/mnt",                   // Alpine live
@@ -33,7 +33,7 @@ var liveMediumSquashCandidates = []string{
 	"live/riscv64/rootfs.sfs",
 	"live/livefs.sfs",
 	"live/rootfs.sfs",
-	// Compatibilità con layout upstream/legacy
+	// Compatibility with upstream/legacy layouts
 	"LiveOS/squashfs.img",
 	"arch/x86_64/airootfs.sfs",
 	"arch/aarch64/airootfs.sfs",
@@ -46,9 +46,9 @@ var liveMediumSquashCandidates = []string{
 	"manjaro/rootfs.sfs",
 }
 
-// HasLiveMediumMarker verifica che mediumDir sia un supporto live effettivamente montato
-// controllando la presenza di /.disk/info, /.disk/id/<uuid> o /live/filesystem.squashfs
-// (o dell'immagine SquashFS della rispettiva famiglia).
+// HasLiveMediumMarker checks whether mediumDir is an actually mounted live medium
+// by verifying the presence of /.disk/info, /.disk/id/<uuid>, or /live/filesystem.squashfs
+// (or the SquashFS image of the corresponding family).
 func HasLiveMediumMarker(mediumDir string) bool {
 	st, err := os.Stat(mediumDir)
 	if err != nil || !st.IsDir() {
@@ -70,8 +70,8 @@ func HasLiveMediumMarker(mediumDir string) bool {
 	return FindLiveSquashfsInMedium(mediumDir) != ""
 }
 
-// FindLiveSquashfsInMedium restituisce il percorso dell'immagine SquashFS all'interno
-// di un mountpoint live, oppure "" se assente.
+// FindLiveSquashfsInMedium returns the SquashFS image path inside
+// a live mountpoint, or "" if absent.
 func FindLiveSquashfsInMedium(mediumDir string) string {
 	if mediumDir == "" {
 		return ""
@@ -85,14 +85,14 @@ func FindLiveSquashfsInMedium(mediumDir string) string {
 	return ""
 }
 
-// DetectLiveMedium rileva dinamicamente a runtime il mountpoint del supporto ISO/USB live su "/".
+// DetectLiveMedium dynamically detects at runtime the live ISO/USB medium mountpoint on "/".
 func DetectLiveMedium() string {
 	return DetectLiveMediumAt("/")
 }
 
-// DetectLiveMediumAt verifica in sequenza i mountpoint reali delle varie famiglie sotto rootDir
+// DetectLiveMediumAt sequentially probes actual live medium mountpoints across families under rootDir
 // (/run/live/medium, /lib/live/mount/medium, /run/initramfs/live, /run/archiso/bootmnt, /run/miso/bootmnt, ...)
-// restituendo il primo che espone /.disk/info o /live/filesystem.squashfs (o i marcatori equivalenti).
+// returning the first one exposing /.disk/info or /live/filesystem.squashfs (or equivalent markers).
 func DetectLiveMediumAt(rootDir string) string {
 	if rootDir == "" {
 		rootDir = "/"

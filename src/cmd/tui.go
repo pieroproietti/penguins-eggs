@@ -100,10 +100,10 @@ func (m selectModel) View() string {
 	return b.String()
 }
 
-// tuiSelect mostra un menu interattivo Bubble Tea (con fallback numerico se non-TTY).
+// tuiSelect displays an interactive Bubble Tea menu (with numeric fallback when non-TTY).
 func tuiSelect(title string, options []tuiOption, defaultIdx int) (string, error) {
 	if len(options) == 0 {
-		return "", fmt.Errorf("nessuna opzione disponibile")
+		return "", fmt.Errorf("no options available")
 	}
 	idx := defaultIdx
 	if idx < 0 || idx >= len(options) {
@@ -119,7 +119,7 @@ func tuiSelect(title string, options []tuiOption, defaultIdx int) (string, error
 			}
 			fmt.Printf("  %s [%d] %s\n", defMark, i+1, opt.Label)
 		}
-		fmt.Printf("Scelta [1-%d] (Invio=%d): ", len(options), idx+1)
+		fmt.Printf("Choice [1-%d] (Enter=%d): ", len(options), idx+1)
 		line, err := getStdinReader().ReadString('\n')
 		if err != nil && strings.TrimSpace(line) == "" {
 			return "", err
@@ -130,7 +130,7 @@ func tuiSelect(title string, options []tuiOption, defaultIdx int) (string, error
 		}
 		n, convErr := strconv.Atoi(trimmed)
 		if convErr != nil || n < 1 || n > len(options) {
-			return "", fmt.Errorf("scelta non valida: %s", trimmed)
+			return "", fmt.Errorf("invalid choice: %s", trimmed)
 		}
 		return options[n-1].Value, nil
 	}
@@ -146,7 +146,7 @@ func tuiSelect(title string, options []tuiOption, defaultIdx int) (string, error
 	}
 	fm := final.(selectModel)
 	if fm.quitting {
-		return "", fmt.Errorf("operazione annullata")
+		return "", fmt.Errorf("operation canceled")
 	}
 	return fm.options[fm.cursor].Value, nil
 }
@@ -171,7 +171,7 @@ func (m confirmModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		case "left", "h", "right", "l", "tab":
 			m.value = !m.value
-		case "y", "Y", "s", "S":
+		case "y", "Y":
 			m.value = true
 			m.chosen = true
 			return m, tea.Quit
@@ -206,7 +206,7 @@ func (m confirmModel) View() string {
 		tuiDim.Render("←/→ switch · enter confirm · esc cancel"))
 }
 
-// tuiConfirm chiede conferma Sì/No tramite Bubble Tea (o fallback riga se non-TTY).
+// tuiConfirm prompts for Yes/No confirmation via Bubble Tea (or line fallback when non-TTY).
 func tuiConfirm(prompt string, defaultYes bool) (bool, error) {
 	if !isStdinTTY() {
 		hint := "[y/N]"
@@ -222,7 +222,7 @@ func tuiConfirm(prompt string, defaultYes bool) (bool, error) {
 		if ans == "" {
 			return defaultYes, nil
 		}
-		return ans == "y" || ans == "yes" || ans == "s" || ans == "si" || ans == "sì", nil
+		return ans == "y" || ans == "yes", nil
 	}
 
 	m := confirmModel{
@@ -235,12 +235,12 @@ func tuiConfirm(prompt string, defaultYes bool) (bool, error) {
 	}
 	fm := final.(confirmModel)
 	if fm.quitting {
-		return false, fmt.Errorf("operazione annullata")
+		return false, fmt.Errorf("operation canceled")
 	}
 	return fm.value, nil
 }
 
-// --- PASSWORD (CON DOPPIA VERIFICA) ---
+// --- PASSWORD (WITH DOUBLE-ENTRY CONFIRMATION) ---
 
 type passwordPairModel struct {
 	title    string
@@ -348,7 +348,7 @@ func (m passwordPairModel) View() string {
 	return b.String()
 }
 
-// tuiPasswordConfirm legge e verifica una passphrase con doppia digitazione in un unico form Bubble Tea.
+// tuiPasswordConfirm reads and verifies a passphrase with double entry in a single Bubble Tea form.
 func tuiPasswordConfirm(title string) (string, error) {
 	if !isStdinTTY() {
 		r := getStdinReader()
@@ -360,7 +360,7 @@ func tuiPasswordConfirm(title string) (string, error) {
 			}
 			p1 := strings.TrimRight(l1, "\r\n")
 			if strings.TrimSpace(p1) == "" {
-				fmt.Println("La passphrase non può essere vuota.")
+				fmt.Println("Passphrase cannot be empty.")
 				continue
 			}
 			fmt.Print("Confirm passphrase: ")
@@ -370,7 +370,7 @@ func tuiPasswordConfirm(title string) (string, error) {
 			}
 			p2 := strings.TrimRight(l2, "\r\n")
 			if p1 != p2 {
-				fmt.Println("Le passphrase non coincidono. Riprova.")
+				fmt.Println("Passphrases do not match. Try again.")
 				continue
 			}
 			return p1, nil
@@ -384,7 +384,7 @@ func tuiPasswordConfirm(title string) (string, error) {
 	}
 	fm := final.(passwordPairModel)
 	if fm.quitting {
-		return "", fmt.Errorf("operazione annullata")
+		return "", fmt.Errorf("operation canceled")
 	}
 	return fm.inputs[0].Value(), nil
 }

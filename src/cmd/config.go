@@ -19,7 +19,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// ConfigReportJSON rappresenta l'output strutturato di `eggs config --json`.
+// ConfigReportJSON represents the structured output of `eggs config --json`.
 type ConfigReportJSON struct {
 	ConfigPath       string `json:"config_path"`
 	ExcludePath      string `json:"exclude_path"`
@@ -41,7 +41,7 @@ type configSetList []string
 func (l *configSetList) String() string { return strings.Join(*l, ",") }
 func (l *configSetList) Set(v string) error {
 	if !strings.Contains(v, "=") {
-		return fmt.Errorf("formato non valido %q (atteso chiave=valore)", v)
+		return fmt.Errorf("invalid format %q (expected key=value)", v)
 	}
 	*l = append(*l, v)
 	return nil
@@ -126,21 +126,21 @@ func runConfig(args []string) int {
 
 	if len(setPairs) > 0 {
 		if err := applyConfigSetPairs(&cfg, setPairs); err != nil {
-			fmt.Fprintf(os.Stderr, "Errore config --set: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Error in config --set: %v\n", err)
 			return 2
 		}
 		if os.Geteuid() != 0 {
-			fmt.Fprintln(os.Stderr, "Errore config: la modifica di /etc/penguins-eggs.d richiede root (esegui con 'sudo eggs config --set ...').")
+			fmt.Fprintln(os.Stderr, "Config error: modifying /etc/penguins-eggs.d requires root (run with 'sudo eggs config --set ...').")
 			return 1
 		}
 		if err := config.Save(cfg); err != nil {
-			fmt.Fprintf(os.Stderr, "Errore salvataggio configurazione: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Error saving configuration: %v\n", err)
 			return 1
 		}
 		if *asJSON {
 			return printConfigJSON(cfg)
 		}
-		fmt.Printf("==> Configurazione salvata in %s\n", config.CustomYAMLPath)
+		fmt.Printf("==> Configuration saved to %s\n", config.CustomYAMLPath)
 		printConfigSummary(cfg)
 		return 0
 	}
@@ -154,13 +154,13 @@ func runConfig(args []string) int {
 	}
 
 	if os.Geteuid() != 0 {
-		fmt.Fprintln(os.Stderr, "Errore config: la modifica di /etc/penguins-eggs.d richiede root (usa 'sudo eggs config' oppure 'eggs config --show').")
+		fmt.Fprintln(os.Stderr, "Config error: modifying /etc/penguins-eggs.d requires root (use 'sudo eggs config' or 'eggs config --show').")
 		return 1
 	}
 
 	if !isStdinTTY() {
 		printConfigSummary(cfg)
-		fmt.Fprintln(os.Stderr, "Terminale non interattivo: modifica direttamente "+config.CustomYAMLPath)
+		fmt.Fprintln(os.Stderr, "Non-interactive terminal: edit "+config.CustomYAMLPath+" directly")
 		return 1
 	}
 
@@ -168,15 +168,15 @@ func runConfig(args []string) int {
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	final, err := p.Run()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Errore config: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Config error: %v\n", err)
 		return 1
 	}
 
 	fm := final.(configModel)
 	if fm.saved {
-		fmt.Printf("==> Configurazione salvata in %s\n", config.CustomYAMLPath)
+		fmt.Printf("==> Configuration saved to %s\n", config.CustomYAMLPath)
 	} else {
-		fmt.Println("==> Uscita senza modifiche.")
+		fmt.Println("==> Exited without changes.")
 	}
 	return 0
 }
@@ -208,7 +208,7 @@ func printConfigJSON(s config.Settings) int {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(rep); err != nil {
-		fmt.Fprintf(os.Stderr, "Errore serializzazione JSON: %v\n", err)
+		fmt.Fprintf(os.Stderr, "JSON serialization error: %v\n", err)
 		return 1
 	}
 	return 0
@@ -218,7 +218,7 @@ func applyConfigSetPairs(s *config.Settings, pairs []string) error {
 	for _, pair := range pairs {
 		rawKey, rawVal, ok := strings.Cut(pair, "=")
 		if !ok {
-			return fmt.Errorf("coppia non valida %q (atteso chiave=valore)", pair)
+			return fmt.Errorf("invalid pair %q (expected key=value)", pair)
 		}
 		key := strings.ToLower(strings.TrimSpace(rawKey))
 		val := strings.TrimSpace(rawVal)
@@ -246,12 +246,12 @@ func applyConfigSetPairs(s *config.Settings, pairs []string) error {
 			case "zstd", "xz", "gzip":
 				s.CompressionAlgo = val
 			default:
-				return fmt.Errorf("algoritmo di compressione non valido %q (valori: zstd, xz, gzip)", val)
+				return fmt.Errorf("invalid compression algorithm %q (valid values: zstd, xz, gzip)", val)
 			}
 		case "level", "compression_level":
 			n, err := strconv.Atoi(val)
 			if err != nil || n < 0 || n > 22 {
-				return fmt.Errorf("livello di compressione non valido %q (atteso intero 0..22)", val)
+				return fmt.Errorf("invalid compression level %q (expected integer 0..22)", val)
 			}
 			s.CompressionLevel = n
 		case "iso_prefix", "prefix":
@@ -261,22 +261,22 @@ func applyConfigSetPairs(s *config.Settings, pairs []string) error {
 			case "krill", "calamares":
 				s.Installer = val
 			default:
-				return fmt.Errorf("installer non valido %q (valori: krill, calamares)", val)
+				return fmt.Errorf("invalid installer %q (valid values: krill, calamares)", val)
 			}
 		case "ram_mode":
 			b, err := strconv.ParseBool(val)
 			if err != nil {
-				return fmt.Errorf("valore booleano non valido per ram_mode: %q", val)
+				return fmt.Errorf("invalid boolean value for ram_mode: %q", val)
 			}
 			s.RamMode = b
 		case "anonymous":
 			b, err := strconv.ParseBool(val)
 			if err != nil {
-				return fmt.Errorf("valore booleano non valido per anonymous: %q", val)
+				return fmt.Errorf("invalid boolean value for anonymous: %q", val)
 			}
 			s.Anonymous = b
 		default:
-			return fmt.Errorf("chiave sconosciuta %q", rawKey)
+			return fmt.Errorf("unknown key %q", rawKey)
 		}
 	}
 	return nil
@@ -287,7 +287,7 @@ func printConfigSummary(s config.Settings) {
 	if prefix == "" {
 		prefix = autoISOPrefixLabel()
 	}
-	fmt.Printf("=== Configurazione penguins-eggs (%s) ===\n", config.CustomYAMLPath)
+	fmt.Printf("=== penguins-eggs Configuration (%s) ===\n", config.CustomYAMLPath)
 	fmt.Printf("WorkDir:          %s\n", s.WorkDir)
 	if s.TargetDir != "" {
 		fmt.Printf("TargetDir:        %s\n", s.TargetDir)
@@ -500,7 +500,7 @@ func (m configModel) updateSave(key string) (tea.Model, tea.Cmd) {
 		if m.saveFocus == 0 {
 			next := m.buildSettings()
 			if err := config.Save(next); err != nil {
-				m.saveErr = fmt.Sprintf("Salvataggio fallito: %v", err)
+				m.saveErr = fmt.Sprintf("Save failed: %v", err)
 				return m, nil
 			}
 			m.saved = true

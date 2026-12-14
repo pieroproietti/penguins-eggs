@@ -18,7 +18,7 @@ import (
 
 const maxRunnerLogLines = 4000
 
-// CommandSpec descrive un comando `eggs` da eseguire via os/exec.
+// CommandSpec describes an `eggs` command to execute via os/exec.
 type CommandSpec struct {
 	Title     string
 	Binary    string // "eggs" (default)
@@ -26,7 +26,7 @@ type CommandSpec struct {
 	NeedsRoot bool
 }
 
-// ResolvedCommand rappresenta l'invocazione effettiva pronta per os/exec (incluso eventuale sudo/pkexec).
+// ResolvedCommand represents the resolved invocation ready for os/exec (including sudo/pkexec if needed).
 type ResolvedCommand struct {
 	Spec        CommandSpec
 	ExecPath    string
@@ -43,7 +43,7 @@ const (
 	runnerFinished
 )
 
-// LogEntry rappresenta una singola riga catturata in streaming da stdout o stderr.
+// LogEntry represents a single line captured in real time from stdout or stderr.
 type LogEntry struct {
 	Text     string
 	IsStderr bool
@@ -90,7 +90,7 @@ func (h *processHandle) interrupt() {
 	}
 }
 
-// RunnerState gestisce l'esecuzione diretta e lo streaming stdout/stderr in tempo reale nel viewport.
+// RunnerState manages direct process execution and real-time stdout/stderr streaming in the viewport.
 type RunnerState struct {
 	stage      runnerStage
 	active     ResolvedCommand
@@ -154,7 +154,7 @@ func (r *RunnerState) refreshViewportContent() {
 		w = 72
 	}
 	if len(r.logs) == 0 {
-		r.viewport.SetContent(wizDim.Render("Pronto. Premi Invio su [ Produce ISO ] per avviare la creazione della live ISO."))
+		r.viewport.SetContent(wizDim.Render("Ready. Press Enter on [ Produce ISO ] to start building the live ISO."))
 		return
 	}
 
@@ -178,8 +178,8 @@ func (r *RunnerState) refreshViewportContent() {
 	}
 }
 
-// ResolveInvocation risolve esclusivamente l'eseguibile `eggs` nel PATH, applica `sudo` o `pkexec`
-// quando richiesto e costruisce la stringa CLI in chiaro da mostrare all'utente.
+// ResolveInvocation resolves exclusively the `eggs` executable in PATH, applies `sudo` or `pkexec`
+// when required, and builds the human-readable CLI preview string.
 func ResolveInvocation(spec CommandSpec, sys SystemStatus) (ResolvedCommand, error) {
 	targetBin := strings.TrimSpace(spec.Binary)
 	if targetBin == "" {
@@ -187,10 +187,10 @@ func ResolveInvocation(spec CommandSpec, sys SystemStatus) (ResolvedCommand, err
 		spec.Binary = "eggs"
 	}
 	if targetBin != "eggs" {
-		return ResolvedCommand{}, fmt.Errorf("wizard supporta esclusivamente il binario 'eggs' (richiesto: %q)", targetBin)
+		return ResolvedCommand{}, fmt.Errorf("wizard only supports the 'eggs' binary (requested: %q)", targetBin)
 	}
 	if !sys.EggsFound || sys.EggsPath == "" {
-		return ResolvedCommand{}, fmt.Errorf("il binario 'eggs' non è presente nel PATH")
+		return ResolvedCommand{}, fmt.Errorf("'eggs' binary was not found in PATH")
 	}
 
 	binPath := sys.EggsPath
@@ -237,11 +237,11 @@ func ResolveInvocation(spec CommandSpec, sys SystemStatus) (ResolvedCommand, err
 		}, nil
 
 	default:
-		return ResolvedCommand{}, fmt.Errorf("questo comando richiede privilegi di root, ma né 'sudo' né 'pkexec' sono disponibili nel PATH")
+		return ResolvedCommand{}, fmt.Errorf("this command requires root privileges, but neither 'sudo' nor 'pkexec' is available in PATH")
 	}
 }
 
-// PreviewCommandLine genera l'anteprima in chiaro del comando CLI `eggs` (con eventuale sudo/pkexec).
+// PreviewCommandLine generates a readable preview of the `eggs` CLI command (with sudo/pkexec if needed).
 func PreviewCommandLine(spec CommandSpec, sys SystemStatus) string {
 	bin := strings.TrimSpace(spec.Binary)
 	if bin == "" {
@@ -258,7 +258,7 @@ func PreviewCommandLine(spec CommandSpec, sys SystemStatus) string {
 	return FormatCommandLine(bin, args)
 }
 
-// FormatCommandLine formatta un comando e i suoi argomenti con quoting shell leggibile e sicuro.
+// FormatCommandLine formats a command and its arguments with safe, readable shell quoting.
 func FormatCommandLine(bin string, args []string) string {
 	parts := make([]string, 0, 1+len(args))
 	parts = append(parts, shellQuote(bin))
@@ -308,7 +308,7 @@ func (m *Model) launchCommand(spec CommandSpec) tea.Cmd {
 	m.runner.syncViewportSize(m.innerWidth(), m.logViewportHeight())
 	m.runner.refreshViewportContent()
 
-	// Se serve `sudo` e il ticket non è in cache, autentica sul TTY prima di avviare lo streaming.
+	// If `sudo` is needed and credentials are not cached, authenticate on the TTY before starting streaming.
 	if resolved.ElevatedVia == "sudo" && sudoNeedsPasswordPrompt(resolved.ExecPath) {
 		authCmd := exec.Command(resolved.ExecPath, "-v")
 		return tea.ExecProcess(authCmd, func(err error) tea.Msg {
@@ -387,8 +387,8 @@ func (r *RunnerState) interruptProcess() {
 	}
 }
 
-// streamLines legge sia righe terminate da '\n' sia avanzamenti su '\r' (es. mksquashfs/xorriso)
-// inviandoli subito in tempo reale al viewport di output.
+// streamLines reads both '\n'-terminated lines and '\r' progress updates (e.g. mksquashfs/xorriso),
+// forwarding them in real time to the output viewport.
 func streamLines(rd io.Reader, isStderr bool, ch chan<- tea.Msg) {
 	buf := make([]byte, 2048)
 	var line strings.Builder
@@ -539,30 +539,30 @@ func (m Model) renderOutputPanel() string {
 	case runnerRunning:
 		elapsed := time.Since(m.runner.startedAt).Round(100 * time.Millisecond)
 		statusLine = fmt.Sprintf("%s %s",
-			wizCyan.Render(fmt.Sprintf("In esecuzione (%s)", elapsed)),
+			wizCyan.Render(fmt.Sprintf("Running (%s)", elapsed)),
 			m.runner.spinner.View(),
 		)
 	case runnerFinished:
 		dur := m.runner.duration.Round(10 * time.Millisecond)
 		if m.runner.exitCode == 0 && m.runner.runErr == nil {
 			statusLine = fmt.Sprintf("%s %s",
-				wizGreen.Bold(true).Render(fmt.Sprintf("Completato (exit 0 · %s)", dur)),
+				wizGreen.Bold(true).Render(fmt.Sprintf("Completed (exit 0 · %s)", dur)),
 				wizGreen.Bold(true).Render(okIcon),
 			)
 		} else {
 			statusLine = fmt.Sprintf("%s %s",
-				wizRedBanner.Render(fmt.Sprintf(" Errore (exit %d · %s) ", m.runner.exitCode, dur)),
+				wizRedBanner.Render(fmt.Sprintf(" Error (exit %d · %s) ", m.runner.exitCode, dur)),
 				wizRedText.Render(failIcon),
 			)
 		}
 	default:
-		statusLine = wizDim.Render("In attesa")
+		statusLine = wizDim.Render("Idle")
 	}
 
-	header := fmt.Sprintf("%s — %s", wizCyan.Bold(true).Render("Output live (stdout / stderr)"), statusLine)
+	header := fmt.Sprintf("%s — %s", wizCyan.Bold(true).Render("Live output (stdout / stderr)"), statusLine)
 	if len(m.runner.logs) > 0 {
 		pct := int(m.runner.viewport.ScrollPercent() * 100)
-		header += wizDim.Render(fmt.Sprintf(" · %d righe (%d%%)", len(m.runner.logs), pct))
+		header += wizDim.Render(fmt.Sprintf(" · %d lines (%d%%)", len(m.runner.logs), pct))
 	}
 
 	rule := wizDim.Render(strings.Repeat(ruleChar, innerW))

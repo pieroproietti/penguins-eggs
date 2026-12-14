@@ -13,7 +13,7 @@ const (
 	CustomExcludePath = "/etc/penguins-eggs.d/custom.exclude.list"
 )
 
-// Settings rappresenta la configurazione persistente di penguins-eggs (/etc/penguins-eggs.d/custom.yaml).
+// Settings represents persistent penguins-eggs configuration (/etc/penguins-eggs.d/custom.yaml).
 type Settings struct {
 	WorkDir          string
 	TargetDir        string
@@ -27,7 +27,7 @@ type Settings struct {
 	Anonymous        bool
 }
 
-// DefaultSettings restituisce i valori predefiniti quando custom.yaml non esiste o omette campi.
+// DefaultSettings returns default values when custom.yaml does not exist or omits fields.
 func DefaultSettings(calamaresInstalled bool) Settings {
 	installer := "krill"
 	if calamaresInstalled {
@@ -45,13 +45,13 @@ func DefaultSettings(calamaresInstalled bool) Settings {
 	}
 }
 
-// Load carica /etc/penguins-eggs.d/custom.yaml applicando i valori di default.
+// Load loads /etc/penguins-eggs.d/custom.yaml while applying default values.
 func Load(calamaresInstalled bool) Settings {
 	s, _ := LoadFrom(CustomYAMLPath, calamaresInstalled)
 	return s
 }
 
-// LoadFrom legge un file custom.yaml senza dipendenze YAML esterne.
+// LoadFrom reads a custom.yaml file without external YAML dependencies.
 func LoadFrom(path string, calamaresInstalled bool) (Settings, error) {
 	s := DefaultSettings(calamaresInstalled)
 	raw, err := os.ReadFile(path)
@@ -67,7 +67,7 @@ func parseCustomYAML(content string, s *Settings) {
 	subSection := ""
 
 	for _, rawLine := range strings.Split(content, "\n") {
-		// Rimuove commenti finali fuori dalle virgolette
+		// Strip trailing comments outside quotes
 		line := stripYAMLComment(rawLine)
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
@@ -145,12 +145,12 @@ func parseCustomYAML(content string, s *Settings) {
 	}
 }
 
-// Save salva Settings in /etc/penguins-eggs.d/custom.yaml.
+// Save writes Settings to /etc/penguins-eggs.d/custom.yaml.
 func Save(s Settings) error {
 	return SaveTo(CustomYAMLPath, s)
 }
 
-// SaveTo serializza Settings nel formato YAML canonico compatibile con custom.yaml.
+// SaveTo serializes Settings into the canonical YAML format compatible with custom.yaml.
 func SaveTo(path string, s Settings) error {
 	var b strings.Builder
 	b.WriteString("# custom.yaml - penguins-eggs configuration overrides\n")
@@ -196,12 +196,12 @@ func SaveTo(path string, s Settings) error {
 	return os.WriteFile(path, []byte(b.String()), 0644)
 }
 
-// DefaultExcludeTemplate restituisce il modello iniziale per /etc/penguins-eggs.d/custom.exclude.list.
+// DefaultExcludeTemplate returns the starter template for /etc/penguins-eggs.d/custom.exclude.list.
 func DefaultExcludeTemplate() string {
 	return strings.Join([]string{
-		"# custom.exclude.list - pattern aggiuntivi esclusi da mksquashfs (relativi a /)",
-		"# Un percorso o wildcard per riga, es.:",
-		"# opt/grande-sdk/*",
+		"# custom.exclude.list - extra patterns excluded from mksquashfs (relative to /)",
+		"# One path or wildcard per line, e.g.:",
+		"# opt/large-sdk/*",
 		"# var/log/*.old",
 		"",
 	}, "\n")

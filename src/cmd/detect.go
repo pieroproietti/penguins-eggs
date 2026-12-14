@@ -15,7 +15,7 @@ import (
 	"penguins-eggs/src/sys"
 )
 
-// DetectReportJSON rappresenta l'output diagnostico strutturato di `eggs detect --json`.
+// DetectReportJSON represents the structured diagnostic output of `eggs detect --json`.
 type DetectReportJSON struct {
 	TargetRoot           string   `json:"target_root"`
 	Distro               string   `json:"distro"`
@@ -49,17 +49,17 @@ type DetectReportJSON struct {
 func runDetect(args []string) int {
 	fs := flag.NewFlagSet("detect", flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Println("Uso:")
-		fmt.Println("  eggs detect [opzioni] [rootDir]")
-		fmt.Println("\nEsegue la diagnostica del sistema: driver PackageManager/Initramfs, BootParams,")
-		fmt.Println("stato della sessione live, configurazione di rete e dispositivi storage.")
-		fmt.Println("\nOpzioni:")
+		fmt.Println("Usage:")
+		fmt.Println("  eggs detect [options] [rootDir]")
+		fmt.Println("\nRun system diagnostics: PackageManager/Initramfs drivers, BootParams,")
+		fmt.Println("live session state, network configuration, and storage devices.")
+		fmt.Println("\nOptions:")
 		fs.PrintDefaults()
 	}
 
-	rootFlag := fs.String("root", "/", "Directory root da ispezionare (es. / oppure un chroot)")
-	volLabel := fs.String("label", "", "Volume ID ISO9660 per l'anteprima dei BootParams (default: dinamico da distro/hostname)")
-	asJSON := fs.Bool("json", false, "Emette il report diagnostico completo in formato JSON")
+	rootFlag := fs.String("root", "/", "Root directory to inspect (e.g. / or a chroot)")
+	volLabel := fs.String("label", "", "ISO9660 volume ID for BootParams preview (default: dynamic from distro/hostname)")
+	asJSON := fs.Bool("json", false, "Output the full diagnostic report as JSON")
 
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -79,13 +79,13 @@ func runDetect(args []string) int {
 
 	pkgMgr, pkgErr := detect.DetectPackageManager(targetRoot, pkgManagers)
 	if pkgErr != nil {
-		fmt.Fprintf(os.Stderr, "Errore rilevamento su %s: %v\n", targetRoot, pkgErr)
+		fmt.Fprintf(os.Stderr, "Detection error on %s: %v\n", targetRoot, pkgErr)
 		return 1
 	}
 
 	initDrv, initErr := detect.DetectInitramfsDriver(targetRoot, initDrivers)
 	if cleanRoot != "/" && initErr != nil {
-		fmt.Fprintf(os.Stderr, "Errore rilevamento su %s: %v\n", targetRoot, initErr)
+		fmt.Fprintf(os.Stderr, "Detection error on %s: %v\n", targetRoot, initErr)
 		return 1
 	}
 
@@ -94,22 +94,22 @@ func runDetect(args []string) int {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(rep); err != nil {
-			fmt.Fprintf(os.Stderr, "Errore serializzazione JSON: %v\n", err)
+			fmt.Fprintf(os.Stderr, "JSON serialization error: %v\n", err)
 			return 1
 		}
 		return 0
 	}
 
-	// 1. Driver & BootParams
+	// 1. Drivers & BootParams
 	fmt.Printf("Target root:      %s\n", targetRoot)
 	if distro := readPrettyOSName(targetRoot); distro != "" {
-		fmt.Printf("Distribuzione:    %s (%s)\n", distro, runtime.GOARCH)
+		fmt.Printf("Distribution:     %s (%s)\n", distro, runtime.GOARCH)
 	}
 	fmt.Printf("Package Manager:  %s\n", pkgMgr.Name())
 	if initErr == nil {
 		fmt.Printf("Initramfs Driver: %s\n", initDrv.Name())
 	} else {
-		fmt.Printf("Initramfs Driver: (non ancora installato — esegui 'eggs prerequisites')\n")
+		fmt.Printf("Initramfs Driver: (not installed yet — run 'eggs prerequisites')\n")
 	}
 	selinux := detect.DetectSELinux(targetRoot)
 	fmt.Printf("SELinux:          %s\n", selinux.Summary())
@@ -118,7 +118,7 @@ func runDetect(args []string) int {
 		fmt.Printf("Kernel:           %s (%s)\n", k.Version, k.VmlinuzPath)
 	}
 	if plan, err := ovary.CheckPrerequisites(targetRoot, runtime.GOARCH); err == nil && len(plan.MissingPackages) > 0 {
-		fmt.Printf("Prerequisiti:     mancanti [%s]\n", strings.Join(plan.MissingPackages, ", "))
+		fmt.Printf("Prerequisites:    missing [%s]\n", strings.Join(plan.MissingPackages, ", "))
 	}
 
 	if initErr == nil {
@@ -137,25 +137,25 @@ func runDetect(args []string) int {
 		fmt.Printf("KernelArgs:       %s\n", boot.KernelArgs)
 	}
 
-	// 2. Stato Live & Installer
+	// 2. Live Status & Installer
 	isLive := krill.IsLiveAt(targetRoot)
-	fmt.Println("--- Stato Live ---")
+	fmt.Println("--- Live Status ---")
 	if isLive {
-		fmt.Println("Sessione Live:    sì (ambiente live attivo)")
+		fmt.Println("Live Session:     yes (active live environment)")
 	} else {
-		fmt.Println("Sessione Live:    no (sistema installato o chroot)")
+		fmt.Println("Live Session:     no (installed system or chroot)")
 	}
 	if sqPath, err := krill.FindSquashfsPathAt(targetRoot); err == nil {
 		meta := krill.ReadLiveMetadata(targetRoot, sqPath)
-		fmt.Printf("SquashFS Live:    %s\n", sqPath)
+		fmt.Printf("Live SquashFS:    %s\n", sqPath)
 		if meta.Mode == sys.ModeStandard && meta.LiveUser != "" {
-			fmt.Printf("Modalità Live:    %s (utente temporaneo: %s)\n", meta.Mode, meta.LiveUser)
+			fmt.Printf("Live Mode:        %s (temporary user: %s)\n", meta.Mode, meta.LiveUser)
 		} else {
-			fmt.Printf("Modalità Live:    %s\n", meta.Mode)
+			fmt.Printf("Live Mode:        %s\n", meta.Mode)
 		}
 	}
 
-	// Storage e rete dell'host hanno senso solo quando si ispeziona "/"
+	// Host storage and network only apply when inspecting "/"
 	if cleanRoot != "/" {
 		return 0
 	}
@@ -165,55 +165,55 @@ func runDetect(args []string) int {
 	recEngine, _ := krill.SelectEngine(krill.EngineAuto, false, hasCal, hasDisp)
 	fmt.Printf("Installer:        %s (calamares=%v, display=%v)\n", recEngine, hasCal, hasDisp)
 
-	// 3. Rete & Defaults di Sistema
+	// 3. Network & System Defaults
 	defs := krill.DetectSystemDefaults("")
 	fw := "BIOS Legacy"
 	if krill.IsUEFI() {
 		fw = "UEFI"
 	}
-	fmt.Println("--- Rete & Sistema ---")
-	fmt.Printf("Firmware:         %s (tabella default: %s)\n", fw, krill.DefaultTableType())
+	fmt.Println("--- Network & System ---")
+	fmt.Printf("Firmware:         %s (default table: %s)\n", fw, krill.DefaultTableType())
 	fmt.Printf("Hostname:         %s\n", defs.Hostname)
-	fmt.Printf("Localizzazione:   %s | %s/%s | tastiera %s (%s)\n",
+	fmt.Printf("Localization:     %s | %s/%s | keyboard %s (%s)\n",
 		defs.Language, defs.Region, defs.Zone, defs.KbdLayout, defs.KbdModel)
 	if defs.NetIface != "" {
-		ipInfo := "nessun IPv4 attivo"
+		ipInfo := "no active IPv4"
 		if defs.NetAddress != "" {
 			ipInfo = fmt.Sprintf("%s (mask %s)", defs.NetAddress, defs.NetNetmask)
 		}
-		fmt.Printf("Interfaccia:      %s — %s\n", defs.NetIface, ipInfo)
+		fmt.Printf("Interface:        %s — %s\n", defs.NetIface, ipInfo)
 		if defs.NetGateway != "" || defs.NetDNS != "" {
 			fmt.Printf("Gateway / DNS:    gw=%s dns=%s\n", orDash(defs.NetGateway), orDash(defs.NetDNS))
 		}
 	} else {
-		fmt.Println("Interfaccia:      nessuna interfaccia attiva rilevata")
+		fmt.Println("Interface:        no active interface detected")
 	}
 
 	// 4. Storage
 	fmt.Println("--- Storage ---")
-	fmt.Printf("Filesystem:       %s\n", strings.Join(krill.AvailableFilesystems(), ", "))
+	fmt.Printf("Filesystems:      %s\n", strings.Join(krill.AvailableFilesystems(), ", "))
 	disks, parts, err := krill.DetectStorage()
 	if err != nil {
-		fmt.Printf("Dischi:           non rilevabili (%v)\n", err)
+		fmt.Printf("Disks:            unavailable (%v)\n", err)
 		return 0
 	}
 	if len(disks) == 0 {
-		fmt.Println("Dischi target:    nessun disco installabile libero rilevato")
+		fmt.Println("Target disks:     no free installable disk detected")
 	} else {
 		var diskLabels []string
 		for _, d := range disks {
 			lbl := d.Label()
 			if d.IsLive {
-				lbl += " [montato]"
+				lbl += " [mounted]"
 			}
 			diskLabels = append(diskLabels, lbl)
 		}
-		fmt.Printf("Dischi target:    %s\n", strings.Join(diskLabels, ", "))
+		fmt.Printf("Target disks:     %s\n", strings.Join(diskLabels, ", "))
 	}
 
 	candRoots := krill.CandidateRootPartitions(parts)
 	candEFIs := krill.CandidateEFIPartitions(parts)
-	fmt.Printf("Partizioni:       %d totali (%d candidate root, %d ESP UEFI)\n",
+	fmt.Printf("Partitions:       %d total (%d root candidates, %d UEFI ESP)\n",
 		len(parts), len(candRoots), len(candEFIs))
 
 	return 0
@@ -292,7 +292,7 @@ func buildDetectReportJSON(targetRoot, cleanRoot, volLabel string, pkgMgr detect
 			for _, d := range disks {
 				lbl := d.Label()
 				if d.IsLive {
-					lbl += " [montato]"
+					lbl += " [mounted]"
 				}
 				rep.Disks = append(rep.Disks, lbl)
 			}

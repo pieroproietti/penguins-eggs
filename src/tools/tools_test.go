@@ -16,12 +16,12 @@ func TestCalculateGrubPathFromMounts(t *testing.T) {
 
 	gotRootBtrfs := calculateGrubPathFromMounts("/opt/isos/arch.iso", mounts)
 	if gotRootBtrfs != "/@/opt/isos/arch.iso" {
-		t.Errorf("percorso GRUB btrfs = %q, atteso %q", gotRootBtrfs, "/@/opt/isos/arch.iso")
+		t.Errorf("btrfs GRUB path = %q, expected %q", gotRootBtrfs, "/@/opt/isos/arch.iso")
 	}
 
 	gotHomeExt4 := calculateGrubPathFromMounts("/home/eggs/egg-of-arch.iso", mounts)
 	if gotHomeExt4 != "/eggs/egg-of-arch.iso" {
-		t.Errorf("percorso GRUB partizione /home = %q, atteso %q", gotHomeExt4, "/eggs/egg-of-arch.iso")
+		t.Errorf("/home partition GRUB path = %q, expected %q", gotHomeExt4, "/eggs/egg-of-arch.iso")
 	}
 }
 
@@ -70,7 +70,7 @@ LABEL live
 func TestBashCompletionScriptExecution(t *testing.T) {
 	bashBin, err := exec.LookPath("bash")
 	if err != nil {
-		t.Skip("bash non presente nel PATH")
+		t.Skip("bash not found in PATH")
 	}
 
 	tmpDir := t.TempDir()
@@ -91,43 +91,43 @@ func TestBashCompletionScriptExecution(t *testing.T) {
 			quoted = append(quoted, "'"+strings.ReplaceAll(w, "'", "'\\''")+"'")
 		}
 		cword := len(words) - 1
-		// Disabilita esplicitamente extglob per garantire compatibilità con shell Bash standard
+		// Explicitly disable extglob to guarantee compatibility with standard Bash shells
 		snippet := "shopt -u extglob; source '" + scriptPath + "'; " +
 			"COMP_WORDS=(" + strings.Join(quoted, " ") + "); " +
 			"COMP_CWORD=" + itoaTest(cword) + "; " +
 			"_eggs_completions; printf '%s\\n' \"${COMPREPLY[@]}\""
 		out, runErr := exec.Command(bashBin, "--noprofile", "--norc", "-c", snippet).CombinedOutput()
 		if runErr != nil {
-			t.Fatalf("esecuzione bash completion fallita su %v: %v\n%s", words, runErr, string(out))
+			t.Fatalf("bash completion execution failed for %v: %v\n%s", words, runErr, string(out))
 		}
 		return string(out)
 	}
 
-	// 1. Top-level commands (produce senza remaster, wizard né comandi nascosti prerequisites/completion/detect)
+	// 1. Top-level commands (produce without remaster, wizard, or hidden commands prerequisites/completion/detect)
 	topOut := runComplete("eggs", "")
 	for _, must := range []string{"adapt", "config", "destroy", "export", "mcp", "produce", "sysinstall", "tools"} {
 		if !strings.Contains(topOut, must) {
-			t.Errorf("top-level completion manca di %q, got:\n%s", must, topOut)
+			t.Errorf("top-level completion is missing %q, got:\n%s", must, topOut)
 		}
 	}
 	if strings.Contains(topOut, "prerequisites") {
-		t.Errorf("top-level completion non deve contenere il comando nascosto 'prerequisites', got:\n%s", topOut)
+		t.Errorf("top-level completion must not contain hidden command 'prerequisites', got:\n%s", topOut)
 	}
 	if strings.Contains(topOut, "completion") {
-		t.Errorf("top-level completion non deve contenere il comando nascosto 'completion', got:\n%s", topOut)
+		t.Errorf("top-level completion must not contain hidden command 'completion', got:\n%s", topOut)
 	}
 	if strings.Contains(topOut, "detect") {
-		t.Errorf("top-level completion non deve contenere il comando nascosto 'detect', got:\n%s", topOut)
+		t.Errorf("top-level completion must not contain hidden command 'detect', got:\n%s", topOut)
 	}
 	if strings.Contains(topOut, "remaster") {
-		t.Errorf("top-level completion non deve più contenere 'remaster', got:\n%s", topOut)
+		t.Errorf("top-level completion must no longer contain 'remaster', got:\n%s", topOut)
 	}
 	if strings.Contains(topOut, "wizard") {
-		t.Errorf("top-level completion non deve più contenere 'wizard', got:\n%s", topOut)
+		t.Errorf("top-level completion must no longer contain 'wizard', got:\n%s", topOut)
 	}
 	for _, line := range strings.Split(topOut, "\n") {
 		if strings.TrimSpace(line) == "kill" {
-			t.Errorf("top-level completion non deve più contenere 'kill', got:\n%s", topOut)
+			t.Errorf("top-level completion must no longer contain 'kill', got:\n%s", topOut)
 		}
 	}
 	for _, script := range []struct {
@@ -138,74 +138,74 @@ func TestBashCompletionScriptExecution(t *testing.T) {
 		{"fish", FishCompletionScript()},
 	} {
 		if strings.Contains(script.body, `"prerequisites"`) || strings.Contains(script.body, `'prerequisites:`) {
-			t.Errorf("completion %s non deve esporre il comando nascosto 'prerequisites'", script.name)
+			t.Errorf("%s completion must not expose hidden command 'prerequisites'", script.name)
 		}
 		if strings.Contains(script.body, `-a "completion"`) || strings.Contains(script.body, `'completion:`) {
-			t.Errorf("completion %s non deve esporre il comando nascosto 'completion'", script.name)
+			t.Errorf("%s completion must not expose hidden command 'completion'", script.name)
 		}
 		if strings.Contains(script.body, `-a "detect"`) || strings.Contains(script.body, `'detect:`) {
-			t.Errorf("completion %s non deve esporre il comando nascosto 'detect'", script.name)
+			t.Errorf("%s completion must not expose hidden command 'detect'", script.name)
 		}
 		if strings.Contains(script.body, `-a "kill"`) || strings.Contains(script.body, `'kill:`) {
-			t.Errorf("completion %s non deve più esporre l'alias rimosso 'kill'", script.name)
+			t.Errorf("%s completion must no longer expose removed alias 'kill'", script.name)
 		}
 	}
 
 	// 2. Subcommands: tools, export, mcp, sysinstall, completion
 	if got := runComplete("eggs", "tools", "gr"); !strings.Contains(got, "grub40") {
-		t.Errorf("completion 'eggs tools gr' non contiene grub40: %q", got)
+		t.Errorf("completion 'eggs tools gr' does not contain grub40: %q", got)
 	}
 	if got := runComplete("eggs", "export", ""); !strings.Contains(got, "iso") || !strings.Contains(got, "pkg") || !strings.Contains(got, "log") {
-		t.Errorf("completion 'eggs export' incompleta: %q", got)
+		t.Errorf("completion 'eggs export' is incomplete: %q", got)
 	}
 	if got := runComplete("eggs", "export", "pkg", "--"); !strings.Contains(got, "--all") || !strings.Contains(got, "--clean") || !strings.Contains(got, "--bin") {
-		t.Errorf("completion 'eggs export pkg --' non contiene --all/--clean/--bin: %q", got)
+		t.Errorf("completion 'eggs export pkg --' does not contain --all/--clean/--bin: %q", got)
 	}
 	if got := runComplete("eggs", "mcp", ""); !strings.Contains(got, "start") || !strings.Contains(got, "enable") {
-		t.Errorf("completion 'eggs mcp' incompleta: %q", got)
+		t.Errorf("completion 'eggs mcp' is incomplete: %q", got)
 	}
 	if got := runComplete("eggs", "sysinstall", "kr"); !strings.Contains(got, "krill") {
-		t.Errorf("completion 'eggs sysinstall kr' non contiene krill: %q", got)
+		t.Errorf("completion 'eggs sysinstall kr' does not contain krill: %q", got)
 	}
 	if got := runComplete("eggs", "completion", ""); !strings.Contains(got, "bash") || !strings.Contains(got, "zsh") || !strings.Contains(got, "fish") {
-		t.Errorf("completion 'eggs completion' non contiene bash/zsh/fish: %q", got)
+		t.Errorf("completion 'eggs completion' does not contain bash/zsh/fish: %q", got)
 	}
 	if got := runComplete("eggs", "completion", "--"); !strings.Contains(got, "--install") || !strings.Contains(got, "--root") {
-		t.Errorf("completion 'eggs completion --' non contiene --install/--root: %q", got)
+		t.Errorf("completion 'eggs completion --' does not contain --install/--root: %q", got)
 	}
 	if got := runComplete("eggs", "completion", "--install", "--root", "/tmp", ""); !strings.Contains(got, "bash") || !strings.Contains(got, "fish") {
-		t.Errorf("completion 'eggs completion --install --root /tmp' non propone le shell: %q", got)
+		t.Errorf("completion 'eggs completion --install --root /tmp' does not suggest shells: %q", got)
 	}
 
-	// 3. Flag e valori enum (--compression, --crypted, --fstype)
+	// 3. Flags and enum values (--compression, --crypted, --fstype)
 	if got := runComplete("eggs", "produce", "--comp"); !strings.Contains(got, "--compression") {
-		t.Errorf("completion 'eggs produce --comp' non contiene --compression: %q", got)
+		t.Errorf("completion 'eggs produce --comp' does not contain --compression: %q", got)
 	}
 	if got := runComplete("eggs", "produce", "--cry"); !strings.Contains(got, "--crypted") {
-		t.Errorf("completion 'eggs produce --cry' non contiene --crypted: %q", got)
+		t.Errorf("completion 'eggs produce --cry' does not contain --crypted: %q", got)
 	}
 	if got := runComplete("eggs", "produce", "--wiz"); strings.Contains(got, "--wizard") {
-		t.Errorf("completion 'eggs produce --wiz' non deve più contenere --wizard: %q", got)
+		t.Errorf("completion 'eggs produce --wiz' must no longer contain --wizard: %q", got)
 	}
 	if got := runComplete("eggs", "produce", "--anon"); !strings.Contains(got, "--anonymous") {
-		t.Errorf("completion 'eggs produce --anon' non contiene --anonymous: %q", got)
+		t.Errorf("completion 'eggs produce --anon' does not contain --anonymous: %q", got)
 	}
 	if got := runComplete("eggs", "sysinstall", "--anon"); !strings.Contains(got, "--anonymous") {
-		t.Errorf("completion 'eggs sysinstall --anon' non contiene --anonymous: %q", got)
+		t.Errorf("completion 'eggs sysinstall --anon' does not contain --anonymous: %q", got)
 	}
 	if got := runComplete("eggs", "produce", "--compression", ""); !strings.Contains(got, "zstd") || !strings.Contains(got, "xz") {
-		t.Errorf("completion '--compression' non contiene zstd/xz: %q", got)
+		t.Errorf("completion '--compression' does not contain zstd/xz: %q", got)
 	}
 	if got := runComplete("eggs", "tools", ""); strings.Contains(got, "build") || strings.Contains(got, "repo") {
-		t.Errorf("completion 'eggs tools' non deve più contenere 'build' né 'repo': %q", got)
+		t.Errorf("completion 'eggs tools' must no longer contain 'build' or 'repo': %q", got)
 	}
 	if got := runComplete("eggs", "sysinstall", "krill", "--fstype", ""); !strings.Contains(got, "btrfs") || !strings.Contains(got, "ext4") {
-		t.Errorf("completion '--fstype' non contiene btrfs/ext4: %q", got)
+		t.Errorf("completion '--fstype' does not contain btrfs/ext4: %q", got)
 	}
 
-	// 4. Completamento file .iso su 'eggs tools grub40'
+	// 4. .iso file completion on 'eggs tools grub40'
 	if got := runComplete("eggs", "tools", "grub40", filepath.Join(tmpDir, "egg-")); !strings.Contains(got, isoSample) {
-		t.Errorf("completion ISO per 'tools grub40' non ha trovato %s, got: %q", isoSample, got)
+		t.Errorf("ISO completion for 'tools grub40' did not find %s, got: %q", isoSample, got)
 	}
 }
 

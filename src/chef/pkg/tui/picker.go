@@ -525,10 +525,10 @@ func (m Model) View() string {
 		contentHeight = 4
 	}
 
-	// Render Left Panel (Albero delle ricette)
+	// Render Left Panel (recipes tree)
 	leftView := m.renderLeftPanel(leftContentWidth, contentHeight)
 
-	// Render Right Panel (Anteprima del file)
+	// Render Right Panel (file preview)
 	rightView := m.renderRightPanel(rightContentWidth, contentHeight)
 
 	// Border containers

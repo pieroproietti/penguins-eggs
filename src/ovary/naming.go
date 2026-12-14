@@ -13,11 +13,11 @@ import (
 	"penguins-eggs/src/sys"
 )
 
-// MaxVolIDLen è la lunghezza massima consentita dallo standard ISO9660 per il Volume Identifier (xorriso -V).
+// MaxVolIDLen is the maximum length allowed by the ISO9660 standard for the Volume Identifier (xorriso -V).
 const MaxVolIDLen = 32
 
-// HostIdentity raccoglie gli identificativi host (distro, codename/release, hostname, architettura)
-// utilizzati per generare il nome canonico della ISO e il pattern di ricerca/pulizia export.
+// HostIdentity holds host identifiers (distro, codename/release, hostname, architecture)
+// used to generate the canonical ISO name and the export search/cleanup pattern.
 type HostIdentity struct {
 	Distro   string
 	Codename string
@@ -25,7 +25,7 @@ type HostIdentity struct {
 	Arch     string
 }
 
-// DetectHostIdentity rileva ID distribuzione, codename (o VERSION_ID di fallback), hostname e architettura.
+// DetectHostIdentity detects distro ID, codename (or fallback VERSION_ID), hostname, and architecture.
 func DetectHostIdentity(rootDir string) HostIdentity {
 	if rootDir == "" {
 		rootDir = "/"
@@ -79,12 +79,12 @@ func (id HostIdentity) imageExt() string {
 	return ".iso"
 }
 
-// FormatISOPrefix restituisce il prefisso completo del file ISO (incluso il trattino finale prima del timestamp).
-// Se customPrefix è vuoto, genera la forma canonica storica:
+// FormatISOPrefix returns the full ISO file prefix (including the trailing hyphen before the timestamp).
+// If customPrefix is empty, it generates the canonical historical form:
 //
 //	egg-of-<distro>-<codename>-<host>[-<mode>]-<arch>-
 //
-// (oppure egg-of-<distro>-<host>[-<mode>]-<arch>- quando codename/version_id non sono presenti).
+// (or egg-of-<distro>-<host>[-<mode>]-<arch>- when codename/version_id are absent).
 func FormatISOPrefix(id HostIdentity, customPrefix string, mode sys.RemasterMode) string {
 	norm := id.normalized()
 
@@ -105,16 +105,16 @@ func FormatISOPrefix(id HostIdentity, customPrefix string, mode sys.RemasterMode
 	return fmt.Sprintf("egg-of-%s-%s-%s%s-%s-", norm.Distro, norm.Codename, norm.Hostname, variantSuffix, norm.Arch)
 }
 
-// FormatISOName genera il nome completo del file ISO con timestamp YYYY-MM-DD_HHMM.
+// FormatISOName generates the complete ISO filename with a YYYY-MM-DD_HHMM timestamp.
 func FormatISOName(id HostIdentity, customPrefix string, mode sys.RemasterMode, now time.Time) string {
 	norm := id.normalized()
 	stamp := now.Format("2006-01-02_1504")
 	return FormatISOPrefix(norm, customPrefix, mode) + stamp + norm.imageExt()
 }
 
-// FormatISOSearchPattern genera il pattern glob per individuare l'ultima ISO locale
-// e rimuovere con `eggs export iso --clean` esclusivamente le ISO precedenti della stessa
-// combinazione distro/codename/host/arch (incluse eventuali varianti -clone o -crypted).
+// FormatISOSearchPattern generates the glob pattern to locate the latest local ISO
+// and remove via `eggs export iso --clean` only previous ISOs matching the same
+// distro/codename/host/arch combination (including -clone or -crypted variants).
 func FormatISOSearchPattern(id HostIdentity, customPrefix string) string {
 	norm := id.normalized()
 	ext := norm.imageExt()
@@ -129,8 +129,8 @@ func FormatISOSearchPattern(id HostIdentity, customPrefix string) string {
 	return fmt.Sprintf("egg-of-%s-%s-%s*-%s-*%s", norm.Distro, norm.Codename, norm.Hostname, norm.Arch, ext)
 }
 
-// GenerateIsoUUID genera un identificativo univoco RFC 4122 UUID v4 per la singola build ISO,
-// utilizzato per il file marcatore /.disk/id/<IsoUUID> cercato da GRUB UEFI.
+// GenerateIsoUUID generates a unique RFC 4122 UUID v4 identifier for a single ISO build,
+// used for the /.disk/id/<IsoUUID> marker file searched by UEFI GRUB.
 func GenerateIsoUUID() (string, error) {
 	var b [16]byte
 	if _, err := io.ReadFull(rand.Reader, b[:]); err != nil {
@@ -142,7 +142,7 @@ func GenerateIsoUUID() (string, error) {
 		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
 }
 
-// IsValidIsoUUID verifica che s sia un UUID canonico di 36 caratteri esadecimali (8-4-4-4-12).
+// IsValidIsoUUID verifies that s is a canonical 36-character hex UUID (8-4-4-4-12).
 func IsValidIsoUUID(s string) bool {
 	if len(s) != 36 {
 		return false
@@ -163,8 +163,8 @@ func IsValidIsoUUID(s string) bool {
 	return true
 }
 
-// SanitizeVolID converte una stringa arbitraria in un Volume Identifier conforme a ISO9660
-// (solo d-characters maiuscoli [A-Z0-9_], senza spazi) troncato a massimo 32 caratteri per xorriso -V.
+// SanitizeVolID converts an arbitrary string into an ISO9660-compliant Volume Identifier
+// (uppercase d-characters [A-Z0-9_] only, no spaces) truncated to at most 32 characters for xorriso -V.
 func SanitizeVolID(raw string) string {
 	clean := sanitizeVolIDUnbounded(raw)
 	if len(clean) > MaxVolIDLen {
@@ -201,8 +201,8 @@ func sanitizeVolIDUnbounded(raw string) string {
 	return strings.TrimRight(b.String(), "_")
 }
 
-// FormatVolID deriva dinamicamente il VolID ISO9660 (<= 32 caratteri) dalla distribuzione e dall'hostname
-// (o da un eventuale customPrefix), eliminando qualsiasi dipendenza da label statiche.
+// FormatVolID dynamically derives the ISO9660 VolID (<= 32 characters) from the distro and hostname
+// (or from an optional customPrefix), eliminating any reliance on static labels.
 func FormatVolID(id HostIdentity, customPrefix string) string {
 	if cp := strings.TrimSpace(customPrefix); cp != "" {
 		return SanitizeVolID(cp)

@@ -28,7 +28,7 @@ HOME_URL="https://www.opensuse.org/"
 
 	rel := ReadOSRelease(root)
 	if rel.Empty() {
-		t.Fatal("ReadOSRelease doveva leggere il fallback usr/lib/os-release")
+		t.Fatal("ReadOSRelease should have read the usr/lib/os-release fallback")
 	}
 	if rel.ID != "opensuse-tumbleweed" {
 		t.Fatalf("ID = %q, want opensuse-tumbleweed", rel.ID)
@@ -37,7 +37,7 @@ HOME_URL="https://www.opensuse.org/"
 		t.Fatalf("DisplayName = %q", got)
 	}
 	if !rel.HasToken("suse") || !rel.HasToken("OPENSUSE") || rel.HasToken("debian") {
-		t.Fatalf("HasToken inatteso per IDLike=%v", rel.IDLike)
+		t.Fatalf("unexpected HasToken for IDLike=%v", rel.IDLike)
 	}
 	if fam := rel.DistroFamily(); fam != "opensuse" {
 		t.Fatalf("DistroFamily = %q, want opensuse", fam)
@@ -46,7 +46,7 @@ HOME_URL="https://www.opensuse.org/"
 		t.Fatalf("CodenameOrVersion = %q, want 20261212", got)
 	}
 
-	// /etc/os-release ha precedenza su /usr/lib/os-release
+	// /etc/os-release takes precedence over /usr/lib/os-release
 	etcDir := filepath.Join(root, "etc")
 	if err := os.MkdirAll(etcDir, 0755); err != nil {
 		t.Fatal(err)
@@ -57,7 +57,7 @@ HOME_URL="https://www.opensuse.org/"
 
 	relEtc := ReadOSRelease(root)
 	if relEtc.ID != "debian" || relEtc.CodenameOrVersion() != "trixie" || relEtc.DisplayName("Linux") != "Debian GNU/Linux" {
-		t.Fatalf("precedenza /etc/os-release fallita: %+v", relEtc)
+		t.Fatalf("/etc/os-release precedence failed: %+v", relEtc)
 	}
 }
 
@@ -67,7 +67,7 @@ func TestParseOSReleaseEscapesAndLikeIDFallback(t *testing.T) {
 		t.Fatalf("ID = %q, want customos", rel.ID)
 	}
 	if !rel.HasToken("arch") || rel.DistroFamily() != "arch" {
-		t.Fatalf("fallback LIKE_ID fallito: %+v", rel)
+		t.Fatalf("LIKE_ID fallback failed: %+v", rel)
 	}
 	if rel.PrettyName != `Custom "OS"` {
 		t.Fatalf("unescape PRETTY_NAME = %q", rel.PrettyName)
