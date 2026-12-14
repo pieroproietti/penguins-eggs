@@ -64,6 +64,49 @@ Con la riscrittura in Go puro (`CGO_ENABLED=0`) questo intero livello di comples
 
 ---
 
+## Installazione
+
+Non servono repository dedicati né pacchetti `.deb`, `.rpm`, AUR o `.apk`: un unico installer statico (`eggs-setup`) funziona su qualsiasi distribuzione Linux (`glibc` e `musl`) per `amd64` (`x86_64`), `arm64` (`aarch64`) e `riscv64`.
+
+### 1. Da binario universale (`eggs-setup`)
+
+Scarica l'installer per la tua architettura da [penguins-eggs.net/basket/packages/](https://penguins-eggs.net/basket/packages/) (vedi anche [DOCS/README.md](./DOCS/README.md)), rendilo eseguibile e avvialo con `sudo`:
+
+```bash
+chmod +x eggs-setup-*-amd64
+sudo ./eggs-setup-*-amd64
+```
+
+Di default gli eseguibili vengono installati atomicamente in `/usr/local/bin` (con fallback automatico su `/usr/bin`) insieme ai file di autocompletamento per `bash`, `zsh` e `fish`:
+
+- **Compatibilità `sudo` (`--usr-bin`)**: sulle distribuzioni che escludono `/usr/local/bin` dal `secure_path` di `sudo` (es. Fedora, RHEL o Debian standard), installa direttamente in `/usr/bin`:
+  ```bash
+  sudo ./eggs-setup-*-amd64 --usr-bin
+  ```
+- **Aggiornamento e disinstallazione**: per aggiornare basta rieseguire il nuovo `eggs-setup`; per rimuovere eseguibili e completamenti shell in modo pulito:
+  ```bash
+  sudo ./eggs-setup-*-amd64 --uninstall
+  ```
+
+### 2. Da sorgenti
+
+Richiede solo Go (`>= 1.24`), senza `gcc` né librerie C:
+
+```bash
+make setup
+sudo ./eggs-setup          # oppure: sudo ./eggs-setup --usr-bin
+```
+
+### Gli strumenti installati
+
+Una volta completato `eggs-setup`, nel sistema sono subito disponibili tre strumenti indipendenti e complementari:
+
+- **`eggs`** — **Motore di rimasterizzazione e installer di sistema**: rileva il profilo della distro (`eggs detect`), risolve su richiesta gli strumenti host mancanti, genera la ISO live ibrida BIOS/UEFI (`eggs produce`, anche in modalità `--clone` o cifrata LUKS2 `--crypted`) e installa la live su disco tramite **Krill** TUI/unattended o **Calamares** (`eggs sysinstall`).
+- **`chef`** — **Provisioning dichiarativo tramite ricette YAML**: configura e personalizza un sistema Linux applicando ricette dichiarative (`chef cook`, con catalogo automatico in `~/.chef`, selettore interattivo TUI, pacchetti multi-distro e overlay `sysroot` per desktop environment, window manager, *costumes* e stack di sviluppo).
+- **`wizard`** — **Plancia interattiva a terminale (TUI)**: interfaccia guidata a schermata unica per `eggs produce`; mostra il profilo rilevato, permette di impostare le opzioni della ISO con anteprima in tempo reale del comando CLI, gestisce l'elevazione `sudo`/`pkexec` e trasmette lo streaming live dei log di build.
+
+---
+
 ## Alberatura attuale
 
 ```text
