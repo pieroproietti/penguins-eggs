@@ -15,7 +15,7 @@ L'obiettivo è duplice: ripartire da una base pulita in Go puro (`CGO_ENABLED=0`
 
 ## L'idea: rilevare le caratteristiche anzichè dipendere dalla distribuzione
 
-Invece di ramificare il codice per singola distribuzione con lunghe catene di `if/else`, il sistema separa nettamente due responsabilità indipendenti tramite le interfacce definite in `src/detect/profile.go`:
+Invece di ramificare il codice per singola distribuzione con lunghe catene di `if/else`, il sistema separa nettamente tre dimensioni indipendenti rilevate in `src/detect/`:
 
 1. **`PackageManager`** — Come si gestiscono i pacchetti e si pulisce la cache prima dello squashfs:
    - `apt` (Debian, Devuan, Ubuntu, Linux Mint, openKylin)
@@ -33,8 +33,9 @@ Invece di ramificare il codice per singola distribuzione con lunghe catene di `i
    - `alpine` (`mkinitfs` Alpine Linux)
    - `dracut` (Fedora, openSUSE, Garuda e sistemi `dmsquash-live`)
 
-3. **Selinux**
-Su fedora e famiglia, la presenza di Selinux ci costringe ad aggiungere un meccanismo per il ripristino.
+3. **`SELinuxStatus`** — Come si gestisce SELinux in live e dopo l'installazione (`src/detect/selinux.go`):
+   - rilevato direttamente da `/etc/selinux/config`, `/usr/etc/selinux/config` e `/sys/fs/selinux/enforce` (Fedora, RHEL/Rocky/Alma, openSUSE Tumbleweed o qualunque distro con SELinux attivo);
+   - disattivato automaticamente sulla ISO live (`selinux=0`) e ripristinato sul sistema installato tramite relabeling automatico al primo boot (`src/krill/selinux_kamikaze.go`).
 
 ### Ordine di priorità nel rilevamento
 
