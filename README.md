@@ -1,5 +1,7 @@
 # penguins-eggs
 
+[![release](https://img.shields.io/github/v/release/pieroproietti/penguins-eggs?label=release&color=0366d6)](https://github.com/pieroproietti/penguins-eggs/releases/latest)
+[![downloads](https://img.shields.io/github/downloads/pieroproietti/penguins-eggs/total?label=downloads&color=28a745)](https://github.com/pieroproietti/penguins-eggs/releases/latest)
 [![country](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpenguins-eggs.net%2Fapi%2Fcensus&query=%24.total_countries&label=country&color=orange)](https://penguins-eggs.net/api/census#country)
 [![distro](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpenguins-eggs.net%2Fapi%2Fcensus&query=%24.total_distros&label=distro&color=blueviolet)](https://penguins-eggs.net/api/census#distro)
 [![remaster](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fpenguins-eggs.net%2Fapi%2Fcensus&query=%24.by_action.remaster&label=remaster&color=007ec6)](https://penguins-eggs.net/api/census#remaster)
@@ -70,7 +72,7 @@ No dedicated repositories or `.deb`, `.rpm`, AUR, or `.apk` packages are needed.
 
 ### 1. Universal Binary (`eggs-setup`)
 
-Download the installer for your architecture from [penguins-eggs.net/basket/packages/](https://penguins-eggs.net/basket/packages/) (see also [DOCS/README.md](./DOCS/README.md)), make it executable, and run it with `sudo`:
+Download the latest universal installer for your architecture from **[GitHub Releases (Latest)](https://github.com/pieroproietti/penguins-eggs/releases/latest)** (see also [DOCS/deploy/sourceforge/Packages/README.md](./DOCS/deploy/sourceforge/Packages/README.md)), make it executable, and run it with `sudo`:
 
 ```bash
 chmod +x eggs-setup-*-amd64
@@ -112,8 +114,9 @@ Once `eggs-setup` completes, three standalone, complementary tools are available
 ```text
 .
 ├── DOCS/
-│   ├── README.md                    # User guide for universal static installers (eggs-setup)
-│   ├── README.html                  # HTML version for the universal packages web page
+│   ├── deploy/
+│   │   ├── basket/                  # HTML directory index pages for basket (Packages & Isos)
+│   │   └── sourceforge/             # Markdown directory READMEs for SourceForge (Packages & Isos)
 │   ├── STEP1.md                     # Stage 1 architecture: orthogonal axes and driver priority (src/detect)
 │   ├── STEP2.md                     # Stage 2 architecture: pure Go, Eternit safety, OverlayFS, ISO (src/sys, src/ovary)
 │   ├── STEP3.md                     # Stage 3 architecture: produce pipeline, users/$6$, bootloaders, Debian boot (src/ovary)

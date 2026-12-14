@@ -85,12 +85,51 @@
     border-radius: 0 6px 6px 0;
     margin: 16px 0;
   }
+  .warning {
+    background-color: #fff8c5;
+    border-left: 4px solid #d4a72c;
+    padding: 14px 16px;
+    border-radius: 0 6px 6px 0;
+    margin: 16px 0;
+  }
+  .badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin: 12px 0 18px 0;
+  }
+  .badges a {
+    display: inline-flex;
+  }
+  .badges img {
+    border-radius: 3px;
+    height: 20px;
+  }
 </style>
 </head>
 <body>
 <p><a href="https://penguins-eggs.net"><img src="https://penguins-eggs.net/img/penguins-header.png" alt="Penguins' Eggs"></a></p>
 
 <h1>Penguins' Eggs — Universal Packages</h1>
+
+<div class="badges">
+  <a href="https://github.com/pieroproietti/penguins-eggs/releases/latest">
+    <img src="https://img.shields.io/github/v/release/pieroproietti/penguins-eggs?label=latest%20release&amp;color=0366d6" alt="Latest GitHub Release">
+  </a>
+  <a href="https://github.com/pieroproietti/penguins-eggs/releases/latest">
+    <img src="https://img.shields.io/github/downloads/pieroproietti/penguins-eggs/latest/total?label=downloads%40latest&amp;color=28a745" alt="Latest Release Downloads">
+  </a>
+  <a href="https://github.com/pieroproietti/penguins-eggs/releases">
+    <img src="https://img.shields.io/github/downloads/pieroproietti/penguins-eggs/total?label=total%20downloads&amp;color=007ec6" alt="Total GitHub Downloads">
+  </a>
+</div>
+
+<div class="warning">
+  <strong>⚠️ Please download from GitHub Releases:</strong> To make sure you always get the most recent official build (and so release downloads are properly counted), please download <code>eggs-setup</code> directly from
+  <a href="https://github.com/pieroproietti/penguins-eggs/releases/latest"><strong>GitHub Releases — Latest</strong></a>
+  (currently <a href="https://github.com/pieroproietti/penguins-eggs/releases/tag/v26.12.12"><code>v26.12.12</code></a> or newer).
+</div>
 
 <p>This directory provides the <strong>universal static installers</strong> (<code>eggs-setup</code>) for <strong>Penguins' Eggs</strong>.</p>
 
@@ -138,9 +177,9 @@
 <pre><code>chmod +x eggs-setup-*-amd64
 sudo ./eggs-setup-*-amd64</code></pre>
 
-<p>Or directly from the command line with <code>curl</code> (replace the filename with the latest version listed in this directory):</p>
+<p>Or directly from the command line with <code>curl</code> from <a href="https://github.com/pieroproietti/penguins-eggs/releases/latest">GitHub Releases</a> (replace <code>&lt;version&gt;</code> with the latest version, e.g. <code>26.12.12</code>):</p>
 
-<pre><code>curl -fLO https://penguins-eggs.net/basket/packages/eggs-setup-&lt;version&gt;-amd64
+<pre><code>curl -fLO https://github.com/pieroproietti/penguins-eggs/releases/latest/download/eggs-setup-&lt;version&gt;-amd64
 chmod +x eggs-setup-&lt;version&gt;-amd64
 sudo ./eggs-setup-&lt;version&gt;-amd64</code></pre>
 
@@ -299,6 +338,7 @@ chef cook</code></pre>
 <p>
   <strong>Links:</strong>
   <a href="https://penguins-eggs.net">Official Website</a> ·
+  <a href="https://github.com/pieroproietti/penguins-eggs/releases/latest">GitHub Releases (Latest)</a> ·
   <a href="https://github.com/pieroproietti/penguins-eggs">GitHub Repository</a> ·
   <a href="https://sourceforge.net/projects/penguins-eggs/">SourceForge Project</a>
 </p>

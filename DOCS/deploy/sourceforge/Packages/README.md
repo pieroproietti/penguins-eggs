@@ -2,6 +2,12 @@
 
 # Penguins' Eggs — Universal Packages
 
+[![Latest GitHub Release](https://img.shields.io/github/v/release/pieroproietti/penguins-eggs?label=latest%20release&color=0366d6)](https://github.com/pieroproietti/penguins-eggs/releases/latest)
+[![Latest Release Downloads](https://img.shields.io/github/downloads/pieroproietti/penguins-eggs/latest/total?label=downloads%40latest&color=28a745)](https://github.com/pieroproietti/penguins-eggs/releases/latest)
+[![Total GitHub Downloads](https://img.shields.io/github/downloads/pieroproietti/penguins-eggs/total?label=total%20downloads&color=007ec6)](https://github.com/pieroproietti/penguins-eggs/releases)
+
+> **⚠️ Please download from GitHub Releases:** To make sure you always get the most recent official build (and so release downloads are properly counted), please download `eggs-setup` directly from **[GitHub Releases — Latest](https://github.com/pieroproietti/penguins-eggs/releases/latest)** (currently [`v26.12.12`](https://github.com/pieroproietti/penguins-eggs/releases/tag/v26.12.12) or newer).
+
 This directory provides the **universal static installers** (`eggs-setup`) for **Penguins' Eggs**.
 
 Built in pure Go (`CGO_ENABLED=0`) with zero external runtime dependencies, Penguins' Eggs no longer requires distribution-specific packages (`.deb`, `.rpm`, `.pkg.tar.zst`, or `.apk`). A single self-contained installer binary per CPU architecture runs out of the box on **any Linux distribution** — across both `glibc` and `musl` systems.
@@ -29,10 +35,10 @@ chmod +x eggs-setup-*-amd64
 sudo ./eggs-setup-*-amd64
 ```
 
-Or directly from the command line with `curl` (replace the filename with the latest version listed in this directory):
+Or directly from the command line with `curl` from [GitHub Releases](https://github.com/pieroproietti/penguins-eggs/releases/latest) (replace `<version>` with the latest version, e.g. `26.12.12`):
 
 ```bash
-curl -fLO https://penguins-eggs.net/basket/packages/eggs-setup-<version>-amd64
+curl -fLO https://github.com/pieroproietti/penguins-eggs/releases/latest/download/eggs-setup-<version>-amd64
 chmod +x eggs-setup-<version>-amd64
 sudo ./eggs-setup-<version>-amd64
 ```
@@ -141,4 +147,4 @@ chef cook
 
 ---
 
-**Links:** [Official Website](https://penguins-eggs.net) · [GitHub Repository](https://github.com/pieroproietti/penguins-eggs) · [SourceForge Project](https://sourceforge.net/projects/penguins-eggs/)
+**Links:** [Official Website](https://penguins-eggs.net) · [GitHub Releases (Latest)](https://github.com/pieroproietti/penguins-eggs/releases/latest) · [GitHub Repository](https://github.com/pieroproietti/penguins-eggs) · [SourceForge Project](https://sourceforge.net/projects/penguins-eggs/)
