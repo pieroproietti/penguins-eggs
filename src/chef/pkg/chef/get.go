@@ -184,7 +184,7 @@ func enableRecipesSparseCheckout(root string) error {
 }
 
 func isSparseCheckoutEnabled(root string) bool {
-	out, err := exec.Command("git", "-C", root, "config", "--bool", "--get", "core.sparseCheckout").Output()
+	out, err := exec.Command("git", "-c", "safe.directory="+root, "-C", root, "config", "--bool", "--get", "core.sparseCheckout").Output()
 	return err == nil && strings.TrimSpace(string(out)) == "true"
 }
 
@@ -196,7 +196,7 @@ func repoHasPath(root, ref, relPath string) bool {
 	if _, err := os.Stat(gitDir); err != nil {
 		return false
 	}
-	out, err := exec.Command("git", "-C", root, "ls-tree", "-d", ref, filepath.ToSlash(relPath)).Output()
+	out, err := exec.Command("git", "-c", "safe.directory="+root, "-C", root, "ls-tree", "-d", ref, filepath.ToSlash(relPath)).Output()
 	return err == nil && strings.TrimSpace(string(out)) != ""
 }
 
@@ -204,9 +204,12 @@ func runGit(args ...string) error {
 	if os.Geteuid() == 0 && os.Getenv("PATH") != rootExecPath {
 		_ = os.Setenv("PATH", rootExecPath)
 	}
+	if len(args) >= 2 && args[0] == "-C" && args[1] != "" {
+		args = append([]string{"-c", "safe.directory=" + args[1]}, args...)
+	}
 	cmd := exec.Command("git", args...)
 	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
+	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strings"
@@ -196,6 +197,19 @@ func currentNonRootUser() (*user.User, error) {
 			u.HomeDir = home
 		}
 		return u, nil
+	}
+	if os.Geteuid() == 0 {
+		if out, err := exec.Command("logname").Output(); err == nil {
+			login := strings.TrimSpace(string(out))
+			if login != "" && login != "root" {
+				if u, err := user.Lookup(login); err == nil && u.HomeDir != "" {
+					if home := getHome(); home != "" {
+						u.HomeDir = home
+					}
+					return u, nil
+				}
+			}
+		}
 	}
 	return nil, nil
 }

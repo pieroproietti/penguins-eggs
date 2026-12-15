@@ -17,8 +17,8 @@ const (
 var DisableColors bool
 
 func init() {
-	stat, _ := os.Stdout.Stat()
-	if (stat.Mode() & os.ModeCharDevice) == 0 {
+	stat, err := os.Stderr.Stat()
+	if err != nil || (stat.Mode()&os.ModeCharDevice) == 0 {
 		DisableColors = true
 	}
 }
@@ -30,8 +30,8 @@ func colorize(colorCode string) string {
 	return colorCode
 }
 
-// LogNormal prints an informational message with the [chef] tag.
+// LogNormal prints an informational message with the [chef] tag to stderr.
 func LogNormal(format string, a ...interface{}) {
 	msg := fmt.Sprintf(format, a...)
-	fmt.Printf("%s[chef]%s %s\n", colorize(ColorCyan), colorize(ColorReset), msg)
+	fmt.Fprintf(os.Stderr, "%s[chef]%s %s\n", colorize(ColorCyan), colorize(ColorReset), msg)
 }

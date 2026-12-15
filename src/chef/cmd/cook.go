@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 
@@ -35,10 +37,12 @@ var (
 		}
 		return (stat.Mode() & os.ModeCharDevice) != 0
 	}
+	geteuidFn     = os.Geteuid
+	elevateChefFn = defaultElevateChef
 )
 
 func newChefCmd() *cobra.Command {
-	var dryRun, pull, showVersion bool
+	var scriptMode, pull, showVersion bool
 	var pkgFlag, initSystem, sysroot string
 	var repoURL, branch string
 
@@ -49,6 +53,8 @@ func newChefCmd() *cobra.Command {
 desktop environments, and recipes to Linux distributions.
 Pass one or more recipes (by path, category/name, leaf name, or comma-separated list),
 or run without arguments to select multiple recipes interactively in the TUI.
+When run as an unprivileged user without --script, chef automatically elevates via sudo/doas.
+Use --script (-s) to generate the installation shell script to stdout instead of executing it.
 Recipes are automatically downloaded to ~/.chef if missing.`,
 		Args:              cobra.ArbitraryArgs,
 		SilenceUsage:      true,
@@ -59,8 +65,8 @@ Recipes are automatically downloaded to ~/.chef if missing.`,
 				printVersion(cmd.OutOrStdout())
 				return nil
 			}
-			if !dryRun && (pkgFlag != "" || initSystem != "") {
-				return fmt.Errorf("--pkg and --init are only allowed with --dry-run")
+			if !scriptMode && (pkgFlag != "" || initSystem != "") {
+				return fmt.Errorf("--pkg and --init are only allowed with --script")
 			}
 
 			pulled := false
@@ -154,10 +160,12 @@ Recipes are automatically downloaded to ~/.chef if missing.`,
 			targetInit := strings.ToLower(strings.TrimSpace(initSystem))
 			if targetInit == "" {
 				switch {
-				case dryRun && targetPkg == "apk":
+				case scriptMode && targetPkg == "apk":
 					targetInit = "openrc"
-				case dryRun && pkgOverride != "":
+				case scriptMode && pkgOverride != "":
 					targetInit = "systemd"
+				case scriptMode:
+					targetInit = detectTargetInitForScript()
 				default:
 					targetInit = detectInit()
 				}
@@ -177,14 +185,15 @@ Recipes are automatically downloaded to ~/.chef if missing.`,
 					return err
 				}
 			}
-			if err := plan.Describe(cmd.OutOrStdout()); err != nil {
+			if scriptMode {
+				return plan.Script(cmd.OutOrStdout())
+			}
+			if geteuidFn() != 0 {
+				return elevateChefFn(cmd, recipePaths, sysroot)
+			}
+
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "==> Cooking %s (packages: %s, init: %s)\n", plan.Name, targetPkg, targetInit); err != nil {
 				return err
-			}
-			if dryRun {
-				return nil
-			}
-			if os.Geteuid() != 0 {
-				return fmt.Errorf("cooking a recipe requires root; inspect it with --dry-run first")
 			}
 
 			// Check tools before the first repository or filesystem mutation.
@@ -236,9 +245,9 @@ Recipes are automatically downloaded to ~/.chef if missing.`,
 		},
 	}
 
-	cmd.Flags().BoolVarP(&dryRun, "dry-run", "n", false, "Print the plan without executing commands or writing files")
-	cmd.Flags().StringVar(&pkgFlag, "pkg", "", "Preview a package manager: apt, pacman, dnf, zypper or apk (dry-run only)")
-	cmd.Flags().StringVar(&initSystem, "init", "", "Preview an init system: systemd, openrc, sysvinit (optional preview override, dry-run only)")
+	cmd.Flags().BoolVarP(&scriptMode, "script", "s", false, "Generate and print the installation shell script without executing it")
+	cmd.Flags().StringVar(&pkgFlag, "pkg", "", "Target package manager: apt, pacman, dnf, zypper or apk (--script only)")
+	cmd.Flags().StringVar(&initSystem, "init", "", "Target init system: systemd, openrc, sysvinit (--script only)")
 	cmd.Flags().StringVar(&sysroot, "sysroot", "", "Copy the contents of a local sysroot directory to /, preserving archive metadata, ACLs and xattrs")
 	cmd.Flags().BoolVarP(&pull, "pull", "p", false, "Clone or pull the chef repository in ~/.chef before cooking")
 	cmd.Flags().StringVarP(&repoURL, "url", "u", "", "URL of the chef repository")
@@ -526,4 +535,128 @@ func detectInit() string {
 		return "openrc"
 	}
 	return "sysvinit"
+}
+
+func detectTargetInitForScript() string {
+	detected := detectInit()
+	if detected != "sysvinit" {
+		return detected
+	}
+	for _, initPath := range []string{"/sbin/init", "/usr/sbin/init"} {
+		if target, err := os.Readlink(initPath); err == nil && strings.Contains(strings.ToLower(target), "systemd") {
+			return "systemd"
+		}
+	}
+	return detected
+}
+
+func resolveSelfBinary() string {
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil && resolved != "" {
+			exe = resolved
+		}
+		if abs, aErr := filepath.Abs(exe); aErr == nil && abs != "" {
+			return abs
+		}
+		return exe
+	}
+	if lp, err := exec.LookPath("chef"); err == nil && lp != "" {
+		return lp
+	}
+	return "chef"
+}
+
+func defaultElevateChef(cmd *cobra.Command, recipePaths []string, sysroot string) error {
+	if os.Getenv("CHEF_ELEVATED") == "1" {
+		return fmt.Errorf("privilege elevation did not grant root privileges (euid=%d)", geteuidFn())
+	}
+
+	selfBin := resolveSelfBinary()
+	var childArgs []string
+	if sysroot != "" {
+		absSysroot := sysroot
+		if abs, err := filepath.Abs(sysroot); err == nil {
+			absSysroot = abs
+		}
+		childArgs = append(childArgs, "--sysroot", absSysroot)
+	}
+	childArgs = append(childArgs, "--")
+	for _, rp := range recipePaths {
+		absRP := rp
+		if abs, err := filepath.Abs(rp); err == nil {
+			absRP = abs
+		}
+		childArgs = append(childArgs, absRP)
+	}
+
+	interactive := isTerminalFn(os.Stdin)
+
+	var curUsername, curHome string
+	if u, err := user.Current(); err == nil && u != nil && u.Uid != "0" {
+		curUsername = u.Username
+		curHome = u.HomeDir
+	}
+
+	baseEnv := append(os.Environ(), "CHEF_ELEVATED=1")
+	if curUsername != "" {
+		baseEnv = append(baseEnv, "CHEF_USER="+curUsername)
+	}
+	if curHome != "" {
+		baseEnv = append(baseEnv, "CHEF_USER_HOME="+curHome)
+	}
+
+	runElevated := func(bin string, args []string) error {
+		ctx := cmd.Context()
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		c := exec.CommandContext(ctx, bin, args...)
+		c.Stdin = os.Stdin
+		c.Stdout = cmd.OutOrStdout()
+		c.Stderr = cmd.ErrOrStderr()
+		c.Env = baseEnv
+		return c.Run()
+	}
+
+	if sudoPath, err := exec.LookPath("sudo"); err == nil {
+		var sudoArgs []string
+		if !interactive {
+			sudoArgs = append(sudoArgs, "-n")
+		}
+		sudoArgs = append(sudoArgs, selfBin)
+		sudoArgs = append(sudoArgs, childArgs...)
+		return runElevated(sudoPath, sudoArgs)
+	}
+
+	if doasPath, err := exec.LookPath("doas"); err == nil {
+		var doasArgs []string
+		if !interactive {
+			doasArgs = append(doasArgs, "-n")
+		}
+		doasArgs = append(doasArgs, selfBin)
+		doasArgs = append(doasArgs, childArgs...)
+		return runElevated(doasPath, doasArgs)
+	}
+
+	if pkPath, err := exec.LookPath("pkexec"); err == nil {
+		pkArgs := []string{"env", "CHEF_ELEVATED=1"}
+		if curUsername != "" {
+			pkArgs = append(pkArgs, "CHEF_USER="+curUsername)
+		}
+		if curHome != "" {
+			pkArgs = append(pkArgs, "CHEF_USER_HOME="+curHome)
+		}
+		pkArgs = append(pkArgs, selfBin)
+		pkArgs = append(pkArgs, childArgs...)
+		return runElevated(pkPath, pkArgs)
+	}
+
+	if interactive {
+		if suPath, err := exec.LookPath("su"); err == nil {
+			suArgs := append([]string{"root", "-c", `exec "$@"`, "sh", selfBin}, childArgs...)
+			return runElevated(suPath, suArgs)
+		}
+	}
+
+	return fmt.Errorf("cooking a recipe requires root privileges (install sudo/doas or run as root)")
 }

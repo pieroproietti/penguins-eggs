@@ -219,13 +219,13 @@ func TestBuildToolCommandAndSudoRules(t *testing.T) {
 		t.Errorf("unexpected unattended eggs_sysinstall: sudo=%v args=%v err=%v", sudo, args, rpcErr)
 	}
 
-	// 5. chef_cook dry-run (without sudo) and live execution (with sudo)
+	// 5. chef_cook script mode (without sudo) and live execution (with sudo)
 	tgt, sudo, args, rpcErr = buildToolCommand(ToolCallParams{
 		Name:      "chef_cook",
-		Arguments: map[string]interface{}{"recipe": "base", "dry_run": true},
+		Arguments: map[string]interface{}{"recipe": "base", "script": true},
 	})
-	if rpcErr != nil || tgt != targetChef || sudo || !reflect.DeepEqual(args, []string{"--dry-run", "base"}) {
-		t.Errorf("unexpected chef_cook dry-run: tgt=%v sudo=%v args=%v err=%v", tgt, sudo, args, rpcErr)
+	if rpcErr != nil || tgt != targetChef || sudo || !reflect.DeepEqual(args, []string{"--script", "base"}) {
+		t.Errorf("unexpected chef_cook script: tgt=%v sudo=%v args=%v err=%v", tgt, sudo, args, rpcErr)
 	}
 
 	// 6. eggs_exec: quote parsing, selective sudo, and mcp recursion block

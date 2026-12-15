@@ -258,9 +258,11 @@ func (s *Server) handleToolsList(id interface{}) {
 			InputSchema: InputSchema{
 				Type: "object",
 				Properties: map[string]Property{
-					"recipe":  {Type: "string", Description: "Recipe name(s) or path(s), single or comma-separated (e.g. 'base', 'colibri,devel,calamares')"},
-					"dry_run": {Type: "boolean", Description: "Validate recipe plan without modifying the system"},
-					"pull":    {Type: "boolean", Description: "Pull latest recipes into ~/.chef before cooking"},
+					"recipe": {Type: "string", Description: "Recipe name(s) or path(s), single or comma-separated (e.g. 'base', 'colibri,devel,calamares')"},
+					"script": {Type: "boolean", Description: "Generate installation shell script (--script) without modifying the system"},
+					"pkg":    {Type: "string", Description: "Optional package manager override when script is true: apt, pacman, dnf, zypper, apk", Enum: []string{"apt", "pacman", "dnf", "zypper", "apk"}},
+					"init":   {Type: "string", Description: "Optional init system override when script is true: systemd, openrc, sysvinit", Enum: []string{"systemd", "openrc", "sysvinit"}},
+					"pull":   {Type: "boolean", Description: "Pull latest recipes into ~/.chef before cooking"},
 				},
 				Required: []string{"recipe"},
 			},
@@ -462,9 +464,16 @@ func buildToolCommand(params ToolCallParams) (target commandTarget, needSudo boo
 		}
 		target = targetChef
 		args = nil
-		dry, _ := params.Arguments["dry_run"].(bool)
-		if dry {
-			args = append(args, "--dry-run")
+		scriptMode, _ := params.Arguments["script"].(bool)
+		dryLegacy, _ := params.Arguments["dry_run"].(bool)
+		if scriptMode || dryLegacy {
+			args = append(args, "--script")
+			if pkg := strings.TrimSpace(stringArg(params.Arguments, "pkg")); pkg != "" {
+				args = append(args, "--pkg", pkg)
+			}
+			if initSys := strings.TrimSpace(stringArg(params.Arguments, "init")); initSys != "" {
+				args = append(args, "--init", initSys)
+			}
 		} else {
 			needSudo = true
 		}

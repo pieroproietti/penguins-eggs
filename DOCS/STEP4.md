@@ -86,6 +86,6 @@ make setup
 
 # 3. Verify all three primary tools in unprivileged dry-run / version mode
 ./eggs produce --dry-run
-./chef --dry-run base
+./chef --script base
 ./wizard --version
 ```

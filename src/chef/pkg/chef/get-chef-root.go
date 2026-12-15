@@ -132,7 +132,7 @@ func getGitBranch(dir string) string {
 		return ""
 	}
 
-	out, err := exec.Command("git", "-C", dir, "rev-parse", "--abbrev-ref", "HEAD").Output()
+	out, err := exec.Command("git", "-c", "safe.directory="+dir, "-C", dir, "rev-parse", "--abbrev-ref", "HEAD").Output()
 	if err == nil {
 		branch := strings.TrimSpace(string(out))
 		if branch != "" && branch != "HEAD" {
@@ -164,7 +164,7 @@ func getGitOrigin(dir string) string {
 	}
 
 	// Try using git command first
-	out, err := exec.Command("git", "-C", dir, "config", "--get", "remote.origin.url").Output()
+	out, err := exec.Command("git", "-c", "safe.directory="+dir, "-C", dir, "config", "--get", "remote.origin.url").Output()
 	if err == nil {
 		url := strings.TrimSpace(string(out))
 		if url != "" {

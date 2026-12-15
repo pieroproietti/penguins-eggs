@@ -207,7 +207,7 @@ make release                # Build dist/eggs-setup-<ver>-{amd64,arm64,riscv64} 
 ./eggs produce --dry-run
 sudo ./eggs produce         # Prompts [Y/n] if host packages are missing
 sudo ./eggs produce -y      # Unattended mode (ideal for fresh VMs and CI)
-./chef --dry-run base       # Validate a YAML recipe provisioning plan
+./chef --script base        # Generate an installation shell script for a YAML recipe
 ./wizard                    # Launch the standalone TUI frontend for eggs produce
 ```
 
