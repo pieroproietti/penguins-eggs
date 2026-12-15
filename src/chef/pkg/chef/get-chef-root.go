@@ -28,35 +28,42 @@ import (
 func GetChefRoot() (string, error) {
 	var homeDir string
 
-	if sudoUser := os.Getenv("SUDO_USER"); sudoUser != "" {
-		if u, err := user.Lookup(sudoUser); err == nil {
-			homeDir = u.HomeDir
+	if os.Geteuid() == 0 {
+		if sudoUser := os.Getenv("SUDO_USER"); sudoUser != "" {
+			if u, err := user.Lookup(sudoUser); err == nil {
+				homeDir = u.HomeDir
+			}
 		}
-	}
 
-	if homeDir == "" {
-		if out, err := exec.Command("logname").Output(); err == nil {
-			login := strings.TrimSpace(string(out))
-			if login != "" && login != "root" {
-				if u, err := user.Lookup(login); err == nil {
-					homeDir = u.HomeDir
+		if homeDir == "" {
+			if out, err := exec.Command("logname").Output(); err == nil {
+				login := strings.TrimSpace(string(out))
+				if login != "" && login != "root" {
+					if u, err := user.Lookup(login); err == nil {
+						homeDir = u.HomeDir
+					}
 				}
 			}
 		}
-	}
 
-	if homeDir == "" {
-		if u := firstHumanUser(); u != nil {
-			homeDir = u.HomeDir
+		if homeDir == "" {
+			if u := firstHumanUser(); u != nil {
+				homeDir = u.HomeDir
+			}
 		}
 	}
 
 	if homeDir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return "", fmt.Errorf("unable to determine home directory: %v", err)
+			if u := firstHumanUser(); u != nil {
+				homeDir = u.HomeDir
+			} else {
+				return "", fmt.Errorf("unable to determine home directory: %v", err)
+			}
+		} else {
+			homeDir = home
 		}
-		homeDir = home
 	}
 
 	return filepath.Join(homeDir, ".chef"), nil

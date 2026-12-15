@@ -1581,3 +1581,100 @@ profiles:
 		}
 	}
 }
+
+func TestBuildManyCombinesLeavesAndDiamondIncludes(t *testing.T) {
+	root := t.TempDir()
+	baseDir := filepath.Join(root, "base")
+	colibriDir := filepath.Join(root, "costumes", "colibri")
+	colibriSysroot := filepath.Join(colibriDir, "sysroot")
+	develDir := filepath.Join(root, "development")
+	sysDir := filepath.Join(root, "system")
+	for _, d := range []string{baseDir, colibriSysroot, develDir, sysDir} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	baseYAML := "version: 1\nname: base\nprofiles:\n  apt:\n    packages: [sudo, curl]\n"
+	colibriYAML := "version: 1\nname: colibri\nhostname: colibri\nsysroot: sysroot\ninclude:\n  - ../../base/base.yaml\nprofiles:\n  apt:\n    packages: [xfce4, lightdm]\n    services: [lightdm.service]\n"
+	develYAML := "version: 1\nname: devel\ninclude:\n  - ../base/base.yaml\nprofiles:\n  apt:\n    packages: [golang, jq]\n    files:\n      - path: /etc/profile.d/devel.sh\n        content: export GOPATH=$HOME/go\n"
+	calamaresYAML := "version: 1\nname: calamares\nprofiles:\n  apt:\n    packages: [calamares]\n"
+
+	basePath := filepath.Join(baseDir, "base.yaml")
+	colibriPath := filepath.Join(colibriDir, "colibri.yaml")
+	develPath := filepath.Join(develDir, "devel.yaml")
+	calamaresPath := filepath.Join(sysDir, "calamares.yaml")
+
+	for p, text := range map[string]string{
+		basePath:      baseYAML,
+		colibriPath:   colibriYAML,
+		develPath:     develYAML,
+		calamaresPath: calamaresYAML,
+	} {
+		if err := os.WriteFile(p, []byte(text), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	load := func(p string) Recipe {
+		t.Helper()
+		f, err := os.Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		r, err := Load(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+
+	plan, err := BuildMany([]Recipe{load(colibriPath), load(develPath), load(calamaresPath)}, "apt", "systemd")
+	if err != nil {
+		t.Fatalf("BuildMany failed: %v", err)
+	}
+	if plan.Name != "colibri + devel + calamares" {
+		t.Fatalf("unexpected combined plan name: %q", plan.Name)
+	}
+
+	var gotPkgs []string
+	var gotSysroot, gotHostname string
+	for _, s := range plan.Steps {
+		if s.ID == "packages:install" {
+			gotPkgs = s.Packages
+		}
+		if s.Sysroot != "" {
+			gotSysroot = s.Sysroot
+		}
+		if s.Hostname != "" {
+			gotHostname = s.Hostname
+		}
+	}
+	wantPkgs := []string{"sudo", "curl", "xfce4", "lightdm", "golang", "jq", "calamares"}
+	if !reflect.DeepEqual(gotPkgs, wantPkgs) {
+		t.Fatalf("packages = %v, want %v", gotPkgs, wantPkgs)
+	}
+	if gotHostname != "colibri" {
+		t.Fatalf("hostname = %q, want colibri", gotHostname)
+	}
+	if gotSysroot != colibriSysroot {
+		t.Fatalf("sysroot = %q, want %q", gotSysroot, colibriSysroot)
+	}
+
+	// Verify diamond include inside a single wrapper recipe also works without false circular error.
+	wrapperPath := filepath.Join(root, "workflow.yaml")
+	wrapperYAML := "version: 1\nname: workflow\ninclude:\n  - costumes/colibri/colibri.yaml\n  - development/devel.yaml\n  - system/calamares.yaml\n"
+	if err := os.WriteFile(wrapperPath, []byte(wrapperYAML), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Build(load(wrapperPath), "apt", "systemd"); err != nil {
+		t.Fatalf("diamond include Build failed: %v", err)
+	}
+
+	// Verify BuildMany fails if one selected recipe lacks an explicit profile for the target pkgMgr.
+	apkOnly := Recipe{Version: 1, Name: "alpine-only", Profiles: map[string]Profile{"apk": {Packages: []string{"busybox"}}}}
+	if _, err := BuildMany([]Recipe{load(colibriPath), apkOnly}, "apt", "systemd"); err == nil || !strings.Contains(err.Error(), "alpine-only") {
+		t.Fatalf("expected missing profile error for alpine-only, got: %v", err)
+	}
+}

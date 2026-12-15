@@ -254,11 +254,11 @@ func (s *Server) handleToolsList(id interface{}) {
 		},
 		{
 			Name:        "chef_cook",
-			Description: "Provision or customize the system using a declarative YAML recipe via penguins-chef (chef)",
+			Description: "Provision or customize the system using one or more declarative YAML recipes via penguins-chef (chef)",
 			InputSchema: InputSchema{
 				Type: "object",
 				Properties: map[string]Property{
-					"recipe":  {Type: "string", Description: "Recipe name or path (e.g. 'base', 'de/xfce')"},
+					"recipe":  {Type: "string", Description: "Recipe name(s) or path(s), single or comma-separated (e.g. 'base', 'colibri,devel,calamares')"},
 					"dry_run": {Type: "boolean", Description: "Validate recipe plan without modifying the system"},
 					"pull":    {Type: "boolean", Description: "Pull latest recipes into ~/.chef before cooking"},
 				},
@@ -471,7 +471,11 @@ func buildToolCommand(params ToolCallParams) (target commandTarget, needSudo boo
 		if pull, _ := params.Arguments["pull"].(bool); pull {
 			args = append(args, "--pull")
 		}
-		args = append(args, recipe)
+		if !strings.Contains(recipe, "/") && !strings.Contains(recipe, "\\") && strings.ContainsAny(recipe, " \t") {
+			args = append(args, strings.Fields(recipe)...)
+		} else {
+			args = append(args, recipe)
+		}
 
 	case "eggs_exec":
 		rawCmd := stringArg(params.Arguments, "command")

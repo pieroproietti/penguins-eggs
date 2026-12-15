@@ -17,7 +17,7 @@ import (
 var (
 	chefGetFn         = chef.Get
 	findRecipesFn     = tui.FindRecipes
-	runRecipePickerFn = tui.Run
+	runRecipePickerFn = tui.RunMulti
 	detectPkgMgrFn    = func() (string, error) {
 		mgr, err := detect.DetectPackageManager("/", detect.DefaultPackageManagers())
 		if err != nil {
@@ -43,12 +43,14 @@ func newChefCmd() *cobra.Command {
 	var repoURL, branch string
 
 	cmd := &cobra.Command{
-		Use:   "chef [recipe.yaml]",
+		Use:   "chef [recipe.yaml]...",
 		Short: "penguins-chef: cook and configure your Linux distribution with recipes",
 		Long: `penguins-chef is a lightweight tool to manage and apply system configurations,
 desktop environments, and recipes to Linux distributions.
+Pass one or more recipes (by path, category/name, leaf name, or comma-separated list),
+or run without arguments to select multiple recipes interactively in the TUI.
 Recipes are automatically downloaded to ~/.chef if missing.`,
-		Args:              cobra.MaximumNArgs(1),
+		Args:              cobra.ArbitraryArgs,
 		SilenceUsage:      true,
 		SilenceErrors:     true,
 		ValidArgsFunction: completeCookRecipes,
@@ -69,22 +71,31 @@ Recipes are automatically downloaded to ~/.chef if missing.`,
 				pulled = true
 			}
 
-			var recipePath string
-			if len(args) == 1 {
-				resolved, found := resolveRecipePath(args[0])
-				if !found && !pulled {
-					if recipes, err := findRecipesFn(); err == nil && len(recipes) == 0 {
-						if err := chefGetFn(repoURL, branch); err != nil {
-							return err
-						}
-						pulled = true
-						resolved, found = resolveRecipePath(args[0])
+			var recipePaths []string
+			rawArgs := expandRecipeArgs(args)
+			if len(rawArgs) > 0 {
+				for _, arg := range rawArgs {
+					resolved, found, err := resolveRecipeArg(arg)
+					if err != nil {
+						return err
 					}
-				}
-				if found {
-					recipePath = resolved
-				} else {
-					recipePath = args[0]
+					if !found && !pulled {
+						if recipes, err := findRecipesFn(); err == nil && len(recipes) == 0 {
+							if err := chefGetFn(repoURL, branch); err != nil {
+								return err
+							}
+							pulled = true
+							resolved, found, err = resolveRecipeArg(arg)
+							if err != nil {
+								return err
+							}
+						}
+					}
+					if found {
+						recipePaths = append(recipePaths, resolved)
+					} else {
+						recipePaths = append(recipePaths, arg)
+					}
 				}
 			} else {
 				if !isTerminalFn(os.Stdin) || !isTerminalFn(os.Stdout) {
@@ -105,20 +116,26 @@ Recipes are automatically downloaded to ~/.chef if missing.`,
 				if err != nil {
 					return err
 				}
-				if selected == "" {
+				if len(selected) == 0 {
 					return nil
 				}
-				recipePath = selected
+				recipePaths = selected
 			}
 
-			f, err := os.Open(recipePath)
-			if err != nil {
-				return err
-			}
-			defer f.Close()
-			recipe, err := provision.Load(f)
-			if err != nil {
-				return err
+			recipePaths = deduplicateRecipePaths(recipePaths)
+
+			var loadedRecipes []provision.Recipe
+			for _, rp := range recipePaths {
+				f, err := os.Open(rp)
+				if err != nil {
+					return err
+				}
+				r, loadErr := provision.Load(f)
+				f.Close()
+				if loadErr != nil {
+					return loadErr
+				}
+				loadedRecipes = append(loadedRecipes, r)
 			}
 
 			pkgOverride := strings.ToLower(strings.TrimSpace(pkgFlag))
@@ -146,15 +163,12 @@ Recipes are automatically downloaded to ~/.chef if missing.`,
 				}
 			}
 
-			resolved, err := recipe.Resolve()
-			if err != nil {
-				return err
-			}
-			recipe = resolved
 			if sysroot != "" {
-				recipe.Sysroot = "" // The explicit CLI source overrides the recipe default.
+				for i := range loadedRecipes {
+					loadedRecipes[i].Sysroot = "" // The explicit CLI source overrides recipe defaults.
+				}
 			}
-			plan, err := provision.Build(recipe, targetPkg, targetInit)
+			plan, err := provision.BuildMany(loadedRecipes, targetPkg, targetInit)
 			if err != nil {
 				return err
 			}
@@ -253,9 +267,6 @@ Recipes are automatically downloaded to ~/.chef if missing.`,
 }
 
 func completeCookRecipes(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	if len(args) > 0 {
-		return nil, cobra.ShellCompDirectiveNoFileComp
-	}
 	if strings.HasPrefix(toComplete, "./") || strings.HasPrefix(toComplete, "../") || strings.HasPrefix(toComplete, "/") {
 		return []string{"yaml", "yml"}, cobra.ShellCompDirectiveFilterFileExt
 	}
@@ -272,11 +283,36 @@ func completeCookRecipes(cmd *cobra.Command, args []string, toComplete string) (
 		}
 	}
 
+	usedPaths := make(map[string]bool)
+	usedKeys := make(map[string]bool)
+	for _, existing := range expandRecipeArgs(args) {
+		usedKeys[existing] = true
+		if resolved, found, err := resolveRecipeArg(existing); err == nil && found {
+			if abs, aErr := filepath.Abs(resolved); aErr == nil {
+				usedPaths[filepath.Clean(abs)] = true
+			} else {
+				usedPaths[filepath.Clean(resolved)] = true
+			}
+		}
+	}
+
+	isUsed := func(r tui.RecipeItem, key string) bool {
+		if usedKeys[key] || usedKeys[r.Name] {
+			return true
+		}
+		if r.Path != "" {
+			if abs, aErr := filepath.Abs(r.Path); aErr == nil && usedPaths[filepath.Clean(abs)] {
+				return true
+			}
+		}
+		return false
+	}
+
 	seen := make(map[string]bool)
 	var suggestions []string
 	for _, r := range recipes {
 		key := recipeCompletionKey(r, absRoots)
-		if key == "" || seen[key] {
+		if key == "" || seen[key] || isUsed(r, key) {
 			continue
 		}
 		if toComplete != "" && !strings.HasPrefix(key, toComplete) {
@@ -287,6 +323,30 @@ func completeCookRecipes(cmd *cobra.Command, args []string, toComplete string) (
 			suggestions = append(suggestions, fmt.Sprintf("%s\t%s", key, r.Desc))
 		} else {
 			suggestions = append(suggestions, key)
+		}
+	}
+
+	// Support completing unambiguous short leaf names (e.g. "col<TAB>" -> "colibri").
+	if len(suggestions) == 0 && toComplete != "" && !strings.Contains(toComplete, "/") {
+		leafCounts := make(map[string]int)
+		for _, r := range recipes {
+			leafCounts[recipeLeafStem(r)]++
+		}
+		for _, r := range recipes {
+			key := recipeCompletionKey(r, absRoots)
+			leaf := recipeLeafStem(r)
+			if leaf == "" || leafCounts[leaf] != 1 || seen[leaf] || isUsed(r, key) {
+				continue
+			}
+			if !strings.HasPrefix(leaf, toComplete) {
+				continue
+			}
+			seen[leaf] = true
+			if r.Desc != "" {
+				suggestions = append(suggestions, fmt.Sprintf("%s\t%s", leaf, r.Desc))
+			} else {
+				suggestions = append(suggestions, leaf)
+			}
 		}
 	}
 
@@ -316,6 +376,100 @@ func recipeCompletionKey(r tui.RecipeItem, absRoots []string) string {
 	return r.Name
 }
 
+func expandRecipeArgs(args []string) []string {
+	var out []string
+	for _, raw := range args {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if strings.Contains(trimmed, ",") {
+			if _, err := os.Stat(trimmed); err == nil {
+				out = append(out, trimmed)
+				continue
+			}
+			for _, part := range strings.Split(trimmed, ",") {
+				p := strings.TrimSpace(part)
+				if p != "" {
+					out = append(out, p)
+				}
+			}
+			continue
+		}
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+func deduplicateRecipePaths(paths []string) []string {
+	seen := make(map[string]bool, len(paths))
+	var out []string
+	for _, p := range paths {
+		key := filepath.Clean(p)
+		if abs, err := filepath.Abs(p); err == nil {
+			key = filepath.Clean(abs)
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, p)
+	}
+	return out
+}
+
+func recipeLeafStem(r tui.RecipeItem) string {
+	if r.Name != "" {
+		return r.Name
+	}
+	base := filepath.Base(r.Path)
+	return strings.TrimSuffix(base, filepath.Ext(base))
+}
+
+func resolveRecipeArg(arg string) (string, bool, error) {
+	if resolved, ok := resolveRecipePath(arg); ok {
+		return resolved, true, nil
+	}
+	// If arg is a bare leaf name (e.g. "colibri", "devel", "calamares"), match against catalog leaves.
+	slashArg := filepath.ToSlash(strings.TrimSpace(arg))
+	if slashArg == "" || strings.Contains(slashArg, "/") {
+		return "", false, nil
+	}
+	stem := slashArg
+	ext := strings.ToLower(filepath.Ext(stem))
+	if ext == ".yaml" || ext == ".yml" {
+		stem = stem[:len(stem)-len(ext)]
+	}
+	recipes, err := findRecipesFn()
+	if err != nil || len(recipes) == 0 {
+		return "", false, nil
+	}
+	var matches []tui.RecipeItem
+	for _, r := range recipes {
+		fileStem := strings.TrimSuffix(filepath.Base(r.Path), filepath.Ext(r.Path))
+		if r.Name == stem || fileStem == stem {
+			matches = append(matches, r)
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0].Path, true, nil
+	}
+	if len(matches) > 1 {
+		var absRoots []string
+		for _, d := range tui.DefaultRecipeDirs() {
+			if abs, err := filepath.Abs(d); err == nil {
+				absRoots = append(absRoots, abs)
+			}
+		}
+		var keys []string
+		for _, m := range matches {
+			keys = append(keys, recipeCompletionKey(m, absRoots))
+		}
+		return "", false, fmt.Errorf("ambiguous recipe %q (matches %s); specify category/name", arg, strings.Join(keys, ", "))
+	}
+	return "", false, nil
+}
+
 func resolveRecipePath(arg string) (string, bool) {
 	if arg == "" {
 		return "", false
@@ -331,8 +485,12 @@ func resolveRecipePath(arg string) (string, bool) {
 		searchBases = append(searchBases, env)
 	}
 	searchBases = append(searchBases, "recipes", "src/chef/recipes")
-	if chefRoot, err := chef.GetChefRoot(); err == nil && chefRoot != "" {
-		searchBases = append(searchBases, chefRoot, filepath.Join(chefRoot, "recipes"))
+	if chefRoot, err := chef.GetChefRoot(); err == nil && chefRoot != "" && !chef.IsLegacyRepo(chefRoot) {
+		searchBases = append(searchBases,
+			filepath.Join(chefRoot, filepath.FromSlash(chef.RecipesSubdir)),
+			filepath.Join(chefRoot, "recipes"),
+			chefRoot,
+		)
 	}
 
 	for _, base := range searchBases {

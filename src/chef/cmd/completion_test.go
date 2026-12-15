@@ -179,5 +179,34 @@ func TestChefDynamicCompletions(t *testing.T) {
 				t.Fatalf("expected --pkg completion %q, got:\n%s", mgr, pkgOut.String())
 			}
 		}
+
+		// Second positional recipe argument should still suggest remaining recipes while excluding already-chosen ones.
+		cmdSecond := newRootCmd()
+		var secondOut bytes.Buffer
+		cmdSecond.SetOut(&secondOut)
+		cmdSecond.SetErr(&secondOut)
+		cmdSecond.SetArgs([]string{"__complete", "costumes/colibri", ""})
+		if err := cmdSecond.Execute(); err != nil {
+			t.Fatalf("__complete second arg failed: %v", err)
+		}
+		if !strings.Contains(secondOut.String(), "de/xfce4\t") {
+			t.Fatalf("expected remaining recipe 'de/xfce4' in second-arg completion, got:\n%s", secondOut.String())
+		}
+		if strings.Contains(secondOut.String(), "costumes/colibri\t") {
+			t.Fatalf("did not expect already-selected 'costumes/colibri' in second-arg completion, got:\n%s", secondOut.String())
+		}
+
+		// Unambiguous leaf prefix ("col") completes to "colibri".
+		cmdLeaf := newRootCmd()
+		var leafOut bytes.Buffer
+		cmdLeaf.SetOut(&leafOut)
+		cmdLeaf.SetErr(&leafOut)
+		cmdLeaf.SetArgs([]string{"__complete", "col"})
+		if err := cmdLeaf.Execute(); err != nil {
+			t.Fatalf("__complete leaf prefix failed: %v", err)
+		}
+		if !strings.Contains(leafOut.String(), "colibri\t") {
+			t.Fatalf("expected leaf completion 'colibri', got:\n%s", leafOut.String())
+		}
 	})
 }

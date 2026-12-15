@@ -273,8 +273,8 @@ func TestCookWithoutArgsInteractiveCancelled(t *testing.T) {
 	findRecipesFn = func(dirs ...string) ([]tui.RecipeItem, error) {
 		return []tui.RecipeItem{{Name: "dummy"}}, nil
 	}
-	runRecipePickerFn = func(dirs ...string) (string, error) {
-		return "", nil // simulated cancellation
+	runRecipePickerFn = func(dirs ...string) ([]string, error) {
+		return nil, nil // simulated cancellation
 	}
 
 	cmd := newRootCmd()
@@ -306,8 +306,8 @@ func TestCookWithoutArgsInteractiveSelected(t *testing.T) {
 	findRecipesFn = func(dirs ...string) ([]tui.RecipeItem, error) {
 		return []tui.RecipeItem{{Name: "interactive-test", Path: recipe}}, nil
 	}
-	runRecipePickerFn = func(dirs ...string) (string, error) {
-		return recipe, nil
+	runRecipePickerFn = func(dirs ...string) ([]string, error) {
+		return []string{recipe}, nil
 	}
 
 	cmd := newRootCmd()
@@ -343,8 +343,8 @@ func TestCookAutoDownloadsWhenRecipesMissing(t *testing.T) {
 		getCalled = true
 		return nil
 	}
-	runRecipePickerFn = func(dirs ...string) (string, error) {
-		return "", nil
+	runRecipePickerFn = func(dirs ...string) ([]string, error) {
+		return nil, nil
 	}
 
 	cmd := newRootCmd()
@@ -385,5 +385,178 @@ func TestCookPullFlagTriggersDownload(t *testing.T) {
 	}
 	if gotURL != "https://example.com/chef.git" || gotBranch != "devel" {
 		t.Fatalf("unexpected url/branch passed to chef.Get: %q / %q", gotURL, gotBranch)
+	}
+}
+
+func TestCookMigratesLegacyChefRepoAndResolvesSparsePath(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("CHEF_RECIPES_DIR", "")
+
+	// Run from an empty working directory (like artisan@naked:~$).
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyWD := t.TempDir()
+	if err := os.Chdir(emptyWD); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(origWD) }()
+
+	// Pre-populate ~/.chef with a stale legacy penguins-chef clone containing "debian:" profile.
+	chefRoot := filepath.Join(tmpHome, ".chef")
+	if err := os.MkdirAll(filepath.Join(chefRoot, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(chefRoot, ".git/config"), []byte("[remote \"origin\"]\n\turl = https://github.com/pieroproietti/penguins-chef\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	oldColibri := filepath.Join(chefRoot, "recipes/costumes/colibri/colibri.yaml")
+	if err := os.MkdirAll(filepath.Dir(oldColibri), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldColibri, []byte("version: 1\nname: colibri\nprofiles:\n  debian:\n    packages: [xfce4-whiskermenu-plugin]\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	origGet := chefGetFn
+	defer func() { chefGetFn = origGet }()
+
+	migrated := false
+	chefGetFn = func(repoURL, branch string) error {
+		migrated = true
+		// Simulate chef.Get replacing legacy ~/.chef with sparse-checkout of penguins-eggs.
+		if err := os.RemoveAll(chefRoot); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Join(chefRoot, ".git"), 0755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(chefRoot, ".git/config"), []byte("[remote \"origin\"]\n\turl = https://github.com/pieroproietti/penguins-eggs\n"), 0644); err != nil {
+			return err
+		}
+		newColibri := filepath.Join(chefRoot, "src/chef/recipes/costumes/colibri/colibri.yaml")
+		if err := os.MkdirAll(filepath.Dir(newColibri), 0755); err != nil {
+			return err
+		}
+		return os.WriteFile(newColibri, []byte("version: 1\nname: colibri\nprofiles:\n  apt:\n    packages: [xfce4-whiskermenu-plugin]\n"), 0644)
+	}
+
+	cmd := newRootCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"costumes/colibri", "--dry-run", "--pkg", "apt"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("expected legacy ~/.chef to migrate and cook costumes/colibri cleanly, got: %v", err)
+	}
+	if !migrated {
+		t.Fatal("expected automatic migration when ~/.chef still points to legacy penguins-chef")
+	}
+	if !strings.Contains(out.String(), "colibri (packages: apt") {
+		t.Fatalf("unexpected dry-run output: %s", out.String())
+	}
+}
+
+func TestCookMultiRecipesCLIAndLeafNames(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	tmpRecipes := t.TempDir()
+	t.Setenv("CHEF_RECIPES_DIR", tmpRecipes)
+
+	origFind := findRecipesFn
+	findRecipesFn = func(dirs ...string) ([]tui.RecipeItem, error) {
+		return tui.FindRecipes(tmpRecipes)
+	}
+	defer func() { findRecipesFn = origFind }()
+
+	colibriDir := filepath.Join(tmpRecipes, "costumes", "colibri")
+	colibriSysroot := filepath.Join(colibriDir, "sysroot")
+	develDir := filepath.Join(tmpRecipes, "development")
+	sysDir := filepath.Join(tmpRecipes, "system")
+	for _, d := range []string{colibriSysroot, develDir, sysDir} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(colibriDir, "colibri.yaml"), []byte("version: 1\nname: colibri\nhostname: colibri\nsysroot: sysroot\nprofiles:\n  apt:\n    packages: [xfce4]\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(develDir, "devel.yaml"), []byte("version: 1\nname: devel\nprofiles:\n  apt:\n    packages: [golang]\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sysDir, "calamares.yaml"), []byte("version: 1\nname: calamares\nprofiles:\n  apt:\n    packages: [calamares]\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "bare-leaf-names", args: []string{"colibri", "devel", "calamares", "--dry-run", "--pkg", "apt"}},
+		{name: "category-paths", args: []string{"costumes/colibri", "development/devel", "system/calamares", "--dry-run", "--pkg", "apt"}},
+		{name: "comma-separated", args: []string{"colibri,devel,calamares", "--dry-run", "--pkg", "apt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := newRootCmd()
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetArgs(tc.args)
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("chef %v failed: %v", tc.args, err)
+			}
+			got := out.String()
+			if !strings.Contains(got, "colibri + devel + calamares (packages: apt") {
+				t.Fatalf("missing combined plan header in:\n%s", got)
+			}
+			for _, expected := range []string{"xfce4", "golang", "calamares", "hostname:colibri", "sysroot:copy"} {
+				if !strings.Contains(got, expected) {
+					t.Fatalf("expected %q in combined plan output:\n%s", expected, got)
+				}
+			}
+		})
+	}
+}
+
+func TestCookInteractiveMultiSelected(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	origIsTerm := isTerminalFn
+	origPicker := runRecipePickerFn
+	origFind := findRecipesFn
+	defer func() {
+		isTerminalFn = origIsTerm
+		runRecipePickerFn = origPicker
+		findRecipesFn = origFind
+	}()
+
+	dir := t.TempDir()
+	r1 := filepath.Join(dir, "r1.yaml")
+	r2 := filepath.Join(dir, "r2.yaml")
+	if err := os.WriteFile(r1, []byte("version: 1\nname: alpha\nprofiles:\n  apt:\n    packages: [curl]\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(r2, []byte("version: 1\nname: beta\nprofiles:\n  apt:\n    packages: [jq]\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	isTerminalFn = func(f *os.File) bool { return true }
+	findRecipesFn = func(dirs ...string) ([]tui.RecipeItem, error) {
+		return []tui.RecipeItem{{Name: "alpha", Path: r1}, {Name: "beta", Path: r2}}, nil
+	}
+	runRecipePickerFn = func(dirs ...string) ([]string, error) {
+		return []string{r1, r2}, nil
+	}
+
+	cmd := newRootCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--dry-run", "--pkg", "apt"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("interactive multi-select cook failed: %v", err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "alpha + beta") || !strings.Contains(got, "curl") || !strings.Contains(got, "jq") {
+		t.Fatalf("unexpected combined output:\n%s", got)
 	}
 }

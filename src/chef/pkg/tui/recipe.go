@@ -73,13 +73,10 @@ func DefaultRecipeDirs() []string {
 		dirs = append(dirs, "src/chef/recipes")
 	}
 
-	// 2. ~/.chef/recipes or ~/.chef
+	// 2. ~/.chef/src/chef/recipes, ~/.chef/recipes, or ~/.chef
 	if chefRoot, err := chef.GetChefRoot(); err == nil && chefRoot != "" {
-		chefRecipes := filepath.Join(chefRoot, "recipes")
-		if info, err := os.Stat(chefRecipes); err == nil && info.IsDir() {
-			dirs = append(dirs, chefRecipes)
-		} else if info, err := os.Stat(chefRoot); err == nil && info.IsDir() {
-			dirs = append(dirs, chefRoot)
+		if dir := chef.ResolveRecipesDir(chefRoot); dir != "" {
+			dirs = append(dirs, dir)
 		}
 	}
 

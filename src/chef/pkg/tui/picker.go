@@ -32,6 +32,14 @@ var (
 	recipeFileStyle = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#ECEFF1"))
 
+	checkedMarkStyle = lipgloss.NewStyle().
+				Bold(true).
+				Foreground(lipgloss.Color("#69F0AE"))
+
+	checkedFileStyle = lipgloss.NewStyle().
+				Bold(true).
+				Foreground(lipgloss.Color("#80DEEA"))
+
 	// Classic Norton selection bar: bold white on deep blue
 	selectedItemStyle = lipgloss.NewStyle().
 				Bold(true).
@@ -85,6 +93,9 @@ type Model struct {
 	width          int
 	height         int
 	selectedRecipe string
+	checkedSet     map[string]bool
+	checkedOrder   []string
+	finalRecipes   []string
 	cancelled      bool
 }
 
@@ -123,6 +134,7 @@ func NewModel(recipes []RecipeItem) Model {
 		categories:   catNames,
 		groups:       groups,
 		previewCache: make(map[string][]string),
+		checkedSet:   make(map[string]bool),
 	}
 	m.buildVisibleNodes()
 
@@ -142,9 +154,19 @@ func NewModel(recipes []RecipeItem) Model {
 func (m *Model) buildVisibleNodes() {
 	m.visibleNodes = nil
 	for _, g := range m.groups {
+		checkedInCat := 0
+		for _, r := range g.Recipes {
+			if m.checkedSet[r.Path] {
+				checkedInCat++
+			}
+		}
 		label := g.Name + "/"
 		if g.Collapsed {
-			label = g.Name + "/ [+]"
+			if checkedInCat > 0 {
+				label = fmt.Sprintf("%s/ [+] (%d)", g.Name, checkedInCat)
+			} else {
+				label = g.Name + "/ [+]"
+			}
 		}
 		m.visibleNodes = append(m.visibleNodes, TreeNode{
 			IsCategory: true,
@@ -280,8 +302,8 @@ func (m *Model) getCategoryPreviewLines(category string) []string {
 		}
 	}
 	lines = append(lines, "#")
-	lines = append(lines, "# Use ↑/↓ or j/k to select a recipe YAML file")
-	lines = append(lines, "# Press Enter or Space to expand/collapse directory")
+	lines = append(lines, "# Use ↑/↓ or j/k to navigate, Space to toggle leaf recipes")
+	lines = append(lines, "# Press Enter to apply selected recipes (or expand/collapse directory)")
 	return lines
 }
 
@@ -301,6 +323,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "q", "esc", "ctrl+c":
 			m.cancelled = true
 			m.selectedRecipe = ""
+			m.finalRecipes = nil
 			return m, tea.Quit
 
 		case "up", "k":
@@ -332,10 +355,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 
 		case "enter":
+			if len(m.checkedOrder) > 0 {
+				m.finalRecipes = append([]string(nil), m.checkedOrder...)
+				m.selectedRecipe = m.finalRecipes[0]
+				return m, tea.Quit
+			}
 			if m.cursor >= 0 && m.cursor < len(m.visibleNodes) {
 				node := m.visibleNodes[m.cursor]
 				if !node.IsCategory && node.Recipe != nil {
 					m.selectedRecipe = node.Recipe.Path
+					m.finalRecipes = []string{node.Recipe.Path}
 					return m, tea.Quit
 				}
 				m.toggleCategory(node.Category)
@@ -347,7 +376,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				node := m.visibleNodes[m.cursor]
 				if node.IsCategory {
 					m.toggleCategory(node.Category)
+				} else if node.Recipe != nil {
+					m.toggleRecipe(node.Recipe.Path)
 				}
+			}
+			return m, nil
+
+		case "c":
+			if len(m.checkedOrder) > 0 {
+				m.clearChecked()
 			}
 			return m, nil
 
@@ -399,6 +436,35 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+func (m *Model) toggleRecipe(path string) {
+	if path == "" {
+		return
+	}
+	if m.checkedSet == nil {
+		m.checkedSet = make(map[string]bool)
+	}
+	if m.checkedSet[path] {
+		delete(m.checkedSet, path)
+		filtered := m.checkedOrder[:0]
+		for _, p := range m.checkedOrder {
+			if p != path {
+				filtered = append(filtered, p)
+			}
+		}
+		m.checkedOrder = filtered
+	} else {
+		m.checkedSet[path] = true
+		m.checkedOrder = append(m.checkedOrder, path)
+	}
+	m.buildVisibleNodes()
+}
+
+func (m *Model) clearChecked() {
+	m.checkedSet = make(map[string]bool)
+	m.checkedOrder = nil
+	m.buildVisibleNodes()
 }
 
 func (m *Model) toggleCategory(catName string) {
@@ -538,15 +604,42 @@ func (m Model) View() string {
 	panels := lipgloss.JoinHorizontal(lipgloss.Top, leftBox, rightBox)
 
 	// Minimal classic footer
-	footer := footerStyle.Render(" ↑/↓: Navigate  •  Enter: Apply  •  Space: Toggle  •  q/Esc: Quit")
+	footerText := " ↑/↓: Navigate  •  Space: Toggle  •  Enter: Apply  •  q/Esc: Quit"
+	if len(m.checkedOrder) > 0 {
+		var labels []string
+		for _, p := range m.checkedOrder {
+			labels = append(labels, m.recipeShortName(p))
+		}
+		summary := strings.Join(labels, ", ")
+		full := fmt.Sprintf(" ↑/↓: Navigate  •  Space: Toggle  •  c: Clear  •  Enter: Apply [%s]  •  q/Esc: Quit", summary)
+		if len([]rune(full)) > m.width && m.width > 0 {
+			full = fmt.Sprintf(" ↑/↓: Navigate  •  Space: Toggle  •  c: Clear  •  Enter: Apply (%d)  •  q/Esc: Quit", len(m.checkedOrder))
+		}
+		footerText = truncateRunes(full, m.width)
+	}
+	footer := footerStyle.Render(footerText)
 
 	return lipgloss.JoinVertical(lipgloss.Left, panels, footer)
+}
+
+func (m Model) recipeShortName(path string) string {
+	for _, r := range m.allRecipes {
+		if r.Path == path && r.Name != "" {
+			return r.Name
+		}
+	}
+	base := filepath.Base(path)
+	return strings.TrimSuffix(base, filepath.Ext(base))
 }
 
 func (m Model) renderLeftPanel(width, height int) string {
 	var sb strings.Builder
 
-	title := panelTitleStyle.Render("[ Recipes Tree ]")
+	titleLabel := "[ Recipes Tree ]"
+	if len(m.checkedOrder) > 0 {
+		titleLabel = fmt.Sprintf("[ Recipes Tree (%d selected) ]", len(m.checkedOrder))
+	}
+	title := panelTitleStyle.Render(truncateRunes(titleLabel, width))
 	sb.WriteString(title + "\n")
 
 	treeViewHeight := height - 1
@@ -578,10 +671,17 @@ func (m Model) renderLeftPanel(width, height int) string {
 				lineText = "  " + categoryStyle.Render(node.Label)
 			}
 		} else {
+			isChecked := node.Recipe != nil && m.checkedSet[node.Recipe.Path]
+			mark := "[ ] "
+			if isChecked {
+				mark = "[x] "
+			}
 			if isSelected {
-				lineText = selectedItemStyle.Width(width).Render("> " + node.Prefix + node.Label)
+				lineText = selectedItemStyle.Width(width).Render(truncateRunes("> "+node.Prefix+mark+node.Label, width))
+			} else if isChecked {
+				lineText = "  " + treeBranchStyle.Render(node.Prefix) + checkedMarkStyle.Render("[x]") + " " + checkedFileStyle.Render(node.Label)
 			} else {
-				lineText = "  " + treeBranchStyle.Render(node.Prefix) + recipeFileStyle.Render(node.Label)
+				lineText = "  " + treeBranchStyle.Render(node.Prefix+"[ ] ") + recipeFileStyle.Render(node.Label)
 			}
 		}
 
@@ -667,21 +767,44 @@ func truncateRunes(s string, maxRunes int) string {
 	return s
 }
 
-// Selected returns the selected recipe path and whether the user cancelled.
+// Selected returns the primary selected recipe path and whether the user cancelled.
 func (m Model) Selected() (string, bool) {
-	return m.selectedRecipe, m.cancelled
+	if m.cancelled {
+		return "", true
+	}
+	if len(m.finalRecipes) > 0 {
+		return m.finalRecipes[0], false
+	}
+	return m.selectedRecipe, false
 }
 
-// Run launches the interactive recipe picker TUI.
-// Returns the selected recipe path, or empty string if cancelled.
-func Run(dirs ...string) (string, error) {
+// SelectedRecipes returns all selected recipe paths in selection order and whether the user cancelled.
+func (m Model) SelectedRecipes() ([]string, bool) {
+	if m.cancelled {
+		return nil, true
+	}
+	if len(m.finalRecipes) > 0 {
+		return append([]string(nil), m.finalRecipes...), false
+	}
+	if len(m.checkedOrder) > 0 {
+		return append([]string(nil), m.checkedOrder...), false
+	}
+	if m.selectedRecipe != "" {
+		return []string{m.selectedRecipe}, false
+	}
+	return nil, false
+}
+
+// RunMulti launches the interactive recipe picker TUI and returns one or more
+// selected recipe paths in selection order, or nil if cancelled.
+func RunMulti(dirs ...string) ([]string, error) {
 	recipes, err := FindRecipes(dirs...)
 	if err != nil {
-		return "", fmt.Errorf("failed to scan for recipes: %w", err)
+		return nil, fmt.Errorf("failed to scan for recipes: %w", err)
 	}
 
 	if len(recipes) == 0 {
-		return "", fmt.Errorf("no recipes found in ~/.chef or current directory (run 'chef --pull' to download recipes)")
+		return nil, fmt.Errorf("no recipes found in ~/.chef or current directory (run 'chef --pull' to download recipes)")
 	}
 
 	m := NewModel(recipes)
@@ -689,17 +812,28 @@ func Run(dirs ...string) (string, error) {
 
 	finalModel, err := p.Run()
 	if err != nil {
-		return "", fmt.Errorf("tui error: %w", err)
+		return nil, fmt.Errorf("tui error: %w", err)
 	}
 
 	final, ok := finalModel.(Model)
 	if !ok {
-		return "", nil
+		return nil, nil
 	}
 
-	if final.cancelled || final.selectedRecipe == "" {
-		return "", nil
+	selected, cancelled := final.SelectedRecipes()
+	if cancelled || len(selected) == 0 {
+		return nil, nil
 	}
 
-	return final.selectedRecipe, nil
+	return selected, nil
+}
+
+// Run launches the interactive recipe picker TUI and returns the first selected
+// recipe path, or empty string if cancelled.
+func Run(dirs ...string) (string, error) {
+	selected, err := RunMulti(dirs...)
+	if err != nil || len(selected) == 0 {
+		return "", err
+	}
+	return selected[0], nil
 }

@@ -25,6 +25,8 @@ type Recipe struct {
 	Profiles    map[string]Profile `yaml:"profiles"`
 	Sysroot     string             `yaml:"sysroot"`
 	baseDir     string
+	sourcePath  string
+	sysroots    []string
 }
 
 type Profile struct {
@@ -55,11 +57,12 @@ func Load(r io.Reader) (Recipe, error) {
 		return recipe, fmt.Errorf("recipe requires version: 1, a name and profiles or include")
 	}
 	if f, ok := r.(*os.File); ok {
-		var err error
-		recipe.baseDir, err = filepath.Abs(filepath.Dir(f.Name()))
+		absPath, err := filepath.Abs(f.Name())
 		if err != nil {
 			return recipe, err
 		}
+		recipe.sourcePath = filepath.Clean(absPath)
+		recipe.baseDir = filepath.Dir(recipe.sourcePath)
 	}
 	return recipe, nil
 }
@@ -94,10 +97,17 @@ func normalizeProfilesMap(in map[string]Profile) map[string]Profile {
 // files (with child override), services and default target into a unified recipe
 // with canonical package-manager profile keys.
 func (r Recipe) Resolve() (Recipe, error) {
-	return r.resolve(map[string]bool{})
+	inStack := map[string]bool{}
+	if r.sourcePath != "" {
+		inStack[r.sourcePath] = true
+	}
+	return r.resolve(inStack)
 }
 
-func (r Recipe) resolve(visited map[string]bool) (Recipe, error) {
+func (r Recipe) resolve(inStack map[string]bool) (Recipe, error) {
+	if r.Sysroot != "" && !filepath.IsAbs(r.Sysroot) && r.baseDir != "" {
+		r.Sysroot = filepath.Join(r.baseDir, r.Sysroot)
+	}
 	if len(r.Include) == 0 {
 		r.Profiles = normalizeProfilesMap(r.Profiles)
 		return r, nil
@@ -111,6 +121,7 @@ func (r Recipe) resolve(visited map[string]bool) (Recipe, error) {
 		Profiles:    make(map[string]Profile),
 		Sysroot:     r.Sysroot,
 		baseDir:     r.baseDir,
+		sourcePath:  r.sourcePath,
 	}
 
 	for _, inc := range r.Include {
@@ -122,22 +133,25 @@ func (r Recipe) resolve(visited map[string]bool) (Recipe, error) {
 			incPath = filepath.Join(r.baseDir, incPath)
 		}
 		incPath = filepath.Clean(incPath)
-		if visited[incPath] {
+		if inStack[incPath] {
 			return r, fmt.Errorf("circular include detected: %s", incPath)
 		}
-		visited[incPath] = true
+		inStack[incPath] = true
 
 		f, err := os.Open(incPath)
 		if err != nil {
+			delete(inStack, incPath)
 			return r, fmt.Errorf("failed to open included recipe %q: %w", inc, err)
 		}
 		parent, err := Load(f)
 		f.Close()
 		if err != nil {
+			delete(inStack, incPath)
 			return r, fmt.Errorf("failed to parse included recipe %q: %w", inc, err)
 		}
 
-		resolvedParent, err := parent.resolve(visited)
+		resolvedParent, err := parent.resolve(inStack)
+		delete(inStack, incPath)
 		if err != nil {
 			return r, err
 		}
@@ -275,6 +289,76 @@ func isCostume(r Recipe) bool {
 	return strings.Contains("/"+clean+"/", "/costumes/")
 }
 
+func hasTargetProfile(r Recipe, pkgMgr, init string) bool {
+	if _, ok := r.Profiles[pkgMgr]; ok {
+		return true
+	}
+	_, hasSub := r.Profiles[formatProfileKey(pkgMgr, init)]
+	return hasSub
+}
+
+// BuildMany resolves and merges one or more recipes in selection order into a
+// single atomic provisioning Plan for the target package manager and init system.
+func BuildMany(recipes []Recipe, pkgMgr, init string) (Plan, error) {
+	pkgMgr = strings.ToLower(strings.TrimSpace(pkgMgr))
+	init = strings.ToLower(strings.TrimSpace(init))
+	if len(recipes) == 0 {
+		return Plan{PkgManager: pkgMgr, Init: init}, fmt.Errorf("at least one recipe is required")
+	}
+	if len(recipes) == 1 {
+		return Build(recipes[0], pkgMgr, init)
+	}
+
+	combined := Recipe{
+		Version:  1,
+		Profiles: make(map[string]Profile),
+	}
+	var names []string
+	seenSysroot := make(map[string]bool)
+	var sysroots []string
+
+	for _, r := range recipes {
+		resolved, err := r.Resolve()
+		if err != nil {
+			return Plan{Name: r.Name, PkgManager: pkgMgr, Init: init}, err
+		}
+		if !hasTargetProfile(resolved, pkgMgr, init) {
+			return Plan{Name: resolved.Name, PkgManager: pkgMgr, Init: init}, fmt.Errorf("recipe %q: no explicit profile for %q", resolved.Name, pkgMgr)
+		}
+		if resolved.Hostname == "" && isCostume(resolved) {
+			resolved.Hostname = resolved.Name
+		}
+		names = append(names, resolved.Name)
+		if resolved.Sysroot != "" {
+			source := resolved.Sysroot
+			if !filepath.IsAbs(source) {
+				if resolved.baseDir == "" {
+					return Plan{Name: resolved.Name, PkgManager: pkgMgr, Init: init}, fmt.Errorf("relative sysroot requires loading the recipe from a file")
+				}
+				source = filepath.Join(resolved.baseDir, source)
+			}
+			cleanSource := filepath.Clean(source)
+			if !seenSysroot[cleanSource] {
+				seenSysroot[cleanSource] = true
+				sysroots = append(sysroots, cleanSource)
+			}
+		}
+		combined = mergeRecipes(combined, resolved)
+	}
+
+	combined.Name = strings.Join(names, " + ")
+	combined.baseDir = ""
+	combined.sourcePath = ""
+	combined.Include = nil
+	if len(sysroots) == 1 {
+		combined.Sysroot = sysroots[0]
+	} else if len(sysroots) > 1 {
+		combined.Sysroot = ""
+		combined.sysroots = sysroots
+	}
+	return Build(combined, pkgMgr, init)
+}
+
 // Build validates the whole selected profile before creating any operation.
 // pkgMgr must be a canonical package manager identifier ("apt", "pacman", "dnf", "zypper", "apk").
 func Build(recipe Recipe, pkgMgr, init string) (Plan, error) {
@@ -389,7 +473,14 @@ func Build(recipe Recipe, pkgMgr, init string) (Plan, error) {
 			}
 		}
 	}
-	if recipe.Sysroot != "" {
+	if len(recipe.sysroots) > 0 {
+		for idx, source := range recipe.sysroots {
+			stepID := fmt.Sprintf("sysroot:copy:%d", idx+1)
+			if err := plan.addSysrootStep(stepID, source, true); err != nil {
+				return plan, err
+			}
+		}
+	} else if recipe.Sysroot != "" {
 		source := recipe.Sysroot
 		if !filepath.IsAbs(source) {
 			if recipe.baseDir == "" {

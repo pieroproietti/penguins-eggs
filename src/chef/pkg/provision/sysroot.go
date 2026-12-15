@@ -12,6 +12,10 @@ import (
 // AddSysroot inserts the overlay after configuration and before init operations.
 // The explicit local path keeps costume assets separate from the recipe repo.
 func (p *Plan) AddSysroot(source string) error {
+	return p.addSysrootStep("sysroot:copy", source, false)
+}
+
+func (p *Plan) addSysrootStep(stepID, source string, allowMultiple bool) error {
 	source, err := filepath.Abs(source)
 	if err != nil {
 		return err
@@ -19,9 +23,11 @@ func (p *Plan) AddSysroot(source string) error {
 	if err := validateSysroot(source); err != nil {
 		return err
 	}
-	for _, step := range p.Steps {
-		if step.Sysroot != "" {
-			return fmt.Errorf("sysroot already configured")
+	if !allowMultiple {
+		for _, step := range p.Steps {
+			if step.Sysroot != "" {
+				return fmt.Errorf("sysroot already configured")
+			}
 		}
 	}
 	i := len(p.Steps)
@@ -31,7 +37,7 @@ func (p *Plan) AddSysroot(source string) error {
 			break
 		}
 	}
-	step := Step{ID: "sysroot:copy", Phase: "configuration", Sysroot: source}
+	step := Step{ID: stepID, Phase: "configuration", Sysroot: source}
 	p.Steps = append(p.Steps, Step{})
 	copy(p.Steps[i+1:], p.Steps[i:])
 	p.Steps[i] = step

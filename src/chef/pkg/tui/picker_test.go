@@ -65,8 +65,8 @@ func TestModelInitialization(t *testing.T) {
 	if !strings.Contains(view, "costumes/") || !strings.Contains(view, "de/") || !strings.Contains(view, "multimedia/") {
 		t.Errorf("expected view to contain tree categories, got: %s", view)
 	}
-	if !strings.Contains(view, "└── duck.yaml") && !strings.Contains(view, "├── duck.yaml") {
-		t.Errorf("expected view to contain ASCII tree branch for duck.yaml, got: %s", view)
+	if !strings.Contains(view, "└── [ ] duck.yaml") && !strings.Contains(view, "├── [ ] duck.yaml") {
+		t.Errorf("expected view to contain ASCII tree branch with checkbox for duck.yaml, got: %s", view)
 	}
 
 	// Right panel: Preview with YAML content
@@ -296,5 +296,85 @@ func TestRenderVisualOutput(t *testing.T) {
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 90, Height: 20})
 	model := updated.(Model)
 	t.Logf("\n%s\n", model.View())
+}
+
+func TestModelMultiLeafSelection(t *testing.T) {
+	recipes := sampleRecipes()
+	m := NewModel(recipes)
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	model := updated.(Model)
+
+	// Cursor starts on duck.yaml (index 1): toggle it with Space
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeySpace})
+	model = updated.(Model)
+
+	view := model.View()
+	if !strings.Contains(view, "[x] duck.yaml") {
+		t.Fatalf("expected checked [x] duck.yaml in view, got:\n%s", view)
+	}
+	if !strings.Contains(view, "(1 selected)") {
+		t.Fatalf("expected '(1 selected)' in tree header, got:\n%s", view)
+	}
+
+	// Navigate down past de/ and xfce4.yaml and multimedia/ to vlc.yaml
+	for i := 0; i < 4; i++ {
+		updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyDown})
+		model = updated.(Model)
+	}
+	// Toggle vlc.yaml
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeySpace})
+	model = updated.(Model)
+
+	// Navigate up to xfce4.yaml (2 steps up: multimedia/ -> xfce4.yaml) and toggle it too
+	for i := 0; i < 2; i++ {
+		updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyUp})
+		model = updated.(Model)
+	}
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeySpace})
+	model = updated.(Model)
+
+	// Move cursor to a category header (de/) and press Enter to apply all 3 checked leaves
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyUp})
+	model = updated.(Model)
+	updated, cmd := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model = updated.(Model)
+	if cmd == nil {
+		t.Fatal("expected Quit cmd on Enter with checked leaves")
+	}
+
+	got, cancelled := model.SelectedRecipes()
+	if cancelled {
+		t.Fatal("expected not cancelled")
+	}
+	// Selection order must match toggle order: duck -> vlc -> xfce4
+	want := []string{recipes[0].Path, recipes[2].Path, recipes[1].Path}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("selected[%d] = %q, want %q (all: %v)", i, got[i], want[i], got)
+		}
+	}
+}
+
+func TestModelClearCheckedSelection(t *testing.T) {
+	recipes := sampleRecipes()
+	m := NewModel(recipes)
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	model := updated.(Model)
+
+	// Toggle duck.yaml on, then press 'c' to clear
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeySpace})
+	model = updated.(Model)
+	if len(model.checkedOrder) != 1 {
+		t.Fatalf("expected 1 checked recipe, got %d", len(model.checkedOrder))
+	}
+
+	updated, _ = model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	model = updated.(Model)
+	if len(model.checkedOrder) != 0 {
+		t.Fatalf("expected 0 checked recipes after 'c', got %d", len(model.checkedOrder))
+	}
 }
 
