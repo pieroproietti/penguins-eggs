@@ -2,7 +2,9 @@ See AI context: https://penguins-eggs.net/llms.txt
 
 # Changelog
 
-## Unreleased
+## Release Notes: penguins-eggs v26.12.15-1811 - 2026-12-15
+
+This release adds kernel SquashFS `zstd` capability detection with automatic fallback to `--compression xz`, includes `rsync` in `eggs` runtime prerequisites, and introduces package alternative (`|`) resolution in `chef` for openEuler compatibility.
 
 ### 🥚 Kernel SquashFS `zstd` Detection & Prerequisites
 * **Automatic SquashFS `zstd` -> `xz` Fallback (`src/sys/exec.go`, `src/ovary/ovary.go`, `src/cmd/produce.go`, `src/wizard/wizard.go`)**: Inspects the target kernel's configuration (`/boot/config-*`, `/usr/lib/modules/<kver>/config`, `/proc/config.gz`), `squashfs.ko*` ELF symbols, and `/proc/kallsyms` for `CONFIG_SQUASHFS_ZSTD`. When the active kernel lacks SquashFS `zstd` support (e.g., openEuler), `eggs detect` reports `[squashfs zstd: no -> xz]` and `eggs produce`, `eggs config`, and `wizard` automatically default/fall back to `--compression xz` to prevent unbootable live ISOs.
