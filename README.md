@@ -99,7 +99,7 @@ sudo ./eggs-setup          # or: sudo ./eggs-setup --usr-bin
 Once `eggs-setup` completes, three standalone, complementary tools are available:
 
 - **`eggs`** — **Remastering engine and system installer**: detects the distro profile (`eggs detect`), resolves missing host tools on demand, builds hybrid BIOS/UEFI Live ISOs (`eggs produce`, including `--clone` and LUKS2-encrypted `--crypted` modes), and installs the live system to disk via **Krill** (TUI/unattended) or **Calamares** (`eggs sysinstall`).
-- **`chef`** — **Declarative YAML provisioning**: configures and customizes a Linux system using declarative recipes (`chef cook`, with automatic catalog management in `~/.chef`, an interactive TUI selector, direct package-manager profiles (`apt`, `pacman`, `dnf`, `zypper`, `apk`), and `sysroot` overlays for desktop environments, window managers, *costumes*, and development stacks).
+- **`chef`** — **Declarative YAML provisioning**: configures and customizes a Linux system using declarative recipes (`chef [recipe]`, with automatic catalog management in `~/.chef`, an interactive TUI selector, direct package-manager profiles (`apt`, `pacman`, `dnf`, `zypper`, `apk`), and `sysroot` overlays for desktop environments, window managers, *costumes*, and development stacks).
 - **`wizard`** — **Interactive terminal dashboard (TUI)**: single-screen guided frontend for `eggs produce`; displays the detected profile, configures ISO options with a real-time CLI command preview, handles `sudo`/`pkexec` elevation, and streams live build logs.
 
 ---
@@ -132,7 +132,7 @@ Once `eggs-setup` completes, three standalone, complementary tools are available
     │   ├── wizard.go                # Single-screen Bubble Tea UI (detect header, produce form, CLI preview)
     │   └── runner.go                # os/exec runner with sudo/pkexec elevation and live log streaming
     ├── chef/                        # Declarative YAML recipe engine (penguins-chef, decoupled from ovary/krill)
-    │   ├── cmd/                     # Cobra CLI commands (`cook`, `completion`, `version`)
+    │   ├── cmd/                     # Cobra root CLI command (`chef [recipe]`, completions, version)
     │   ├── pkg/
     │   │   ├── chef/                # Recipe catalog resolution and Git repo clone/pull (`~/.chef`)
     │   │   ├── provision/           # YAML model, step planner, package/init backends (`apt`, `pacman`, `dnf`, `zypper`, `apk`), and `sysroot` sync
@@ -207,7 +207,7 @@ make release                # Build dist/eggs-setup-<ver>-{amd64,arm64,riscv64} 
 ./eggs produce --dry-run
 sudo ./eggs produce         # Prompts [Y/n] if host packages are missing
 sudo ./eggs produce -y      # Unattended mode (ideal for fresh VMs and CI)
-./chef cook --dry-run base  # Validate a YAML recipe provisioning plan
+./chef --dry-run base       # Validate a YAML recipe provisioning plan
 ./wizard                    # Launch the standalone TUI frontend for eggs produce
 ```
 

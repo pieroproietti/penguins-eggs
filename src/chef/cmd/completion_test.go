@@ -119,34 +119,7 @@ func TestChefDynamicCompletions(t *testing.T) {
 		}
 	})
 
-	t.Run("top-level-commands-exclude-removed-tools-and-hidden-completion", func(t *testing.T) {
-		var out bytes.Buffer
-		rootCmd.SetOut(&out)
-		rootCmd.SetErr(&out)
-		rootCmd.SetArgs([]string{"__complete", ""})
-		t.Cleanup(func() {
-			rootCmd.SetOut(nil)
-			rootCmd.SetErr(nil)
-			rootCmd.SetArgs(nil)
-		})
-
-		if err := rootCmd.Execute(); err != nil {
-			t.Fatalf("__complete failed: %v", err)
-		}
-		got := out.String()
-		for _, want := range []string{"cook\t", "version\t"} {
-			if !strings.Contains(got, want) {
-				t.Fatalf("expected top-level completion to contain %q, got:\n%s", want, got)
-			}
-		}
-		for _, forbidden := range []string{"completion\t", "tools\t", "export\t", "_gen_docs\t"} {
-			if strings.Contains(got, forbidden) {
-				t.Fatalf("did not expect %q command in completion, got:\n%s", forbidden, got)
-			}
-		}
-	})
-
-	t.Run("cook-recipes-and-flags", func(t *testing.T) {
+	t.Run("top-level-recipes-and-flags-without-subcommands", func(t *testing.T) {
 		tmpRecipes := t.TempDir()
 		deDir := filepath.Join(tmpRecipes, "de")
 		costumeDir := filepath.Join(tmpRecipes, "costumes", "colibri")
@@ -170,29 +143,36 @@ func TestChefDynamicCompletions(t *testing.T) {
 		}
 		defer func() { findRecipesFn = origFind }()
 
-		cmd := cookCmd()
-		suggestions, _ := completeCookRecipes(cmd, nil, "")
-		joined := strings.Join(suggestions, "\n")
+		cmd := newRootCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs([]string{"__complete", ""})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("__complete failed: %v", err)
+		}
+		got := out.String()
 		for _, key := range []string{"de/xfce4", "costumes/colibri"} {
-			if !strings.Contains(joined, key+"\t") {
-				t.Fatalf("expected recipe suggestion %q in:\n%s", key, joined)
+			if !strings.Contains(got, key+"\t") {
+				t.Fatalf("expected recipe suggestion %q in top-level completion:\n%s", key, got)
 			}
 			if _, ok := resolveRecipePath(key); !ok {
 				t.Fatalf("expected suggested key %q to resolve via resolveRecipePath", key)
 			}
 		}
+		for _, forbidden := range []string{"cook\t", "completion\t", "version\t", "help\t", "tools\t", "export\t", "_gen_docs\t"} {
+			if strings.Contains(got, forbidden) {
+				t.Fatalf("did not expect %q subcommand in completion, got:\n%s", forbidden, got)
+			}
+		}
 
+		cmdPkg := newRootCmd()
 		var pkgOut bytes.Buffer
-		rootCmd.SetOut(&pkgOut)
-		rootCmd.SetErr(&pkgOut)
-		rootCmd.SetArgs([]string{"__complete", "cook", "--pkg", ""})
-		t.Cleanup(func() {
-			rootCmd.SetOut(nil)
-			rootCmd.SetErr(nil)
-			rootCmd.SetArgs(nil)
-		})
-		if err := rootCmd.Execute(); err != nil {
-			t.Fatalf("__complete cook --pkg failed: %v", err)
+		cmdPkg.SetOut(&pkgOut)
+		cmdPkg.SetErr(&pkgOut)
+		cmdPkg.SetArgs([]string{"__complete", "--pkg", ""})
+		if err := cmdPkg.Execute(); err != nil {
+			t.Fatalf("__complete --pkg failed: %v", err)
 		}
 		for _, mgr := range []string{"apt\t", "pacman\t", "dnf\t", "zypper\t", "apk\t"} {
 			if !strings.Contains(pkgOut.String(), mgr) {

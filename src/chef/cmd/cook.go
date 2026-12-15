@@ -37,17 +37,26 @@ var (
 	}
 )
 
-func cookCmd() *cobra.Command {
-	var dryRun, pull bool
+func newChefCmd() *cobra.Command {
+	var dryRun, pull, showVersion bool
 	var pkgFlag, initSystem, sysroot string
 	var repoURL, branch string
 
 	cmd := &cobra.Command{
-		Use:               "cook [recipe.yaml]",
-		Short:             "Cook a recipe (automatically downloads recipes to ~/.chef if missing)",
+		Use:   "chef [recipe.yaml]",
+		Short: "penguins-chef: cook and configure your Linux distribution with recipes",
+		Long: `penguins-chef is a lightweight tool to manage and apply system configurations,
+desktop environments, and recipes to Linux distributions.
+Recipes are automatically downloaded to ~/.chef if missing.`,
 		Args:              cobra.MaximumNArgs(1),
+		SilenceUsage:      true,
+		SilenceErrors:     true,
 		ValidArgsFunction: completeCookRecipes,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if showVersion {
+				printVersion(cmd.OutOrStdout())
+				return nil
+			}
 			if !dryRun && (pkgFlag != "" || initSystem != "") {
 				return fmt.Errorf("--pkg and --init are only allowed with --dry-run")
 			}
@@ -220,6 +229,7 @@ func cookCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&pull, "pull", "p", false, "Clone or pull the chef repository in ~/.chef before cooking")
 	cmd.Flags().StringVarP(&repoURL, "url", "u", "", "URL of the chef repository")
 	cmd.Flags().StringVarP(&branch, "branch", "b", "", "Branch of the chef repository")
+	cmd.Flags().BoolVarP(&showVersion, "version", "v", false, "Print chef version")
 
 	_ = cmd.MarkFlagDirname("sysroot")
 	_ = cmd.RegisterFlagCompletionFunc("pkg", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {

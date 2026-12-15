@@ -142,7 +142,7 @@ sudo eggs produce -y
 wizard
 
 # 5. Provision or customize a system with YAML recipes using Chef:
-chef cook
+chef
 ```
 
 ---

@@ -11,7 +11,7 @@ import (
 )
 
 func TestCookCmdFlags(t *testing.T) {
-	cmd := cookCmd()
+	cmd := newRootCmd()
 
 	pkgFlag := cmd.Flags().Lookup("pkg")
 	if pkgFlag == nil {
@@ -45,6 +45,45 @@ func TestCookCmdFlags(t *testing.T) {
 	if branchFlag.Shorthand != "b" {
 		t.Errorf("expected shorthand 'b' for --branch, got %q", branchFlag.Shorthand)
 	}
+
+	verFlag := cmd.Flags().Lookup("version")
+	if verFlag == nil {
+		t.Fatal("expected --version flag to exist")
+	}
+	if verFlag.Shorthand != "v" {
+		t.Errorf("expected shorthand 'v' for --version, got %q", verFlag.Shorthand)
+	}
+}
+
+func TestChefVersionAndHelp(t *testing.T) {
+	for _, args := range [][]string{{"--version"}, {"-v"}, {"version"}} {
+		c := newRootCmd()
+		var out bytes.Buffer
+		c.SetOut(&out)
+		c.SetArgs(args)
+		if err := c.Execute(); err != nil {
+			t.Fatalf("chef %v failed: %v", args, err)
+		}
+		if !strings.Contains(out.String(), "chef ") {
+			t.Fatalf("expected version output for %v, got %q", args, out.String())
+		}
+	}
+
+	for _, args := range [][]string{{"--help"}, {"-h"}, {"help"}} {
+		c := newRootCmd()
+		var out bytes.Buffer
+		c.SetOut(&out)
+		c.SetArgs(args)
+		if err := c.Execute(); err != nil {
+			t.Fatalf("chef %v failed: %v", args, err)
+		}
+		if strings.Contains(out.String(), "Available Commands:") {
+			t.Fatalf("did not expect 'Available Commands:' in root chef help, got:\n%s", out.String())
+		}
+		if !strings.Contains(out.String(), "chef [recipe.yaml]") {
+			t.Fatalf("expected 'chef [recipe.yaml]' usage in help, got:\n%s", out.String())
+		}
+	}
 }
 
 func TestCookDryRunDoesNotExecuteOrWrite(t *testing.T) {
@@ -67,7 +106,7 @@ func TestCookDryRunDoesNotExecuteOrWrite(t *testing.T) {
 			if err := os.WriteFile(recipe, []byte(text), 0644); err != nil {
 				t.Fatal(err)
 			}
-			cmd := cookCmd()
+			cmd := newRootCmd()
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetArgs([]string{recipe, "--dry-run", "--pkg", pkgMgr, "--sysroot", sysroot})
@@ -104,7 +143,7 @@ func TestCookAutoDetectsPackageManagerWithoutDistro(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			cmd := cookCmd()
+			cmd := newRootCmd()
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			// Notice: --pkg is not passed; package manager is detected directly
@@ -124,7 +163,7 @@ func TestCookRejectsTargetOverrideDuringExecution(t *testing.T) {
 		{"nonexistent.yaml", "--pkg", "pacman"},
 		{"nonexistent.yaml", "--init", "openrc"},
 	} {
-		cmd := cookCmd()
+		cmd := newRootCmd()
 		cmd.SetArgs(args)
 		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "only allowed with --dry-run") {
 			t.Fatalf("override %v accepted: %v", args, err)
@@ -143,7 +182,7 @@ func TestCookDryRunAPTAlternativeInit(t *testing.T) {
 			if err := os.WriteFile(recipe, []byte(text), 0644); err != nil {
 				t.Fatal(err)
 			}
-			cmd := cookCmd()
+			cmd := newRootCmd()
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetArgs([]string{recipe, "--dry-run", "--pkg", "apt", "--init", initName})
@@ -170,7 +209,7 @@ func TestCookDryRunCrossPkgWithoutInit(t *testing.T) {
 			if err := os.WriteFile(recipe, []byte(text), 0644); err != nil {
 				t.Fatal(err)
 			}
-			cmd := cookCmd()
+			cmd := newRootCmd()
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetArgs([]string{recipe, "--dry-run", "--pkg", pkgMgr})
@@ -192,7 +231,7 @@ func TestCookDryRunAPKDefaultsToOpenRC(t *testing.T) {
 	if err := os.WriteFile(recipe, []byte(text), 0644); err != nil {
 		t.Fatal(err)
 	}
-	cmd := cookCmd()
+	cmd := newRootCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetArgs([]string{recipe, "--dry-run", "--pkg", "apk"})
@@ -212,7 +251,7 @@ func TestCookWithoutArgsNonInteractive(t *testing.T) {
 	defer func() { isTerminalFn = origIsTerm }()
 	isTerminalFn = func(f *os.File) bool { return false }
 
-	cmd := cookCmd()
+	cmd := newRootCmd()
 	cmd.SetArgs([]string{})
 	err := cmd.Execute()
 	if err == nil || !strings.Contains(err.Error(), "recipe argument required in non-interactive mode") {
@@ -238,7 +277,7 @@ func TestCookWithoutArgsInteractiveCancelled(t *testing.T) {
 		return "", nil // simulated cancellation
 	}
 
-	cmd := cookCmd()
+	cmd := newRootCmd()
 	cmd.SetArgs([]string{})
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("expected nil error on cancelled picker, got: %v", err)
@@ -271,7 +310,7 @@ func TestCookWithoutArgsInteractiveSelected(t *testing.T) {
 		return recipe, nil
 	}
 
-	cmd := cookCmd()
+	cmd := newRootCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetArgs([]string{"--dry-run", "--pkg", "apt"})
@@ -308,7 +347,7 @@ func TestCookAutoDownloadsWhenRecipesMissing(t *testing.T) {
 		return "", nil
 	}
 
-	cmd := cookCmd()
+	cmd := newRootCmd()
 	cmd.SetArgs([]string{})
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("expected nil error, got: %v", err)
@@ -336,7 +375,7 @@ func TestCookPullFlagTriggersDownload(t *testing.T) {
 		return nil
 	}
 
-	cmd := cookCmd()
+	cmd := newRootCmd()
 	cmd.SetArgs([]string{"--pull", "--url", "https://example.com/chef.git", "--branch", "devel"})
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("expected nil error on non-interactive --pull, got: %v", err)

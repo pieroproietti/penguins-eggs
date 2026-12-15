@@ -224,7 +224,7 @@ func TestBuildToolCommandAndSudoRules(t *testing.T) {
 		Name:      "chef_cook",
 		Arguments: map[string]interface{}{"recipe": "base", "dry_run": true},
 	})
-	if rpcErr != nil || tgt != targetChef || sudo || !reflect.DeepEqual(args, []string{"cook", "--dry-run", "base"}) {
+	if rpcErr != nil || tgt != targetChef || sudo || !reflect.DeepEqual(args, []string{"--dry-run", "base"}) {
 		t.Errorf("unexpected chef_cook dry-run: tgt=%v sudo=%v args=%v err=%v", tgt, sudo, args, rpcErr)
 	}
 

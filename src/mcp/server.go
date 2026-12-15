@@ -254,7 +254,7 @@ func (s *Server) handleToolsList(id interface{}) {
 		},
 		{
 			Name:        "chef_cook",
-			Description: "Provision or customize the system using a declarative YAML recipe via penguins-chef (chef cook)",
+			Description: "Provision or customize the system using a declarative YAML recipe via penguins-chef (chef)",
 			InputSchema: InputSchema{
 				Type: "object",
 				Properties: map[string]Property{
@@ -461,7 +461,7 @@ func buildToolCommand(params ToolCallParams) (target commandTarget, needSudo boo
 			}
 		}
 		target = targetChef
-		args = []string{"cook"}
+		args = nil
 		dry, _ := params.Arguments["dry_run"].(bool)
 		if dry {
 			args = append(args, "--dry-run")
