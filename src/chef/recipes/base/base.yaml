@@ -3,7 +3,7 @@ name: base
 description: Base system packages, standard utilities, and core configuration
 
 profiles:
-  debian:
+  apt:
     packages:
       - sudo
       - curl
@@ -30,13 +30,13 @@ profiles:
         content: |
           %sudo ALL=(ALL:ALL) ALL
 
-  debian:systemd:
+  apt:systemd:
     packages:
       - systemd-timesyncd
     services:
       - systemd-timesyncd.service
 
-  archlinux:
+  pacman:
     packages:
       - sudo
       - curl
@@ -65,7 +65,7 @@ profiles:
     services:
       - systemd-timesyncd.service
 
-  fedora:
+  dnf:
     packages:
       - sudo
       - curl
@@ -94,7 +94,7 @@ profiles:
     services:
       - systemd-timesyncd.service
 
-  opensuse:
+  zypper:
     packages:
       - sudo
       - curl
@@ -123,7 +123,7 @@ profiles:
     services:
       - systemd-timesyncd.service
 
-  alpine:
+  apk:
     packages:
       - sudo
       - curl

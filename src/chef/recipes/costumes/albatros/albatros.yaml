@@ -11,25 +11,25 @@ include:
 sysroot: sysroot
 
 profiles:
-  debian:
+  apt:
     packages:
       - ark
       - kcalc
       - kate
 
-  archlinux:
+  pacman:
     packages:
       - ark
       - kcalc
       - kate
 
-  fedora:
+  dnf:
     packages:
       - ark
       - kcalc
       - kate
 
-  opensuse:
+  zypper:
     packages:
       - ark
       - kcalc

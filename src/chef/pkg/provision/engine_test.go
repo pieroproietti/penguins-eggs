@@ -64,6 +64,16 @@ func (r *fakeRunner) Output(_ context.Context, args []string) (string, error) {
 			return "No matching packages", nil
 		}
 		return "chef-package:" + last + "\n", nil
+	case args[0] == "apk" && args[1] == "policy":
+		if last == r.unavailable {
+			return last + " policy:\n", nil
+		}
+		return last + " policy:\n  1.0-r0:\n    https://dl-cdn.alpinelinux.org/alpine/v3.20/main\n", nil
+	case args[0] == "rc-update" && args[1] == "show":
+		if r.enabled {
+			return "           chronyd | default\n           lightdm | default\n", nil
+		}
+		return "", nil
 	case args[0] == "systemctl" && args[1] == "show":
 		return r.displayManager + "\n", nil
 	case args[0] == "systemctl" && args[1] == "get-default":
@@ -75,7 +85,7 @@ func (r *fakeRunner) Output(_ context.Context, args []string) (string, error) {
 		return "disabled\n", statusError(1)
 	default:
 		if r.installed[last] {
-			if r.family == "debian" {
+			if NormalizePkgManager(r.family) == "apt" {
 				return "install ok installed", nil
 			}
 			return last + " 1.0", nil
@@ -99,6 +109,12 @@ func (r *fakeRunner) Run(_ context.Context, args []string) error {
 	if args[0] == "systemctl" && args[1] == "set-default" {
 		if !r.brokenTarget {
 			r.defaultTarget = args[2]
+		}
+		return nil
+	}
+	if args[0] == "rc-update" && args[1] == "add" {
+		if !r.brokenService {
+			r.enabled = true
 		}
 		return nil
 	}
@@ -137,22 +153,28 @@ func (r *fakeRunner) Run(_ context.Context, args []string) error {
 	return nil
 }
 
-func fixture(t *testing.T, family string) (Plan, *fakeRunner, string) {
+func fixture(t *testing.T, pkgMgr string) (Plan, *fakeRunner, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "etc", "lightdm.conf")
+	initSys := "systemd"
+	svc := "lightdm.service"
+	if NormalizePkgManager(pkgMgr) == "apk" {
+		initSys = "openrc"
+		svc = "lightdm"
+	}
 	plan, err := Build(Recipe{Version: 1, Name: "test", Profiles: map[string]Profile{
-		family: {Packages: []string{"lightdm", "greeter"}, Files: []File{{Path: path, Content: "[Seat:*]\n"}}, Services: []string{"lightdm.service"}},
-	}}, family, "systemd")
+		pkgMgr: {Packages: []string{"lightdm", "greeter"}, Files: []File{{Path: path, Content: "[Seat:*]\n"}}, Services: []string{svc}},
+	}}, pkgMgr, initSys)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return plan, &fakeRunner{family: family, installed: map[string]bool{}}, path
+	return plan, &fakeRunner{family: pkgMgr, installed: map[string]bool{}}, path
 }
 
 func TestExecutionOrderAndResume(t *testing.T) {
-	for _, family := range []string{"debian", "archlinux", "fedora", "opensuse"} {
-		t.Run(family, func(t *testing.T) {
-			p, r, path := fixture(t, family)
+	for _, pkgMgr := range []string{"apt", "pacman", "dnf", "zypper", "apk"} {
+		t.Run(pkgMgr, func(t *testing.T) {
+			p, r, path := fixture(t, pkgMgr)
 			if err := p.Execute(context.Background(), r, io.Discard); err != nil {
 				t.Fatal(err)
 			}
@@ -162,17 +184,21 @@ func TestExecutionOrderAndResume(t *testing.T) {
 			}
 			prepare := "apt-get update --error-on=any"
 			install := "apt-get install -y -- lightdm greeter"
-			if family == "archlinux" {
+			if pkgMgr == "pacman" {
 				prepare = "pacman -Syu --noconfirm"
 				install = "pacman -S --needed --noconfirm -- lightdm greeter"
 			}
-			if family == "fedora" {
+			if pkgMgr == "dnf" {
 				prepare = "dnf --refresh makecache"
 				install = "dnf install -y lightdm greeter"
 			}
-			if family == "opensuse" {
+			if pkgMgr == "zypper" {
 				prepare = "zypper --non-interactive --gpg-auto-import-keys refresh"
 				install = "zypper --non-interactive install lightdm greeter"
+			}
+			if pkgMgr == "apk" {
+				prepare = "apk update"
+				install = "apk add -- lightdm greeter"
 			}
 			if r.events[0] != prepare {
 				t.Fatalf("first operation: %v", r.events)
@@ -186,8 +212,11 @@ func TestExecutionOrderAndResume(t *testing.T) {
 				return -1
 			}
 			enable := "systemctl enable lightdm.service"
-			if family == "opensuse" || family == "archlinux" {
+			if pkgMgr == "zypper" || pkgMgr == "pacman" {
 				enable = "systemctl enable --force lightdm.service"
+			}
+			if pkgMgr == "apk" {
+				enable = "rc-update add lightdm default"
 			}
 			if index(install) <= 2 || index(enable) <= index(install) {
 				t.Fatalf("wrong order: %v", r.events)
@@ -202,7 +231,7 @@ func TestExecutionOrderAndResume(t *testing.T) {
 				t.Fatal("unchanged configuration was rewritten")
 			}
 			for _, e := range r.events {
-				if strings.Contains(e, " install ") || strings.Contains(e, " --needed ") || strings.Contains(e, " enable ") {
+				if strings.Contains(e, " install ") || strings.Contains(e, "apk add ") || strings.Contains(e, " --needed ") || strings.Contains(e, " enable ") || strings.Contains(e, "rc-update add ") {
 					t.Fatalf("repeated mutation: %s", e)
 				}
 			}
@@ -211,30 +240,33 @@ func TestExecutionOrderAndResume(t *testing.T) {
 }
 
 func TestFailuresStopDependentOperations(t *testing.T) {
-	for _, family := range []string{"debian", "archlinux", "fedora", "opensuse"} {
+	for _, pkgMgr := range []string{"apt", "pacman", "dnf", "zypper", "apk"} {
 		for _, failure := range []string{"prepare", "unavailable", "install", "postcondition", "query", "service"} {
-			t.Run(family+"/"+failure, func(t *testing.T) {
-				p, r, path := fixture(t, family)
+			t.Run(pkgMgr+"/"+failure, func(t *testing.T) {
+				p, r, path := fixture(t, pkgMgr)
 				switch failure {
 				case "prepare":
 					r.failRun = "apt-get update"
-					if family == "archlinux" {
+					if pkgMgr == "pacman" {
 						r.failRun = "-Syu"
 					}
-					if family == "fedora" {
+					if pkgMgr == "dnf" {
 						r.failRun = "makecache"
 					}
-					if family == "opensuse" {
+					if pkgMgr == "zypper" {
 						r.failRun = "refresh"
+					}
+					if pkgMgr == "apk" {
+						r.failRun = "apk update"
 					}
 				case "unavailable":
 					r.unavailable = "greeter"
 				case "install":
 					r.failRun = " -- "
-					if family == "fedora" {
+					if pkgMgr == "dnf" {
 						r.failRun = "dnf install "
 					}
-					if family == "opensuse" {
+					if pkgMgr == "zypper" {
 						r.failRun = "zypper --non-interactive install "
 					}
 				case "postcondition":
@@ -252,7 +284,7 @@ func TestFailuresStopDependentOperations(t *testing.T) {
 						t.Fatalf("configuration applied after failure: %v", err)
 					}
 					for _, e := range r.events {
-						if strings.HasPrefix(e, "systemctl") {
+						if strings.HasPrefix(e, "systemctl") || strings.HasPrefix(e, "rc-update") {
 							t.Fatalf("init executed after failure: %v", r.events)
 						}
 					}
@@ -346,21 +378,22 @@ func TestFileReconcilesContentAndPermissions(t *testing.T) {
 
 func TestBuildRejectsInvalidProfiles(t *testing.T) {
 	cases := []struct {
-		name, family, init string
+		name, pkgMgr, init string
 		profile            Profile
 	}{
-		{"backend", "alpine", "systemd", Profile{}},
-		{"argument", "debian", "systemd", Profile{Packages: []string{"--purge"}}},
-		{"relative", "debian", "systemd", Profile{Files: []File{{Path: "etc/config"}}}},
-		{"duplicate", "debian", "systemd", Profile{Files: []File{{Path: "/etc/config"}, {Path: "/etc/config"}}}},
-		{"parent-file", "debian", "systemd", Profile{Files: []File{{Path: "/etc/config"}, {Path: "/etc/config/child"}}}},
-		{"dnf-repository", "fedora", "systemd", Profile{Repositories: []File{{Path: "/etc/yum.repos.d/test.list"}}}},
-		{"zypper-repository", "opensuse", "systemd", Profile{Repositories: []File{{Path: "/etc/zypp/repos.d/test.list"}}}},
-		{"repository", "archlinux", "systemd", Profile{Repositories: []File{{Path: "/etc/pacman.conf"}}}},
+		{"backend", "xbps", "systemd", Profile{}},
+		{"argument", "apt", "systemd", Profile{Packages: []string{"--purge"}}},
+		{"relative", "apt", "systemd", Profile{Files: []File{{Path: "etc/config"}}}},
+		{"duplicate", "apt", "systemd", Profile{Files: []File{{Path: "/etc/config"}, {Path: "/etc/config"}}}},
+		{"parent-file", "apt", "systemd", Profile{Files: []File{{Path: "/etc/config"}, {Path: "/etc/config/child"}}}},
+		{"dnf-repository", "dnf", "systemd", Profile{Repositories: []File{{Path: "/etc/yum.repos.d/test.list"}}}},
+		{"zypper-repository", "zypper", "systemd", Profile{Repositories: []File{{Path: "/etc/zypp/repos.d/test.list"}}}},
+		{"apk-repository", "apk", "openrc", Profile{Repositories: []File{{Path: "/etc/apk/repositories.d/test.repo"}}}},
+		{"repository", "pacman", "systemd", Profile{Repositories: []File{{Path: "/etc/pacman.conf"}}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := Build(Recipe{Name: "test", Profiles: map[string]Profile{tc.family: tc.profile}}, tc.family, tc.init)
+			_, err := Build(Recipe{Version: 1, Name: "test", Profiles: map[string]Profile{tc.pkgMgr: tc.profile}}, tc.pkgMgr, tc.init)
 			if err == nil {
 				t.Fatal("invalid profile accepted")
 			}
@@ -724,10 +757,10 @@ func TestZypperAvailabilityRequiresRepositoryPackage(t *testing.T) {
 
 func TestDisplayManagerAliasReconciliation(t *testing.T) {
 	for _, service := range []string{"lightdm.service", "sddm.service"} {
-		for _, family := range []string{"opensuse", "archlinux"} {
+		for _, pkgMgr := range []string{"zypper", "pacman"} {
 			for _, enabled := range []bool{false, true} {
 				for _, broken := range []bool{false, true} {
-					p := Plan{Family: family, Init: "systemd", Steps: []Step{{ID: "service:" + service, Service: service}, {ID: "default-target", DefaultTarget: "graphical.target"}}}
+					p := Plan{PkgManager: pkgMgr, Init: "systemd", Steps: []Step{{ID: "service:" + service, Service: service}, {ID: "default-target", DefaultTarget: "graphical.target"}}}
 					r := &fakeRunner{enabled: enabled, displayManager: "display-manager-legacy.service", brokenAlias: broken, defaultTarget: "multi-user.target"}
 					err := p.Execute(context.Background(), r, io.Discard)
 					if broken {
@@ -1408,6 +1441,165 @@ func TestAppRecipesBuild(t *testing.T) {
 			if len(plan.Steps) == 0 {
 				t.Fatalf("expected plan steps for %s (%s)", appPath, family)
 			}
+		}
+	}
+}
+
+func TestAPKAvailabilityRequiresRepositorySource(t *testing.T) {
+	backend := apkBackend{}
+	for _, out := range []string{
+		"",
+		"lightdm policy:\n",
+		"lightdm policy:\n  1.32.0-r0:\n    lib/apk/db/installed\n",
+		"lightdm policy:\n  1.32.0-r0:\n    /lib/apk/db/installed\n",
+		"lightdm policy:\n  1.32.0-r0:\n    etc/apk/world\n",
+	} {
+		if err := backend.validateAvailability(out); err == nil {
+			t.Fatalf("accepted unavailable apk policy output: %q", out)
+		}
+	}
+	if err := backend.validateAvailability("lightdm policy:\n  1.32.0-r0:\n    lib/apk/db/installed\n    https://dl-cdn.alpinelinux.org/alpine/v3.20/community\n"); err != nil {
+		t.Fatalf("rejected available apk package: %v", err)
+	}
+	if err := backend.validateRepository(File{Path: "/etc/apk/repositories"}); err != nil {
+		t.Fatalf("rejected /etc/apk/repositories: %v", err)
+	}
+	if err := backend.validateRepository(File{Path: "/etc/apk/repositories.d/community.list"}); err != nil {
+		t.Fatalf("rejected /etc/apk/repositories.d/community.list: %v", err)
+	}
+	if err := backend.validateRepository(File{Path: "/etc/apk/repositories.d/sub/community.list"}); err == nil {
+		t.Fatal("accepted nested APK repository file")
+	}
+}
+
+func TestBaseRecipeBuildsForAllFivePackageManagers(t *testing.T) {
+	f, err := os.Open("../../recipes/base/base.yaml")
+	if err != nil {
+		t.Fatalf("failed to open base.yaml: %v", err)
+	}
+	defer f.Close()
+
+	recipe, err := Load(f)
+	if err != nil {
+		t.Fatalf("failed to load base.yaml: %v", err)
+	}
+
+	targets := []struct {
+		pkgMgr   string
+		init     string
+		wantPrep string
+	}{
+		{"apt", "systemd", "apt-get update --error-on=any"},
+		{"pacman", "systemd", "pacman -Syu --noconfirm"},
+		{"dnf", "systemd", "dnf --refresh makecache"},
+		{"zypper", "systemd", "zypper --non-interactive --gpg-auto-import-keys refresh"},
+		{"apk", "openrc", "apk update"},
+	}
+
+	for _, tc := range targets {
+		t.Run(tc.pkgMgr, func(t *testing.T) {
+			plan, err := Build(recipe, tc.pkgMgr, tc.init)
+			if err != nil {
+				t.Fatalf("Build(%s, %s) failed: %v", tc.pkgMgr, tc.init, err)
+			}
+			if len(plan.Steps) == 0 || strings.Join(plan.Steps[0].Command, " ") != tc.wantPrep {
+				t.Fatalf("unexpected first step for %s: %+v", tc.pkgMgr, plan.Steps)
+			}
+		})
+	}
+}
+
+func TestLegacyDistroProfileCompatibilityAndMixedInclude(t *testing.T) {
+	dir := t.TempDir()
+	parentPath := filepath.Join(dir, "base.yaml")
+	parentYAML := `version: 1
+name: base
+profiles:
+  apt:
+    packages: [sudo, curl]
+    files:
+      - path: /etc/test.conf
+        content: from-apt-base
+  apt:systemd:
+    packages: [systemd-timesyncd]
+  pacman:
+    packages: [sudo]
+  dnf:
+    packages: [sudo]
+  zypper:
+    packages: [sudo]
+  apk:
+    packages: [sudo]
+`
+	if err := os.WriteFile(parentPath, []byte(parentYAML), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Child uses legacy ~/.chef distro profile keys ("debian", "archlinux", "fedora", "opensuse", "alpine")
+	childPath := filepath.Join(dir, "legacy-child.yaml")
+	childYAML := `version: 1
+name: legacy-child
+include:
+  - base.yaml
+profiles:
+  debian:
+    packages: [git]
+    files:
+      - path: /etc/test.conf
+        content: overridden-by-legacy-child
+  archlinux:
+    packages: [git]
+  fedora:
+    packages: [git]
+  opensuse:
+    packages: [git]
+  alpine:
+    packages: [git]
+`
+	if err := os.WriteFile(childPath, []byte(childYAML), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := os.Open(childPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	recipe, err := Load(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, pkgMgr := range []string{"apt", "pacman", "dnf", "zypper", "apk"} {
+		initSys := "systemd"
+		if pkgMgr == "apk" {
+			initSys = "openrc"
+		}
+		plan, err := Build(recipe, pkgMgr, initSys)
+		if err != nil {
+			t.Fatalf("Build(%s) failed on mixed canonical/legacy include: %v", pkgMgr, err)
+		}
+		if plan.PkgManager != pkgMgr {
+			t.Fatalf("plan.PkgManager = %q, want %q", plan.PkgManager, pkgMgr)
+		}
+		hasGit := false
+		for _, s := range plan.Steps {
+			if s.ID == "packages:install" {
+				for _, p := range s.Packages {
+					if p == "git" {
+						hasGit = true
+					}
+				}
+			}
+			if pkgMgr == "apt" && s.File != nil && s.File.Path == "/etc/test.conf" {
+				if s.File.Content != "overridden-by-legacy-child" {
+					t.Fatalf("expected legacy child file override, got %q", s.File.Content)
+				}
+			}
+		}
+		if !hasGit {
+			t.Fatalf("expected merged legacy package 'git' in %s plan", pkgMgr)
 		}
 	}
 }

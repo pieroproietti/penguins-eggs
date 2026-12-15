@@ -3,7 +3,7 @@ name: lxqt-desktop
 description: Lightweight LXQt desktop environment
 
 profiles:
-  debian:
+  apt:
     packages:
       - xserver-xorg
       - lxqt
@@ -14,7 +14,7 @@ profiles:
       - spice-vdagent
       - xdg-user-dirs
 
-  archlinux:
+  pacman:
     packages:
       - xorg-server
       - lxqt-session
@@ -36,7 +36,7 @@ profiles:
       - spice-vdagent
       - xdg-user-dirs
 
-  fedora:
+  dnf:
     packages:
       - xorg-x11-server-Xorg
       - lxqt-session
@@ -57,7 +57,7 @@ profiles:
       - spice-vdagent
       - xdg-user-dirs
 
-  opensuse:
+  zypper:
     packages:
       - xorg-x11-server
       - patterns-lxqt-lxqt

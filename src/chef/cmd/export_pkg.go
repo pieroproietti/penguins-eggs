@@ -8,10 +8,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"penguins-eggs/src/chef/pkg/distro"
-	"penguins-eggs/src/chef/pkg/utils"
-
 	"github.com/spf13/cobra"
+	"penguins-eggs/src/chef/pkg/utils"
+	"penguins-eggs/src/detect"
 )
 
 var exportPkgCmd = &cobra.Command{
@@ -27,30 +26,32 @@ func init() {
 }
 
 func handleExportPkg(clean bool) {
-	myDistro := distro.NewDistro()
-	distroID := myDistro.DistroID
-	family := myDistro.FamilyID
+	pkgMgr, err := detect.DetectPackageManager("/", detect.DefaultPackageManagers())
+	if err != nil {
+		utils.Fatal("No supported package manager detected: %v", err)
+	}
+	mgrName := pkgMgr.Name()
 
-	utils.LogNormal("Detected family: %s. Searching for relevant packages...", family)
+	utils.LogNormal("Detected package manager: %s. Searching for relevant packages...", mgrName)
 
 	var pattern string
 	var extension string
 
-	switch family {
-	case "debian":
+	switch mgrName {
+	case "apt":
 		pattern = "penguins-chef*.deb"
 		extension = ".deb"
-	case "archlinux", "manjaro":
+	case "pacman":
 		pattern = "penguins-chef*.pkg.tar.zst"
 		extension = ".pkg.tar.zst"
-	case "fedora", "opensuse":
+	case "dnf", "zypper":
 		pattern = "penguins-chef*.rpm"
 		extension = ".rpm"
-	case "alpine":
+	case "apk":
 		pattern = "penguins-chef*.apk"
 		extension = ".apk"
 	default:
-		utils.Fatal("No specific export rule for distro %s of family: %s", distroID, family)
+		utils.Fatal("No specific export rule for package manager: %s", mgrName)
 	}
 
 	foundFiles, _ := filepath.Glob(pattern)

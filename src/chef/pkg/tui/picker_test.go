@@ -17,7 +17,7 @@ func sampleRecipes() []RecipeItem {
 			RelPath:     "recipes/costumes/duck/duck.yaml",
 			Desc:        "Duck costume with Cinnamon desktop",
 			Hostname:    "duck",
-			Profiles:    []string{"debian", "archlinux"},
+			Profiles:    []string{"apt", "pacman"},
 			Include:     []string{"../../base/base.yaml"},
 		},
 		{
@@ -26,7 +26,7 @@ func sampleRecipes() []RecipeItem {
 			Path:        "/path/recipes/de/xfce4.yaml",
 			RelPath:     "recipes/de/xfce4.yaml",
 			Desc:        "XFCE desktop environment",
-			Profiles:    []string{"debian"},
+			Profiles:    []string{"apt"},
 		},
 		{
 			Name:        "vlc",
@@ -34,7 +34,7 @@ func sampleRecipes() []RecipeItem {
 			Path:        "/path/recipes/multimedia/vlc.yaml",
 			RelPath:     "recipes/multimedia/vlc.yaml",
 			Desc:        "VLC media player",
-			Profiles:    []string{"debian", "archlinux", "fedora"},
+			Profiles:    []string{"apt", "pacman", "dnf"},
 		},
 	}
 }

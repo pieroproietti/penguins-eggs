@@ -7,13 +7,15 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 )
 
-// Recipe profiles are complete, explicit definitions rather than implicit
-// merges of distro recipes.
+// Recipe profiles are complete, explicit definitions keyed by package manager
+// ("apt", "pacman", "dnf", "zypper", "apk"), with transparent fallback support
+// for legacy distribution family keys ("debian", "archlinux", "fedora", "opensuse", "alpine").
 type Recipe struct {
 	Version     int                `yaml:"version"`
 	Name        string             `yaml:"name"`
@@ -62,14 +64,56 @@ func Load(r io.Reader) (Recipe, error) {
 	return recipe, nil
 }
 
+// normalizeProfilesMap canonicalizes profile keys from legacy distro family names
+// (e.g., "debian", "debian:systemd") to canonical package manager names (e.g., "apt", "apt:systemd").
+// If both a legacy key and a canonical key exist in the same map, the canonical key overrides.
+func normalizeProfilesMap(in map[string]Profile) map[string]Profile {
+	out := make(map[string]Profile, len(in))
+	if len(in) == 0 {
+		return out
+	}
+
+	var legacyKeys, canonicalKeys []string
+	for k := range in {
+		_, _, wasLegacy := canonicalProfileKey(k)
+		if wasLegacy {
+			legacyKeys = append(legacyKeys, k)
+		} else {
+			canonicalKeys = append(canonicalKeys, k)
+		}
+	}
+	sort.Strings(legacyKeys)
+	sort.Strings(canonicalKeys)
+
+	applyKey := func(rawKey string) {
+		normPkg, initName, _ := canonicalProfileKey(rawKey)
+		targetKey := formatProfileKey(normPkg, initName)
+		if existing, ok := out[targetKey]; ok {
+			out[targetKey] = mergeProfiles(existing, in[rawKey])
+		} else {
+			out[targetKey] = in[rawKey]
+		}
+	}
+
+	for _, k := range legacyKeys {
+		applyKey(k)
+	}
+	for _, k := range canonicalKeys {
+		applyKey(k)
+	}
+	return out
+}
+
 // Resolve resolves all included recipes recursively, merging repositories, packages,
-// files (with child override), services and default target into a unified recipe.
+// files (with child override), services and default target into a unified recipe
+// with canonical package-manager profile keys.
 func (r Recipe) Resolve() (Recipe, error) {
 	return r.resolve(map[string]bool{})
 }
 
 func (r Recipe) resolve(visited map[string]bool) (Recipe, error) {
 	if len(r.Include) == 0 {
+		r.Profiles = normalizeProfilesMap(r.Profiles)
 		return r, nil
 	}
 
@@ -121,12 +165,15 @@ func (r Recipe) resolve(visited map[string]bool) (Recipe, error) {
 }
 
 func mergeRecipes(base, override Recipe) Recipe {
+	baseProfiles := normalizeProfilesMap(base.Profiles)
+	overrideProfiles := normalizeProfilesMap(override.Profiles)
+
 	res := Recipe{
 		Version:     base.Version,
 		Name:        base.Name,
 		Description: base.Description,
 		Hostname:    base.Hostname,
-		Profiles:    make(map[string]Profile),
+		Profiles:    make(map[string]Profile, len(baseProfiles)+len(overrideProfiles)),
 		Sysroot:     base.Sysroot,
 		baseDir:     base.baseDir,
 	}
@@ -149,10 +196,10 @@ func mergeRecipes(base, override Recipe) Recipe {
 		res.baseDir = override.baseDir
 	}
 
-	for k, v := range base.Profiles {
+	for k, v := range baseProfiles {
 		res.Profiles[k] = v
 	}
-	for k, v := range override.Profiles {
+	for k, v := range overrideProfiles {
 		if existing, ok := res.Profiles[k]; ok {
 			res.Profiles[k] = mergeProfiles(existing, v)
 		} else {
@@ -243,22 +290,18 @@ func isCostume(r Recipe) bool {
 }
 
 // Build validates the whole selected profile before creating any operation.
-func Build(recipe Recipe, family, init string) (Plan, error) {
+// pkgMgr accepts canonical package manager names ("apt", "pacman", "dnf", "zypper", "apk")
+// as well as legacy distribution family aliases ("debian", "archlinux", "fedora", "opensuse", "alpine").
+func Build(recipe Recipe, pkgMgr, init string) (Plan, error) {
+	pkgMgr = NormalizePkgManager(pkgMgr)
 	resolved, err := recipe.Resolve()
 	if err != nil {
-		return Plan{Name: recipe.Name, Family: family, Init: init}, err
+		return Plan{Name: recipe.Name, PkgManager: pkgMgr, Init: init}, err
 	}
 	recipe = resolved
-	plan := Plan{Name: recipe.Name, Family: family, Init: init}
-	profile, ok := recipe.Profiles[family]
-	if subProfile, hasSub := recipe.Profiles[family+":"+init]; hasSub {
-		if ok {
-			profile = mergeProfiles(profile, subProfile)
-		} else {
-			profile = subProfile
-			ok = true
-		}
-	} else if subProfile, hasSub := recipe.Profiles[family+"/"+init]; hasSub {
+	plan := Plan{Name: recipe.Name, PkgManager: pkgMgr, Init: init}
+	profile, ok := recipe.Profiles[pkgMgr]
+	if subProfile, hasSub := recipe.Profiles[formatProfileKey(pkgMgr, init)]; hasSub {
 		if ok {
 			profile = mergeProfiles(profile, subProfile)
 		} else {
@@ -267,9 +310,9 @@ func Build(recipe Recipe, family, init string) (Plan, error) {
 		}
 	}
 	if !ok {
-		return plan, fmt.Errorf("no explicit profile for %q", family)
+		return plan, fmt.Errorf("no explicit profile for %q", pkgMgr)
 	}
-	backend, err := packagesFor(family)
+	backend, err := packagesFor(pkgMgr)
 	if err != nil {
 		return plan, err
 	}
@@ -314,7 +357,7 @@ func Build(recipe Recipe, family, init string) (Plan, error) {
 		if seen[pkg] {
 			continue
 		}
-		if family == "debian" && init != "systemd" && isSystemdSpecificPackage(pkg) {
+		if pkgMgr == "apt" && init != "systemd" && isSystemdSpecificPackage(pkg) {
 			continue
 		}
 		seen[pkg] = true
@@ -341,11 +384,23 @@ func Build(recipe Recipe, family, init string) (Plan, error) {
 		plan.Steps = append(plan.Steps, Step{ID: "hostname:" + hostname, Phase: "configuration", Hostname: hostname})
 	}
 	if initErr == nil {
-		for _, service := range profile.Services {
-			plan.Steps = append(plan.Steps, Step{ID: "service:" + service, Phase: "init", Service: service})
-		}
-		if profile.DefaultTarget != "" {
-			plan.Steps = append(plan.Steps, Step{ID: "default-target:" + profile.DefaultTarget, Phase: "init", DefaultTarget: profile.DefaultTarget})
+		switch init {
+		case "systemd":
+			for _, service := range profile.Services {
+				plan.Steps = append(plan.Steps, Step{ID: "service:" + service, Phase: "init", Service: service})
+			}
+			if profile.DefaultTarget != "" {
+				plan.Steps = append(plan.Steps, Step{ID: "default-target:" + profile.DefaultTarget, Phase: "init", DefaultTarget: profile.DefaultTarget})
+			}
+		case "openrc":
+			for _, service := range profile.Services {
+				// Systemd ".service" units in shared profiles are skipped on OpenRC;
+				// explicit OpenRC init script names (e.g. "chronyd", "lightdm") are managed via rc-update.
+				if strings.HasSuffix(service, ".service") {
+					continue
+				}
+				plan.Steps = append(plan.Steps, Step{ID: "service:" + service, Phase: "init", Service: service})
+			}
 		}
 	}
 	if recipe.Sysroot != "" {

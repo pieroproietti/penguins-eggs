@@ -3,7 +3,7 @@ name: music-pro
 description: Professional music production workstation with DAWs and audio plugins
 
 profiles:
-  debian:
+  apt:
     packages:
       # PipeWire audio server & low-latency routing
       - pipewire
@@ -51,7 +51,7 @@ profiles:
           KERNEL=="rtc0", GROUP="audio", MODE="0660"
           KERNEL=="hpet", GROUP="audio", MODE="0660"
 
-  archlinux:
+  pacman:
     packages:
       # PipeWire audio server & low-latency routing
       - pipewire
@@ -103,7 +103,7 @@ profiles:
           KERNEL=="rtc0", GROUP="audio", MODE="0660"
           KERNEL=="hpet", GROUP="audio", MODE="0660"
 
-  fedora:
+  dnf:
     packages:
       # PipeWire audio server & low-latency routing
       - pipewire
@@ -148,7 +148,7 @@ profiles:
           KERNEL=="rtc0", GROUP="audio", MODE="0660"
           KERNEL=="hpet", GROUP="audio", MODE="0660"
 
-  opensuse:
+  zypper:
     packages:
       # PipeWire audio server & low-latency routing
       - pipewire

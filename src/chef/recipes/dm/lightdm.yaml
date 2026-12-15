@@ -3,7 +3,7 @@ name: lightdm
 description: LightDM lightweight display manager service and configuration
 
 profiles:
-  debian:
+  apt:
     packages:
       - lightdm
       - lightdm-gtk-greeter
@@ -16,7 +16,7 @@ profiles:
     services:
       - lightdm.service
 
-  archlinux:
+  pacman:
     packages:
       - lightdm
       - lightdm-gtk-greeter
@@ -29,7 +29,7 @@ profiles:
     services:
       - lightdm.service
 
-  fedora:
+  dnf:
     packages:
       - lightdm
       - lightdm-gtk
@@ -42,7 +42,7 @@ profiles:
     services:
       - lightdm.service
 
-  opensuse:
+  zypper:
     packages:
       - lightdm
       - lightdm-gtk-greeter

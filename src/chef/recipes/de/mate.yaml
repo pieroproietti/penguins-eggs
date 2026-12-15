@@ -3,7 +3,7 @@ name: mate-desktop
 description: MATE desktop environment with traditional desktop experience
 
 profiles:
-  debian:
+  apt:
     packages:
       - xserver-xorg
       - mate-desktop-environment
@@ -20,7 +20,7 @@ profiles:
           greeter-session=lightdm-gtk-greeter
           user-session=mate
 
-  archlinux:
+  pacman:
     packages:
       - xorg-server
       - mate-session-manager
@@ -44,7 +44,7 @@ profiles:
           greeter-session=lightdm-gtk-greeter
           user-session=mate
 
-  fedora:
+  dnf:
     packages:
       - xorg-x11-server-Xorg
       - mate-session-manager
@@ -66,7 +66,7 @@ profiles:
           greeter-session=lightdm-gtk-greeter
           user-session=mate
 
-  opensuse:
+  zypper:
     packages:
       - xorg-x11-server
       - patterns-mate-mate

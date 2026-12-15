@@ -167,7 +167,7 @@ func FindRecipes(dirs ...string) ([]RecipeItem, error) {
 				recipeName = strings.TrimSuffix(info.Name(), ext)
 			}
 
-			// Collect profile names (distro families)
+			// Collect profile names (package managers)
 			var profiles []string
 			for p := range parsed.Profiles {
 				profiles = append(profiles, p)

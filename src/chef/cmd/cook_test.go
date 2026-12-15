@@ -8,10 +8,21 @@ import (
 	"testing"
 
 	"penguins-eggs/src/chef/pkg/tui"
+	"penguins-eggs/src/sys"
 )
 
 func TestCookCmdFlags(t *testing.T) {
 	cmd := cookCmd()
+
+	pkgFlag := cmd.Flags().Lookup("pkg")
+	if pkgFlag == nil {
+		t.Fatal("expected --pkg flag to exist")
+	}
+
+	familyFlag := cmd.Flags().Lookup("family")
+	if familyFlag == nil {
+		t.Fatal("expected legacy --family alias flag to exist")
+	}
 
 	pullFlag := cmd.Flags().Lookup("pull")
 	if pullFlag == nil {
@@ -41,25 +52,32 @@ func TestCookCmdFlags(t *testing.T) {
 func TestCookDryRunDoesNotExecuteOrWrite(t *testing.T) {
 	// No executables are available: preview must not even query the host.
 	t.Setenv("PATH", t.TempDir())
-	for _, family := range []string{"debian", "archlinux", "fedora", "opensuse"} {
-		t.Run(family, func(t *testing.T) {
+	for _, pkgMgr := range []string{"apt", "pacman", "dnf", "zypper", "apk"} {
+		t.Run(pkgMgr, func(t *testing.T) {
 			dir := t.TempDir()
 			target := filepath.Join(dir, "never-created")
 			sysroot := filepath.Join(dir, "sysroot")
 			if err := os.Mkdir(sysroot, 0755); err != nil {
 				t.Fatal(err)
 			}
+			svc := "lightdm.service"
+			if pkgMgr == "apk" {
+				svc = "lightdm"
+			}
 			recipe := filepath.Join(dir, "recipe.yaml")
-			text := "version: 1\nname: test\nsysroot: missing-default\nprofiles:\n  " + family + ":\n    packages: [lightdm]\n    files:\n      - path: " + target + "\n        content: test\n    services: [lightdm.service]\n"
+			text := "version: 1\nname: test\nsysroot: missing-default\nprofiles:\n  " + pkgMgr + ":\n    packages: [lightdm]\n    files:\n      - path: " + target + "\n        content: test\n    services: [" + svc + "]\n"
 			if err := os.WriteFile(recipe, []byte(text), 0644); err != nil {
 				t.Fatal(err)
 			}
 			cmd := cookCmd()
 			var out bytes.Buffer
 			cmd.SetOut(&out)
-			cmd.SetArgs([]string{recipe, "--dry-run", "--family", family, "--sysroot", sysroot})
+			cmd.SetArgs([]string{recipe, "--dry-run", "--pkg", pkgMgr, "--sysroot", sysroot})
 			if err := cmd.Execute(); err != nil {
 				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), "packages: "+pkgMgr) {
+				t.Fatalf("expected packages: %s in output, got: %s", pkgMgr, out.String())
 			}
 			if !strings.Contains(out.String(), "[init]") || !strings.Contains(out.String(), "sysroot:copy") {
 				t.Fatalf("incomplete plan: %s", out.String())
@@ -71,111 +89,187 @@ func TestCookDryRunDoesNotExecuteOrWrite(t *testing.T) {
 	}
 }
 
-func TestCookRejectsTargetOverrideDuringExecution(t *testing.T) {
-	cmd := cookCmd()
-	cmd.SetArgs([]string{"nonexistent.yaml", "--family", "archlinux"})
-	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "only allowed with --dry-run") {
-		t.Fatalf("override accepted: %v", err)
+func TestCookAutoDetectsPackageManagerWithoutDistro(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	origDetect := detectPkgMgrFn
+	defer func() { detectPkgMgrFn = origDetect }()
+
+	for _, pkgMgr := range []string{"apt", "pacman", "dnf", "zypper", "apk"} {
+		t.Run(pkgMgr, func(t *testing.T) {
+			detectPkgMgrFn = func() (string, error) {
+				return pkgMgr, nil
+			}
+			dir := t.TempDir()
+			recipe := filepath.Join(dir, "recipe.yaml")
+			text := "version: 1\nname: autodetect\nprofiles:\n  " + pkgMgr + ":\n    packages: [curl]\n"
+			if err := os.WriteFile(recipe, []byte(text), 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := cookCmd()
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			// Notice: neither --pkg nor --family is passed; package manager is detected directly
+			cmd.SetArgs([]string{recipe, "--dry-run"})
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("auto-detected cook failed for %s: %v", pkgMgr, err)
+			}
+			if !strings.Contains(out.String(), "packages: "+pkgMgr) {
+				t.Fatalf("expected auto-detected package manager %s, got: %s", pkgMgr, out.String())
+			}
+		})
 	}
 }
 
-func TestCookDryRunDebianAlternativeInit(t *testing.T) {
+func TestCookRejectsTargetOverrideDuringExecution(t *testing.T) {
+	for _, flagName := range []string{"--pkg", "--family"} {
+		cmd := cookCmd()
+		cmd.SetArgs([]string{"nonexistent.yaml", flagName, "pacman"})
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "only allowed with --dry-run") {
+			t.Fatalf("override %s accepted: %v", flagName, err)
+		}
+	}
+}
+
+func TestCookRejectsConflictingPkgAndFamilyFlags(t *testing.T) {
+	cmd := cookCmd()
+	cmd.SetArgs([]string{"nonexistent.yaml", "--dry-run", "--pkg", "apt", "--family", "fedora"})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "conflicting --pkg") {
+		t.Fatalf("expected conflicting --pkg/--family error, got: %v", err)
+	}
+}
+
+func TestCookDryRunAPTAlternativeInit(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	for _, initName := range []string{"sysv", "sysvinit", "openrc", "unknown"} {
 		t.Run(initName, func(t *testing.T) {
 			dir := t.TempDir()
 			target := filepath.Join(dir, "never-created")
 			recipe := filepath.Join(dir, "recipe.yaml")
-			text := "version: 1\nname: test\nprofiles:\n  debian:\n    packages: [lightdm]\n    files:\n      - path: " + target + "\n        content: test\n    services: [lightdm.service]\n"
+			text := "version: 1\nname: test\nprofiles:\n  apt:\n    packages: [lightdm]\n    files:\n      - path: " + target + "\n        content: test\n    services: [lightdm.service]\n"
 			if err := os.WriteFile(recipe, []byte(text), 0644); err != nil {
 				t.Fatal(err)
 			}
 			cmd := cookCmd()
 			var out bytes.Buffer
 			cmd.SetOut(&out)
-			cmd.SetArgs([]string{recipe, "--dry-run", "--family", "debian", "--init", initName})
+			cmd.SetArgs([]string{recipe, "--dry-run", "--pkg", "apt", "--init", initName})
 			if err := cmd.Execute(); err != nil {
-				t.Fatalf("cook failed for debian with init %s: %v", initName, err)
+				t.Fatalf("cook failed for apt with init %s: %v", initName, err)
 			}
 			if strings.Contains(out.String(), "[init]") {
-				t.Fatalf("unexpected [init] phase in plan for debian with init %s: %s", initName, out.String())
+				t.Fatalf("unexpected [init] phase in plan for apt with init %s: %s", initName, out.String())
 			}
 			if !strings.Contains(out.String(), "[packages]") || !strings.Contains(out.String(), "packages:install") {
-				t.Fatalf("missing packages:install in plan for debian with init %s: %s", initName, out.String())
+				t.Fatalf("missing packages:install in plan for apt with init %s: %s", initName, out.String())
 			}
 		})
 	}
 }
 
-func TestCookDryRunCrossFamilyWithoutInit(t *testing.T) {
+func TestCookDryRunCrossPkgWithoutInit(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	for _, family := range []string{"archlinux", "fedora", "opensuse"} {
-		t.Run(family, func(t *testing.T) {
+	for _, pkgMgr := range []string{"pacman", "dnf", "zypper"} {
+		t.Run(pkgMgr, func(t *testing.T) {
 			dir := t.TempDir()
 			recipe := filepath.Join(dir, "recipe.yaml")
-			text := "version: 1\nname: test\nprofiles:\n  " + family + ":\n    packages: [lightdm]\n    services: [lightdm.service]\n"
+			text := "version: 1\nname: test\nprofiles:\n  " + pkgMgr + ":\n    packages: [lightdm]\n    services: [lightdm.service]\n"
 			if err := os.WriteFile(recipe, []byte(text), 0644); err != nil {
 				t.Fatal(err)
 			}
 			cmd := cookCmd()
 			var out bytes.Buffer
 			cmd.SetOut(&out)
-			// Notice: absolutely no --init parameter passed
-			cmd.SetArgs([]string{recipe, "--dry-run", "--family", family})
+			cmd.SetArgs([]string{recipe, "--dry-run", "--pkg", pkgMgr})
 			if err := cmd.Execute(); err != nil {
-				t.Fatalf("cross-family dry-run failed for %s without --init: %v", family, err)
+				t.Fatalf("cross-pkg dry-run failed for %s without --init: %v", pkgMgr, err)
 			}
 			if !strings.Contains(out.String(), "[init]") || !strings.Contains(out.String(), "service:lightdm.service") {
-				t.Fatalf("expected init phase with service in plan for %s: %s", family, out.String())
+				t.Fatalf("expected init phase with service in plan for %s: %s", pkgMgr, out.String())
 			}
 		})
 	}
 }
 
-func TestCookDryRunDevuanDefaultsToSysvinit(t *testing.T) {
+func TestCookDryRunAPKDefaultsToOpenRC(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	dir := t.TempDir()
 	recipe := filepath.Join(dir, "recipe.yaml")
-	text := "version: 1\nname: test\nprofiles:\n  debian:\n    packages: [lightdm]\n    services: [lightdm.service]\n"
+	text := "version: 1\nname: test\nprofiles:\n  apk:\n    packages: [chrony]\n    services: [chronyd]\n"
 	if err := os.WriteFile(recipe, []byte(text), 0644); err != nil {
 		t.Fatal(err)
 	}
 	cmd := cookCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	// Testing --family devuan without any --init parameter
-	cmd.SetArgs([]string{recipe, "--dry-run", "--family", "devuan"})
+	cmd.SetArgs([]string{recipe, "--dry-run", "--pkg", "apk"})
 	if err := cmd.Execute(); err != nil {
-		t.Fatalf("dry-run failed for devuan: %v", err)
+		t.Fatalf("dry-run failed for apk: %v", err)
 	}
-	if !strings.Contains(out.String(), "packages: debian, init: sysvinit") {
-		t.Fatalf("expected debian with sysvinit for devuan dry-run, got: %s", out.String())
+	if !strings.Contains(out.String(), "packages: apk, init: openrc") {
+		t.Fatalf("expected apk with openrc for apk dry-run, got: %s", out.String())
 	}
-	if strings.Contains(out.String(), "[init]") {
-		t.Fatalf("unexpected [init] phase for devuan: %s", out.String())
+	if !strings.Contains(out.String(), "service:chronyd") {
+		t.Fatalf("expected OpenRC service step for apk dry-run, got: %s", out.String())
 	}
 }
 
-func TestCookDryRunOpenKylinDefaultsToSystemd(t *testing.T) {
+func TestCookLegacyFamilyAliasesRemainCompatible(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	dir := t.TempDir()
-	recipe := filepath.Join(dir, "recipe.yaml")
-	text := "version: 1\nname: test\nprofiles:\n  debian:\n    packages: [lightdm]\n    services: [lightdm.service]\n"
-	if err := os.WriteFile(recipe, []byte(text), 0644); err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		family   string
+		wantPlan string
+		wantInit bool
+	}{
+		{"debian", "packages: apt, init: systemd", true},
+		{"devuan", "packages: apt, init: sysvinit", false},
+		{"openkylin", "packages: apt, init: systemd", true},
+		{"archlinux", "packages: pacman, init: systemd", true},
+		{"fedora", "packages: dnf, init: systemd", true},
+		{"opensuse", "packages: zypper, init: systemd", true},
+		{"alpine", "packages: apk, init: openrc", false},
 	}
-	cmd := cookCmd()
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetArgs([]string{recipe, "--dry-run", "--family", "openkylin"})
-	if err := cmd.Execute(); err != nil {
-		t.Fatalf("dry-run failed for openkylin: %v", err)
-	}
-	if !strings.Contains(out.String(), "packages: debian, init: systemd") {
-		t.Fatalf("expected debian with systemd for openkylin dry-run, got: %s", out.String())
-	}
-	if !strings.Contains(out.String(), "[init]") {
-		t.Fatalf("expected [init] phase for openkylin: %s", out.String())
+
+	for _, tc := range cases {
+		t.Run(tc.family, func(t *testing.T) {
+			dir := t.TempDir()
+			recipe := filepath.Join(dir, "recipe.yaml")
+			// Also uses legacy profile names in YAML to verify end-to-end ~/.chef backward compatibility
+			text := `version: 1
+name: legacy
+profiles:
+  debian:
+    packages: [lightdm]
+    services: [lightdm.service]
+  archlinux:
+    packages: [lightdm]
+    services: [lightdm.service]
+  fedora:
+    packages: [lightdm]
+    services: [lightdm.service]
+  opensuse:
+    packages: [lightdm]
+    services: [lightdm.service]
+  alpine:
+    packages: [lightdm]
+`
+			if err := os.WriteFile(recipe, []byte(text), 0644); err != nil {
+				t.Fatal(err)
+			}
+			cmd := cookCmd()
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetArgs([]string{recipe, "--dry-run", "--family", tc.family})
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("dry-run failed for legacy family %s: %v", tc.family, err)
+			}
+			if !strings.Contains(out.String(), tc.wantPlan) {
+				t.Fatalf("expected %q for --family %s, got: %s", tc.wantPlan, tc.family, out.String())
+			}
+			if tc.wantInit != strings.Contains(out.String(), "[init]") {
+				t.Fatalf("unexpected [init] presence for --family %s: %s", tc.family, out.String())
+			}
+		})
 	}
 }
 
@@ -230,7 +324,7 @@ func TestCookWithoutArgsInteractiveSelected(t *testing.T) {
 
 	dir := t.TempDir()
 	recipe := filepath.Join(dir, "recipe.yaml")
-	text := "version: 1\nname: interactive-test\ndescription: \"Interactive test recipe\"\nprofiles:\n  debian:\n    packages: [curl]\n"
+	text := "version: 1\nname: interactive-test\ndescription: \"Interactive test recipe\"\nprofiles:\n  apt:\n    packages: [curl]\n"
 	if err := os.WriteFile(recipe, []byte(text), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +340,7 @@ func TestCookWithoutArgsInteractiveSelected(t *testing.T) {
 	cmd := cookCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"--dry-run", "--family", "debian"})
+	cmd.SetArgs([]string{"--dry-run", "--pkg", "apt"})
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("cook with picker failed: %v", err)
 	}
@@ -318,5 +412,25 @@ func TestCookPullFlagTriggersDownload(t *testing.T) {
 	}
 	if gotURL != "https://example.com/chef.git" || gotBranch != "devel" {
 		t.Fatalf("unexpected url/branch passed to chef.Get: %q / %q", gotURL, gotBranch)
+	}
+}
+
+func TestHostIdentityForExportLog(t *testing.T) {
+	tests := []struct {
+		name string
+		info map[string]string
+		want string
+	}{
+		{"codename", map[string]string{"ID": "Debian", "VERSION_CODENAME": "Bookworm", "VERSION_ID": "12"}, "debian-bookworm"},
+		{"release fallback", map[string]string{"ID": "Arch Linux", "VERSION_ID": "rolling release"}, "arch-linux-rolling-release"},
+		{"distribution only", map[string]string{"ID": "Alpine"}, "alpine"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := hostIdentity(sys.OSReleaseFromMap(tt.info))
+			if got != tt.want {
+				t.Fatalf("hostIdentity() = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

@@ -3,7 +3,7 @@ name: calamares
 description: Calamares graphical system installer and QML slideshow libraries
 
 profiles:
-  debian:
+  apt:
     packages:
       - calamares
       - qml-module-qtquick2
@@ -12,19 +12,19 @@ profiles:
       - qml-module-qtquick-layouts
       - qml-module-qtgraphicaleffects
 
-  archlinux:
+  pacman:
     packages:
       - calamares
       - qt5-graphicaleffects
 
-  fedora:
+  dnf:
     packages:
       - calamares
       - qt5-qtgraphicaleffects
       - qt5-qtquickcontrols
       - qt5-qtquickcontrols2
 
-  opensuse:
+  zypper:
     packages:
       - calamares
       - libqt5-qtgraphicaleffects

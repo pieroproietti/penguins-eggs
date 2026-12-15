@@ -7,18 +7,25 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/spf13/cobra"
 	"penguins-eggs/src/chef/pkg/chef"
-	"penguins-eggs/src/chef/pkg/distro"
 	"penguins-eggs/src/chef/pkg/provision"
 	"penguins-eggs/src/chef/pkg/tui"
-	"github.com/spf13/cobra"
+	"penguins-eggs/src/detect"
 )
 
 var (
 	chefGetFn         = chef.Get
 	findRecipesFn     = tui.FindRecipes
 	runRecipePickerFn = tui.Run
-	isTerminalFn      = func(f *os.File) bool {
+	detectPkgMgrFn    = func() (string, error) {
+		mgr, err := detect.DetectPackageManager("/", detect.DefaultPackageManagers())
+		if err != nil {
+			return "", err
+		}
+		return mgr.Name(), nil
+	}
+	isTerminalFn = func(f *os.File) bool {
 		if f == nil {
 			return false
 		}
@@ -32,7 +39,7 @@ var (
 
 func cookCmd() *cobra.Command {
 	var dryRun, pull bool
-	var family, initSystem, sysroot string
+	var pkgFlag, legacyFamily, initSystem, sysroot string
 	var repoURL, branch string
 
 	cmd := &cobra.Command{
@@ -41,8 +48,11 @@ func cookCmd() *cobra.Command {
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeCookRecipes,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !dryRun && (family != "" || initSystem != "") {
-				return fmt.Errorf("--family and --init are only allowed with --dry-run")
+			if !dryRun && (pkgFlag != "" || legacyFamily != "" || initSystem != "") {
+				return fmt.Errorf("--pkg/--family and --init are only allowed with --dry-run")
+			}
+			if pkgFlag != "" && legacyFamily != "" && provision.NormalizePkgManager(pkgFlag) != provision.NormalizePkgManager(legacyFamily) {
+				return fmt.Errorf("conflicting --pkg (%s) and --family (%s) values", pkgFlag, legacyFamily)
 			}
 
 			pulled := false
@@ -104,22 +114,37 @@ func cookCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			targetFamily := family
-			if targetFamily == "" {
-				targetFamily = distro.NewDistro().FamilyID
-			} else if targetFamily == "devuan" || targetFamily == "openkylin" {
-				targetFamily = "debian"
+
+			rawOverride := strings.ToLower(strings.TrimSpace(pkgFlag))
+			if rawOverride == "" {
+				rawOverride = strings.ToLower(strings.TrimSpace(legacyFamily))
 			}
+
+			var targetPkg string
+			if rawOverride != "" {
+				targetPkg = provision.NormalizePkgManager(rawOverride)
+			} else {
+				detected, err := detectPkgMgrFn()
+				if err != nil {
+					return err
+				}
+				targetPkg = detected
+			}
+
 			targetInit := initSystem
 			if targetInit == "" {
-				if family == "devuan" {
+				switch {
+				case rawOverride == "devuan":
 					targetInit = "sysvinit"
-				} else if dryRun && (family == "debian" || family == "archlinux" || family == "fedora" || family == "opensuse" || family == "openkylin") {
+				case dryRun && targetPkg == "apk":
+					targetInit = "openrc"
+				case dryRun && rawOverride != "":
 					targetInit = "systemd"
-				} else {
+				default:
 					targetInit = detectInit()
 				}
 			}
+
 			resolved, err := recipe.Resolve()
 			if err != nil {
 				return err
@@ -128,7 +153,7 @@ func cookCmd() *cobra.Command {
 			if sysroot != "" {
 				recipe.Sysroot = "" // The explicit CLI source overrides the recipe default.
 			}
-			plan, err := provision.Build(recipe, targetFamily, targetInit)
+			plan, err := provision.Build(recipe, targetPkg, targetInit)
 			if err != nil {
 				return err
 			}
@@ -146,19 +171,30 @@ func cookCmd() *cobra.Command {
 			if os.Geteuid() != 0 {
 				return fmt.Errorf("cooking a recipe requires root; inspect it with --dry-run first")
 			}
+
 			// Check tools before the first repository or filesystem mutation.
-			tools := []string{"apt-get", "apt-cache", "dpkg-query"}
-			if targetFamily == "archlinux" {
+			var tools []string
+			switch targetPkg {
+			case "apt":
+				tools = []string{"apt-get", "apt-cache", "dpkg-query"}
+			case "pacman":
 				tools = []string{"pacman"}
-			}
-			if targetFamily == "fedora" {
+			case "dnf":
 				tools = []string{"dnf", "rpm"}
-			}
-			if targetFamily == "opensuse" {
+			case "zypper":
 				tools = []string{"zypper", "rpm"}
+			case "apk":
+				tools = []string{"apk"}
 			}
 			if targetInit == "systemd" {
 				tools = append(tools, "systemctl")
+			} else if targetInit == "openrc" {
+				for _, step := range plan.Steps {
+					if step.Service != "" {
+						tools = append(tools, "rc-update")
+						break
+					}
+				}
 			}
 			for _, step := range plan.Steps {
 				if step.Sysroot != "" {
@@ -186,29 +222,45 @@ func cookCmd() *cobra.Command {
 	}
 
 	cmd.Flags().BoolVarP(&dryRun, "dry-run", "n", false, "Print the plan without executing commands or writing files")
-	cmd.Flags().StringVar(&family, "family", "", "Preview a package family: debian, archlinux, fedora or opensuse (dry-run only)")
-	cmd.Flags().StringVar(&initSystem, "init", "", "Preview an init system: systemd, sysvinit, openrc (optional preview override, dry-run only)")
+	cmd.Flags().StringVar(&pkgFlag, "pkg", "", "Preview a package manager: apt, pacman, dnf, zypper or apk (dry-run only)")
+	cmd.Flags().StringVar(&legacyFamily, "family", "", "Legacy alias for --pkg (dry-run only)")
+	cmd.Flags().StringVar(&initSystem, "init", "", "Preview an init system: systemd, openrc, sysvinit (optional preview override, dry-run only)")
 	cmd.Flags().StringVar(&sysroot, "sysroot", "", "Copy the contents of a local sysroot directory to /, preserving archive metadata, ACLs and xattrs")
 	cmd.Flags().BoolVarP(&pull, "pull", "p", false, "Clone or pull the chef repository in ~/.chef before cooking")
 	cmd.Flags().StringVarP(&repoURL, "url", "u", "", "URL of the chef repository")
 	cmd.Flags().StringVarP(&branch, "branch", "b", "", "Branch of the chef repository")
 
 	_ = cmd.MarkFlagDirname("sysroot")
+	_ = cmd.RegisterFlagCompletionFunc("pkg", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		return []string{
+			"apt\tAPT (Debian, Ubuntu, Devuan, Mint, openKylin)",
+			"pacman\tpacman (Arch Linux, Manjaro, Garuda, CachyOS)",
+			"dnf\tDNF (Fedora, RHEL, Rocky, AlmaLinux)",
+			"zypper\tZypper (openSUSE Tumbleweed / Leap)",
+			"apk\tAPK (Alpine Linux)",
+		}, cobra.ShellCompDirectiveNoFileComp
+	})
 	_ = cmd.RegisterFlagCompletionFunc("family", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		return []string{
-			"debian\tDebian / Ubuntu family",
-			"devuan\tDevuan (sysvinit)",
-			"openkylin\tOpenKylin",
-			"archlinux\tArch Linux / Manjaro family",
-			"fedora\tFedora / RHEL family",
-			"opensuse\topenSUSE family",
+			"apt\tAPT package manager",
+			"pacman\tpacman package manager",
+			"dnf\tDNF package manager",
+			"zypper\tZypper package manager",
+			"apk\tAPK package manager",
+			"debian\tLegacy alias for apt",
+			"devuan\tLegacy alias for apt (sysvinit)",
+			"openkylin\tLegacy alias for apt",
+			"archlinux\tLegacy alias for pacman",
+			"fedora\tLegacy alias for dnf",
+			"opensuse\tLegacy alias for zypper",
+			"alpine\tLegacy alias for apk",
 		}, cobra.ShellCompDirectiveNoFileComp
 	})
 	_ = cmd.RegisterFlagCompletionFunc("init", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		return []string{
 			"systemd\tsystemd service manager",
-			"sysvinit\tSysVinit scripts",
 			"openrc\tOpenRC init system",
+			"sysvinit\tSysVinit scripts",
 		}, cobra.ShellCompDirectiveNoFileComp
 	})
 
@@ -318,11 +370,17 @@ func resolveRecipePath(arg string) (string, bool) {
 	return "", false
 }
 
-// detectInit checks whether systemd is booted (standard sd_booted check),
-// falling back to sysvinit for non-systemd environments like Devuan.
+// detectInit checks whether systemd or OpenRC is active on the system,
+// falling back to sysvinit for non-systemd/non-OpenRC environments.
 func detectInit() string {
 	if info, err := os.Stat("/run/systemd/system"); err == nil && info.IsDir() {
 		return "systemd"
+	}
+	if _, err := os.Stat("/run/openrc"); err == nil {
+		return "openrc"
+	}
+	if _, err := os.Stat("/sbin/openrc-run"); err == nil {
+		return "openrc"
 	}
 	return "sysvinit"
 }

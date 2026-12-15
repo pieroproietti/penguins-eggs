@@ -3,7 +3,7 @@ name: cinnamon-desktop
 description: Cinnamon desktop environment with essential apps and utilities
 
 profiles:
-  debian:
+  apt:
     packages:
       - xserver-xorg
       - cinnamon-desktop-environment
@@ -20,7 +20,7 @@ profiles:
           greeter-session=lightdm-gtk-greeter
           user-session=cinnamon
 
-  archlinux:
+  pacman:
     packages:
       - xorg-server
       - cinnamon
@@ -38,7 +38,7 @@ profiles:
           greeter-session=lightdm-gtk-greeter
           user-session=cinnamon
 
-  fedora:
+  dnf:
     packages:
       - xorg-x11-server-Xorg
       - cinnamon
@@ -56,7 +56,7 @@ profiles:
           greeter-session=lightdm-gtk-greeter
           user-session=cinnamon
 
-  opensuse:
+  zypper:
     packages:
       - xorg-x11-server
       - patterns-cinnamon-cinnamon

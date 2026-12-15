@@ -3,7 +3,7 @@ name: gnome-desktop
 description: GNOME desktop environment with essential apps and utilities
 
 profiles:
-  debian:
+  apt:
     packages:
       - gnome-core
       - gnome-shell-extension-dash-to-panel
@@ -13,7 +13,7 @@ profiles:
       - xdg-user-dirs
       - xdg-user-dirs-gtk
 
-  archlinux:
+  pacman:
     packages:
       - gnome-shell
       - nautilus
@@ -25,7 +25,7 @@ profiles:
       - xdg-user-dirs
       - xdg-user-dirs-gtk
 
-  fedora:
+  dnf:
     packages:
       - gnome-shell
       - nautilus
@@ -37,7 +37,7 @@ profiles:
       - xdg-user-dirs
       - xdg-user-dirs-gtk
 
-  opensuse:
+  zypper:
     packages:
       - patterns-gnome-gnome_basic
       - gnome-shell

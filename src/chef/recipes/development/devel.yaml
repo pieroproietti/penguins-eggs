@@ -8,7 +8,7 @@ include:
   - vscode.yaml
 
 profiles:
-  debian:
+  apt:
     packages:
       - jq
       - ripgrep
@@ -18,7 +18,7 @@ profiles:
           export GOPATH=$HOME/go
           export PATH=$PATH:$GOPATH/bin
 
-  archlinux:
+  pacman:
     packages:
       - jq
       - ripgrep
@@ -28,7 +28,7 @@ profiles:
           export GOPATH=$HOME/go
           export PATH=$PATH:$GOPATH/bin
 
-  fedora:
+  dnf:
     packages:
       - jq
       - ripgrep
@@ -38,7 +38,7 @@ profiles:
           export GOPATH=$HOME/go
           export PATH=$PATH:$GOPATH/bin
 
-  opensuse:
+  zypper:
     packages:
       - jq
       - ripgrep

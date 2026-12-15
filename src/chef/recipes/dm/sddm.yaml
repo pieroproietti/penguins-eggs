@@ -3,28 +3,28 @@ name: sddm
 description: Simple Desktop Display Manager (SDDM) service and configuration
 
 profiles:
-  debian:
+  apt:
     packages:
       - sddm
     default_target: graphical.target
     services:
       - sddm.service
 
-  archlinux:
+  pacman:
     packages:
       - sddm
     default_target: graphical.target
     services:
       - sddm.service
 
-  fedora:
+  dnf:
     packages:
       - sddm
     default_target: graphical.target
     services:
       - sddm.service
 
-  opensuse:
+  zypper:
     packages:
       - sddm
     default_target: graphical.target

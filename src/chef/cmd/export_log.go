@@ -9,10 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
-	"penguins-eggs/src/chef/pkg/distro"
 	"penguins-eggs/src/chef/pkg/utils"
+	"penguins-eggs/src/sys"
 
 	"github.com/spf13/cobra"
 )
@@ -32,7 +33,7 @@ var exportLogCmd = &cobra.Command{
 			RemoteName string
 		}{}
 
-		identity := distro.NewDistro().Identity()
+		identity := hostIdentity(sys.ReadOSRelease("/"))
 		technicalLog := "/var/log/chef/chef.log"
 		if identity != "" {
 			technicalLog = filepath.Join("/var/log/chef", fmt.Sprintf("chef-%s.log", identity))
@@ -140,4 +141,16 @@ func init() {
 	exportLogCmd.Flags().StringP("user", "u", "artisan", "Destination SSH user")
 	exportLogCmd.Flags().StringP("ip", "i", "192.168.1.2", "Destination IP address")
 	exportLogCmd.Flags().StringP("dir", "d", "/home/artisan", "Destination directory")
+}
+
+func hostIdentity(rel sys.OSRelease) string {
+	distroName := strings.ToLower(strings.ReplaceAll(rel.Get("ID"), " ", "-"))
+	codeName := strings.ToLower(strings.ReplaceAll(rel.CodenameOrVersion(), " ", "-"))
+	if codeName == "" {
+		return distroName
+	}
+	if distroName == "" {
+		return codeName
+	}
+	return distroName + "-" + codeName
 }

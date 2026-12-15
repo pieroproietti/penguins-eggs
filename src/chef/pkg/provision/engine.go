@@ -12,10 +12,10 @@ import (
 )
 
 type Plan struct {
-	Name   string
-	Family string
-	Init   string
-	Steps  []Step
+	Name       string
+	PkgManager string
+	Init       string
+	Steps      []Step
 }
 
 type Step struct {
@@ -56,7 +56,8 @@ func (r HostRunner) Run(ctx context.Context, args []string) error {
 }
 
 func (p Plan) Describe(w io.Writer) error {
-	if _, err := fmt.Fprintf(w, "%s (packages: %s, init: %s)\n", p.Name, p.Family, p.Init); err != nil {
+	pkgMgr := NormalizePkgManager(p.PkgManager)
+	if _, err := fmt.Fprintf(w, "%s (packages: %s, init: %s)\n", p.Name, pkgMgr, p.Init); err != nil {
 		return err
 	}
 	for _, s := range p.Steps {
@@ -75,7 +76,7 @@ func (p Plan) Describe(w io.Writer) error {
 		}
 		if s.Service != "" {
 			detail = "check/enable/verify " + s.Service + " (no start)"
-			if (p.Family == "opensuse" || p.Family == "archlinux") && isDisplayManagerService(s.Service) {
+			if p.Init == "systemd" && (pkgMgr == "zypper" || pkgMgr == "pacman") && isDisplayManagerService(s.Service) {
 				detail += " (replace display-manager alias)"
 			}
 		}
@@ -130,7 +131,7 @@ func (p Plan) Execute(ctx context.Context, r Runner, w io.Writer) error {
 }
 
 func (p Plan) installed(ctx context.Context, r Runner, pkg string) (bool, error) {
-	backend, err := packagesFor(p.Family)
+	backend, err := packagesFor(p.PkgManager)
 	if err != nil {
 		return false, err
 	}
@@ -158,7 +159,7 @@ func (p Plan) executeStep(ctx context.Context, r Runner, s Step) error {
 		if err != nil {
 			return err
 		}
-		backend, err := packagesFor(p.Family)
+		backend, err := packagesFor(p.PkgManager)
 		if err != nil {
 			return err
 		}
@@ -178,7 +179,7 @@ func (p Plan) executeStep(ctx context.Context, r Runner, s Step) error {
 		if len(missing) == 0 {
 			return nil
 		}
-		backend, err := packagesFor(p.Family)
+		backend, err := packagesFor(p.PkgManager)
 		if err != nil {
 			return err
 		}
@@ -203,6 +204,9 @@ func (p Plan) executeStep(ctx context.Context, r Runner, s Step) error {
 		return reconcileHostname(ctx, r, s.Hostname)
 	}
 	if s.DefaultTarget != "" {
+		if p.Init != "systemd" {
+			return nil
+		}
 		if _, err := initFor(p.Init); err != nil {
 			return nil
 		}
@@ -232,10 +236,11 @@ func (p Plan) executeStep(ctx context.Context, r Runner, s Step) error {
 		if err != nil {
 			return nil
 		}
+		pkgMgr := NormalizePkgManager(p.PkgManager)
 		check := backend.check(s.Service)
-		// openSUSE and Arch derivatives may retain another display-manager alias. Selecting
-		// a display manager must reconcile that alias even if it is already enabled.
-		replaceDisplayManager := (p.Family == "opensuse" || p.Family == "archlinux") && isDisplayManagerService(s.Service)
+		// zypper (openSUSE) and pacman (Arch/Manjaro) systems may retain another display-manager alias.
+		// Selecting a display manager must reconcile that alias even if it is already enabled.
+		replaceDisplayManager := p.Init == "systemd" && (pkgMgr == "zypper" || pkgMgr == "pacman") && isDisplayManagerService(s.Service)
 		aliasCheck := []string{"systemctl", "show", "--property=Id", "--value", "display-manager.service"}
 		aliasMatches := func() (bool, error) {
 			if !replaceDisplayManager {
@@ -245,7 +250,7 @@ func (p Plan) executeStep(ctx context.Context, r Runner, s Step) error {
 			return strings.TrimSpace(out) == s.Service, err
 		}
 		out, err := r.Output(ctx, check)
-		if err == nil && backend.isEnabled(out) {
+		if err == nil && backend.isEnabled(s.Service, out) {
 			matches, aliasErr := aliasMatches()
 			if aliasErr != nil {
 				return aliasErr
@@ -271,7 +276,7 @@ func (p Plan) executeStep(ctx context.Context, r Runner, s Step) error {
 		if err != nil {
 			return err
 		}
-		if !backend.isEnabled(out) {
+		if !backend.isEnabled(s.Service, out) {
 			return fmt.Errorf("service %s is not persistently enabled", s.Service)
 		}
 		matches, err := aliasMatches()

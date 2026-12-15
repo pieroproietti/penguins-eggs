@@ -3,7 +3,7 @@ name: xfce4-desktop
 description: Lightweight and fast XFCE4 desktop environment
 
 profiles:
-  debian:
+  apt:
     packages:
       - xserver-xorg
       - xfce4
@@ -20,7 +20,7 @@ profiles:
           greeter-session=lightdm-gtk-greeter
           user-session=xfce
 
-  archlinux:
+  pacman:
     packages:
       - xorg-server
       - xfce4-session
@@ -42,7 +42,7 @@ profiles:
           greeter-session=lightdm-gtk-greeter
           user-session=xfce
 
-  fedora:
+  dnf:
     packages:
       - xorg-x11-server-Xorg
       - xfce4-session
@@ -64,7 +64,7 @@ profiles:
           greeter-session=lightdm-gtk-greeter
           user-session=xfce
 
-  opensuse:
+  zypper:
     packages:
       - xorg-x11-server
       - xfce4-session

@@ -3,7 +3,7 @@ name: vscode
 description: Visual Studio Code code editor and official repository
 
 profiles:
-  debian:
+  apt:
     repositories:
       - path: /etc/apt/sources.list.d/vscode.sources
         content: |
@@ -34,11 +34,11 @@ profiles:
     packages:
       - code
 
-  archlinux:
+  pacman:
     packages:
       - code
 
-  fedora:
+  dnf:
     repositories:
       - path: /etc/yum.repos.d/vscode.repo
         content: |
@@ -51,7 +51,7 @@ profiles:
     packages:
       - code
 
-  opensuse:
+  zypper:
     repositories:
       - path: /etc/zypp/repos.d/vscode.repo
         content: |

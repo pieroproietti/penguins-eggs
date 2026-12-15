@@ -3,18 +3,18 @@ name: libreoffice
 description: LibreOffice full office productivity suite
 
 profiles:
-  debian:
+  apt:
     packages:
       - libreoffice
 
-  archlinux:
+  pacman:
     packages:
       - libreoffice-fresh
 
-  fedora:
+  dnf:
     packages:
       - libreoffice
 
-  opensuse:
+  zypper:
     packages:
       - libreoffice

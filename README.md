@@ -99,7 +99,7 @@ sudo ./eggs-setup          # or: sudo ./eggs-setup --usr-bin
 Once `eggs-setup` completes, three standalone, complementary tools are available:
 
 - **`eggs`** — **Remastering engine and system installer**: detects the distro profile (`eggs detect`), resolves missing host tools on demand, builds hybrid BIOS/UEFI Live ISOs (`eggs produce`, including `--clone` and LUKS2-encrypted `--crypted` modes), and installs the live system to disk via **Krill** (TUI/unattended) or **Calamares** (`eggs sysinstall`).
-- **`chef`** — **Declarative YAML provisioning**: configures and customizes a Linux system using declarative recipes (`chef cook`, with automatic catalog management in `~/.chef`, an interactive TUI selector, multi-distro package mappings, and `sysroot` overlays for desktop environments, window managers, *costumes*, and development stacks).
+- **`chef`** — **Declarative YAML provisioning**: configures and customizes a Linux system using declarative recipes (`chef cook`, with automatic catalog management in `~/.chef`, an interactive TUI selector, direct package-manager profiles (`apt`, `pacman`, `dnf`, `zypper`, `apk`), and `sysroot` overlays for desktop environments, window managers, *costumes*, and development stacks).
 - **`wizard`** — **Interactive terminal dashboard (TUI)**: single-screen guided frontend for `eggs produce`; displays the detected profile, configures ISO options with a real-time CLI command preview, handles `sudo`/`pkexec` elevation, and streams live build logs.
 
 ---
@@ -135,8 +135,7 @@ Once `eggs-setup` completes, three standalone, complementary tools are available
     │   ├── cmd/                     # Cobra CLI commands (`cook`, `export`, `completion`, `version`, `gen-docs`)
     │   ├── pkg/
     │   │   ├── chef/                # Recipe catalog resolution and Git repo clone/pull (`~/.chef`)
-    │   │   ├── distro/              # Distro family detection via `sys.ReadOSRelease`
-    │   │   ├── provision/           # YAML model, step planner, package backend, and `sysroot` sync
+    │   │   ├── provision/           # YAML model, step planner, package/init backends (`apt`, `pacman`, `dnf`, `zypper`, `apk`), and `sysroot` sync
     │   │   ├── tui/                 # Interactive Bubble Tea recipe selector
     │   │   └── utils/               # Command runner and structured logging
     │   └── recipes/                 # YAML recipes and sysroot overlays (base, costumes, de, dm, development, ...)

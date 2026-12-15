@@ -3,18 +3,18 @@ name: gimp
 description: GNU Image Manipulation Program (GIMP) image editor
 
 profiles:
-  debian:
+  apt:
     packages:
       - gimp
 
-  archlinux:
+  pacman:
     packages:
       - gimp
 
-  fedora:
+  dnf:
     packages:
       - gimp
 
-  opensuse:
+  zypper:
     packages:
       - gimp

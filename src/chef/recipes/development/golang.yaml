@@ -3,14 +3,14 @@ name: golang
 description: Go programming language compiler and toolchain
 
 profiles:
-  debian:
+  apt:
     packages:
       - golang-go
       - build-essential
       - gdb
       - git
 
-  archlinux:
+  pacman:
     packages:
       - go
       - gcc
@@ -18,7 +18,7 @@ profiles:
       - gdb
       - git
 
-  fedora:
+  dnf:
     packages:
       - golang
       - gcc
@@ -26,7 +26,7 @@ profiles:
       - gdb
       - git
 
-  opensuse:
+  zypper:
     packages:
       - go
       - gcc

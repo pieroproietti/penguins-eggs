@@ -3,28 +3,28 @@ name: gdm
 description: GNOME Display Manager service and configuration
 
 profiles:
-  debian:
+  apt:
     packages:
       - gdm3
     default_target: graphical.target
     services:
       - gdm3.service
 
-  archlinux:
+  pacman:
     packages:
       - gdm
     default_target: graphical.target
     services:
       - gdm.service
 
-  fedora:
+  dnf:
     packages:
       - gdm
     default_target: graphical.target
     services:
       - gdm.service
 
-  opensuse:
+  zypper:
     packages:
       - gdm
     default_target: graphical.target

@@ -3,18 +3,18 @@ name: vlc
 description: VLC media player for audio and video playback
 
 profiles:
-  debian:
+  apt:
     packages:
       - vlc
 
-  archlinux:
+  pacman:
     packages:
       - vlc
 
-  fedora:
+  dnf:
     packages:
       - vlc
 
-  opensuse:
+  zypper:
     packages:
       - vlc

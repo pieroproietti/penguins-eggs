@@ -11,22 +11,22 @@ include:
 sysroot: sysroot
 
 profiles:
-  debian:
+  apt:
     packages:
       - xfce4-whiskermenu-plugin
       - xfce4-pulseaudio-plugin
 
-  archlinux:
+  pacman:
     packages:
       - xfce4-whiskermenu-plugin
       - xfce4-pulseaudio-plugin
 
-  fedora:
+  dnf:
     packages:
       - xfce4-whiskermenu-plugin
       - xfce4-pulseaudio-plugin
 
-  opensuse:
+  zypper:
     packages:
       - xfce4-whiskermenu-plugin
       - xfce4-pulseaudio-plugin

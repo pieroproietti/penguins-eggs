@@ -6,7 +6,46 @@ import (
 	"strings"
 )
 
-// Package and init adapters are independent: the distro family selects only
+// NormalizePkgManager maps canonical package manager names and legacy distribution
+// family aliases to the canonical package manager identifier ("apt", "pacman", "dnf", "zypper", "apk").
+func NormalizePkgManager(name string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "apt", "debian", "ubuntu", "devuan", "openkylin":
+		return "apt"
+	case "pacman", "arch", "archlinux", "manjaro":
+		return "pacman"
+	case "dnf", "fedora", "rhel", "openeuler":
+		return "dnf"
+	case "zypper", "opensuse", "suse":
+		return "zypper"
+	case "apk", "alpine":
+		return "apk"
+	default:
+		return strings.ToLower(strings.TrimSpace(name))
+	}
+}
+
+// canonicalProfileKey normalizes a recipe profile key (including optional ":init" or "/init"
+// subprofile suffixes) from legacy distro family names to canonical package manager names.
+func canonicalProfileKey(key string) (pkgMgr string, initName string, wasLegacy bool) {
+	trimmed := strings.TrimSpace(key)
+	base := trimmed
+	if idx := strings.IndexAny(trimmed, ":/"); idx != -1 {
+		base = trimmed[:idx]
+		initName = strings.TrimSpace(trimmed[idx+1:])
+	}
+	norm := NormalizePkgManager(base)
+	return norm, initName, norm != strings.ToLower(strings.TrimSpace(base))
+}
+
+func formatProfileKey(pkgMgr, initName string) string {
+	if initName == "" {
+		return pkgMgr
+	}
+	return pkgMgr + ":" + initName
+}
+
+// Package and init adapters are independent: the detected package manager selects
 // package operations, while the running init selects service operations.
 type packageBackend interface {
 	prepare() []string
@@ -18,18 +57,20 @@ type packageBackend interface {
 	validateRepository(File) error
 }
 
-func packagesFor(family string) (packageBackend, error) {
-	switch family {
-	case "debian":
+func packagesFor(pkgMgr string) (packageBackend, error) {
+	switch NormalizePkgManager(pkgMgr) {
+	case "apt":
 		return aptBackend{}, nil
-	case "archlinux":
+	case "pacman":
 		return pacmanBackend{}, nil
-	case "fedora":
+	case "dnf":
 		return dnfBackend{}, nil
-	case "opensuse":
+	case "zypper":
 		return zypperBackend{}, nil
+	case "apk":
+		return apkBackend{}, nil
 	default:
-		return nil, fmt.Errorf("unsupported package backend %q", family)
+		return nil, fmt.Errorf("unsupported package backend %q", pkgMgr)
 	}
 }
 
@@ -154,17 +195,59 @@ func (zypperBackend) validateRepository(f File) error {
 	return nil
 }
 
+type apkBackend struct{}
+
+func (apkBackend) prepare() []string                { return []string{"apk", "update"} }
+func (apkBackend) availability(pkg string) []string { return []string{"apk", "policy", pkg} }
+func (apkBackend) validateAvailability(out string) error {
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "    ") {
+			src := strings.TrimSpace(line)
+			if src != "" &&
+				src != "lib/apk/db/installed" &&
+				src != "/lib/apk/db/installed" &&
+				src != "etc/apk/world" &&
+				src != "/etc/apk/world" {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("no install candidate in configured repositories")
+}
+func (apkBackend) installed(pkg string) []string {
+	return []string{"apk", "info", "-e", pkg}
+}
+func (apkBackend) isInstalled(out string) bool { return strings.TrimSpace(out) != "" }
+func (apkBackend) install(pkgs []string) []string {
+	return append([]string{"apk", "add", "--"}, pkgs...)
+}
+func (apkBackend) validateRepository(f File) error {
+	if f.Path == "/etc/apk/repositories" {
+		return nil
+	}
+	if strings.HasPrefix(f.Path, "/etc/apk/repositories.d/") &&
+		!strings.Contains(strings.TrimPrefix(f.Path, "/etc/apk/repositories.d/"), "/") &&
+		strings.HasSuffix(f.Path, ".list") {
+		return nil
+	}
+	return fmt.Errorf("unsupported APK repository file %q", f.Path)
+}
+
 type initBackend interface {
 	check(string) []string
 	enable(string) []string
-	isEnabled(string) bool
+	isEnabled(service, out string) bool
 }
 
 func initFor(name string) (initBackend, error) {
-	if name == "systemd" {
+	switch name {
+	case "systemd":
 		return systemdBackend{}, nil
+	case "openrc":
+		return openrcBackend{}, nil
+	default:
+		return nil, fmt.Errorf("unsupported init backend %q", name)
 	}
-	return nil, fmt.Errorf("unsupported init backend %q", name)
 }
 
 type systemdBackend struct{}
@@ -175,4 +258,22 @@ func (systemdBackend) check(service string) []string {
 func (systemdBackend) enable(service string) []string {
 	return []string{"systemctl", "enable", service}
 }
-func (systemdBackend) isEnabled(out string) bool { return strings.TrimSpace(out) == "enabled" }
+func (systemdBackend) isEnabled(_, out string) bool { return strings.TrimSpace(out) == "enabled" }
+
+type openrcBackend struct{}
+
+func (openrcBackend) check(_ string) []string {
+	return []string{"rc-update", "show", "default"}
+}
+func (openrcBackend) enable(service string) []string {
+	return []string{"rc-update", "add", service, "default"}
+}
+func (openrcBackend) isEnabled(service, out string) bool {
+	for _, line := range strings.Split(out, "\n") {
+		parts := strings.SplitN(line, "|", 2)
+		if len(parts) == 2 && strings.TrimSpace(parts[0]) == service {
+			return true
+		}
+	}
+	return false
+}

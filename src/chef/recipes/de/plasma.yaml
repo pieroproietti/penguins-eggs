@@ -3,7 +3,7 @@ name: plasma-desktop
 description: KDE Plasma desktop environment and core applications
 
 profiles:
-  debian:
+  apt:
     packages:
       - xserver-xorg
       - kde-plasma-desktop
@@ -21,7 +21,7 @@ profiles:
           [Theme]
           Current=breeze
 
-  archlinux:
+  pacman:
     packages:
       - xorg-server
       - plasma-desktop
@@ -40,7 +40,7 @@ profiles:
           [Theme]
           Current=breeze
 
-  fedora:
+  dnf:
     packages:
       - plasma-desktop
       - plasma-workspace
@@ -59,7 +59,7 @@ profiles:
           [Theme]
           Current=breeze
 
-  opensuse:
+  zypper:
     packages:
       - xorg-x11-server
       - plasma6-session
