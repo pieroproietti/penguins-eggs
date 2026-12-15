@@ -117,6 +117,7 @@ Once `eggs-setup` completes, three standalone, complementary tools are available
 │   ├── STEP3.md                     # Stage 3 architecture: produce pipeline, users/$6$, bootloaders, Debian boot (src/ovary)
 │   └── STEP4.md                     # Stage 4 architecture: multi-distro, LUKS2, krill/Calamares/SELinux, static suite
 ├── build.sh                         # Multi-arch release build and local eggs-setup installation
+├── CHANGELOG.md                     # Project release history and architectural milestones
 ├── go.mod
 ├── LICENSE
 ├── Makefile                         # Static builds (eggs, chef, wizard) and self-contained eggs-setup packaging
