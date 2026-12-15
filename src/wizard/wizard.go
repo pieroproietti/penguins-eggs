@@ -38,6 +38,14 @@ type SystemStatus struct {
 	HasDisplay    bool   `json:"has_display"`
 	AutoISOPrefix string `json:"auto_iso_prefix"`
 	IsLive        bool   `json:"is_live"`
+	SquashfsZstd  *bool  `json:"squashfs_zstd,omitempty"`
+}
+
+func (s SystemStatus) defaultCompression() string {
+	if s.SquashfsZstd != nil && !*s.SquashfsZstd {
+		return "xz"
+	}
+	return "zstd"
 }
 
 // EnvironmentLabel returns "Desktop" or "CLI" based on `eggs detect --json` results.
@@ -274,6 +282,7 @@ func ProbeSystemStatus(eggsOverride string) SystemStatus {
 				st.HasDisplay = parsed.HasDisplay
 				st.AutoISOPrefix = parsed.AutoISOPrefix
 				st.IsLive = parsed.IsLive
+				st.SquashfsZstd = parsed.SquashfsZstd
 				return st
 			}
 		}
@@ -284,8 +293,9 @@ func ProbeSystemStatus(eggsOverride string) SystemStatus {
 
 // ProbeEggsConfig reads current operational defaults via `eggs config --json` (or `--show` fallback).
 func ProbeEggsConfig(sys SystemStatus) EggsConfig {
+	defAlgo := sys.defaultCompression()
 	cfg := EggsConfig{
-		CompressionAlgo: "zstd",
+		CompressionAlgo: defAlgo,
 		AutoISOPrefix:   sys.AutoISOPrefix,
 	}
 	if !sys.EggsFound {
@@ -295,8 +305,8 @@ func ProbeEggsConfig(sys SystemStatus) EggsConfig {
 	if out, err := exec.Command(sys.EggsPath, "config", "--json").Output(); err == nil {
 		var parsed EggsConfig
 		if json.Unmarshal(out, &parsed) == nil {
-			if parsed.CompressionAlgo == "" {
-				parsed.CompressionAlgo = "zstd"
+			if parsed.CompressionAlgo == "" || (parsed.CompressionAlgo == "zstd" && defAlgo == "xz") {
+				parsed.CompressionAlgo = defAlgo
 			}
 			if parsed.AutoISOPrefix == "" {
 				parsed.AutoISOPrefix = sys.AutoISOPrefix
@@ -307,6 +317,9 @@ func ProbeEggsConfig(sys SystemStatus) EggsConfig {
 
 	if out, err := exec.Command(sys.EggsPath, "config", "--show").Output(); err == nil {
 		parseConfigShowFallback(string(out), &cfg)
+		if cfg.CompressionAlgo == "zstd" && defAlgo == "xz" {
+			cfg.CompressionAlgo = "xz"
+		}
 	}
 	return cfg
 }

@@ -122,7 +122,7 @@ func runConfig(args []string) int {
 		return 2
 	}
 
-	cfg := config.Load(krill.HasCalamaresBinary())
+	cfg := config.LoadWithCompression(krill.HasCalamaresBinary(), sys.RecommendedSquashfsCompression("/"))
 
 	if len(setPairs) > 0 {
 		if err := applyConfigSetPairs(&cfg, setPairs); err != nil {

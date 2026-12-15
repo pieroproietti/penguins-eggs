@@ -29,15 +29,24 @@ type Settings struct {
 
 // DefaultSettings returns default values when custom.yaml does not exist or omits fields.
 func DefaultSettings(calamaresInstalled bool) Settings {
+	return DefaultSettingsWithCompression(calamaresInstalled, "zstd")
+}
+
+// DefaultSettingsWithCompression returns default values using defaultAlgo (or "zstd" if empty)
+// when custom.yaml does not exist or omits the compression algorithm.
+func DefaultSettingsWithCompression(calamaresInstalled bool, defaultAlgo string) Settings {
 	installer := "krill"
 	if calamaresInstalled {
 		installer = "calamares"
+	}
+	if defaultAlgo == "" {
+		defaultAlgo = "zstd"
 	}
 	return Settings{
 		WorkDir:          "/home/eggs",
 		User:             "live",
 		Password:         "evolution",
-		CompressionAlgo:  "zstd",
+		CompressionAlgo:  defaultAlgo,
 		CompressionLevel: 3,
 		ISOPrefix:        "",
 		Installer:        installer,
@@ -47,13 +56,25 @@ func DefaultSettings(calamaresInstalled bool) Settings {
 
 // Load loads /etc/penguins-eggs.d/custom.yaml while applying default values.
 func Load(calamaresInstalled bool) Settings {
-	s, _ := LoadFrom(CustomYAMLPath, calamaresInstalled)
+	return LoadWithCompression(calamaresInstalled, "zstd")
+}
+
+// LoadWithCompression loads /etc/penguins-eggs.d/custom.yaml using defaultAlgo when no
+// explicit compression algorithm is configured on disk.
+func LoadWithCompression(calamaresInstalled bool, defaultAlgo string) Settings {
+	s, _ := LoadFromWithCompression(CustomYAMLPath, calamaresInstalled, defaultAlgo)
 	return s
 }
 
 // LoadFrom reads a custom.yaml file without external YAML dependencies.
 func LoadFrom(path string, calamaresInstalled bool) (Settings, error) {
-	s := DefaultSettings(calamaresInstalled)
+	return LoadFromWithCompression(path, calamaresInstalled, "zstd")
+}
+
+// LoadFromWithCompression reads a custom.yaml file without external YAML dependencies,
+// falling back to defaultAlgo when the file is absent or omits the compression algorithm.
+func LoadFromWithCompression(path string, calamaresInstalled bool, defaultAlgo string) (Settings, error) {
+	s := DefaultSettingsWithCompression(calamaresInstalled, defaultAlgo)
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return s, err

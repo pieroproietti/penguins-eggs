@@ -24,7 +24,8 @@ func runProduce(args []string) int {
 		fs.PrintDefaults()
 	}
 
-	cfg := config.Load(krill.HasCalamaresBinary())
+	recAlgo := sys.RecommendedSquashfsCompression("/")
+	cfg := config.LoadWithCompression(krill.HasCalamaresBinary(), recAlgo)
 	defWork := cfg.WorkDir
 	if defWork == "" {
 		defWork = defaultWorkDir
@@ -32,7 +33,7 @@ func runProduce(args []string) int {
 	defPrefix := cfg.ISOPrefix
 	defAlgo := cfg.CompressionAlgo
 	if defAlgo == "" {
-		defAlgo = "zstd"
+		defAlgo = recAlgo
 	}
 	defUser := cfg.User
 	if defUser == "" {
@@ -133,7 +134,7 @@ func runPrerequisites(args []string) int {
 		fmt.Println("Usage:")
 		fmt.Println("  eggs prerequisites [options]")
 		fmt.Println("\nCheck system packages required for 'produce' (squashfs-tools, xorriso,")
-		fmt.Println("dosfstools, mtools, git, live initramfs hooks, BIOS/UEFI bootloaders) and offer to install them.")
+		fmt.Println("dosfstools, mtools, git, rsync, live initramfs hooks, BIOS/UEFI bootloaders) and offer to install them.")
 		fmt.Println("\nOptions:")
 		fs.PrintDefaults()
 	}

@@ -1,6 +1,9 @@
 package sys
 
 import (
+	"bufio"
+	"bytes"
+	"compress/gzip"
 	"crypto/rand"
 	"crypto/sha512"
 	"fmt"
@@ -105,8 +108,29 @@ func CopyFileStreaming(src, dst string) error {
 
 // KernelInfo describes the kernel detected in the target filesystem.
 type KernelInfo struct {
-	Version     string // e.g., "6.12.57+deb13-amd64"
-	VmlinuzPath string // Full path to the kernel image (vmlinuz)
+	Version           string // e.g., "6.12.57+deb13-amd64"
+	VmlinuzPath       string // Full path to the kernel image (vmlinuz)
+	SquashfsZstd      bool   // True if the kernel supports SquashFS zstd decompression (defaults to true when undetermined)
+	SquashfsZstdKnown bool   // True if SquashFS zstd support was explicitly verified from kernel config, module, or kallsyms
+}
+
+// RecommendedCompression returns "zstd" when the kernel supports SquashFS zstd decompression,
+// or "xz" when zstd is not supported by the kernel's SquashFS driver.
+func (k *KernelInfo) RecommendedCompression() string {
+	if k != nil && !k.SquashfsZstd {
+		return "xz"
+	}
+	return "zstd"
+}
+
+// RecommendedSquashfsCompression inspects the target root's active/latest kernel and returns
+// "zstd" if SquashFS zstd is supported (or undetermined), falling back to "xz" otherwise.
+func RecommendedSquashfsCompression(rootDir string) string {
+	k, err := DetectKernel(rootDir)
+	if err != nil {
+		return "zstd"
+	}
+	return k.RecommendedCompression()
 }
 
 // DetectKernel locates the kernel version and its corresponding vmlinuz file inside rootDir.
@@ -135,10 +159,209 @@ func DetectKernel(rootDir string) (*KernelInfo, error) {
 		return nil, err
 	}
 
+	zstdSupported, zstdKnown := DetectKernelSquashfsZstd(rootDir, kver)
+
 	return &KernelInfo{
-		Version:     kver,
-		VmlinuzPath: vmlinuz,
+		Version:           kver,
+		VmlinuzPath:       vmlinuz,
+		SquashfsZstd:      zstdSupported,
+		SquashfsZstdKnown: zstdKnown,
 	}, nil
+}
+
+// DetectKernelSquashfsZstd determines whether kernel version kver in rootDir has
+// CONFIG_SQUASHFS_ZSTD enabled. It checks kernel config files (/boot/config-*,
+// /usr/lib/modules/<kver>/config, /proc/config.gz), the squashfs.ko* module ELF symbols,
+// and /proc/kallsyms for built-in SquashFS. When undetermined (e.g., synthetic test roots
+// without kernel config or module binaries), it returns (true, false).
+func DetectKernelSquashfsZstd(rootDir, kver string) (supported bool, known bool) {
+	if rootDir == "" {
+		rootDir = "/"
+	}
+	cleanRoot := filepath.Clean(rootDir)
+	isRunningHostKernel := cleanRoot == "/" && kver != "" && kver == unameRelease()
+
+	// 1. Check kernel configuration files on disk (and /proc/config.gz for the active host kernel)
+	configCandidates := []string{
+		filepath.Join(rootDir, "boot", "config-"+kver),
+		filepath.Join(rootDir, "boot", "config-"+kver+".gz"),
+		filepath.Join(rootDir, "usr/lib/modules", kver, "config"),
+		filepath.Join(rootDir, "lib/modules", kver, "config"),
+		filepath.Join(rootDir, "usr/lib/modules", kver, "build", ".config"),
+		filepath.Join(rootDir, "lib/modules", kver, "build", ".config"),
+	}
+	if dash := strings.LastIndexByte(kver, '-'); dash > 0 && dash+1 < len(kver) {
+		flavor := kver[dash+1:]
+		configCandidates = append(configCandidates,
+			filepath.Join(rootDir, "boot", "config-"+flavor),
+			filepath.Join(rootDir, "boot", "config-"+flavor+".gz"),
+		)
+	}
+	if isRunningHostKernel {
+		configCandidates = append(configCandidates, "/proc/config.gz")
+	}
+
+	for _, cfgPath := range configCandidates {
+		if sup, ok := readKernelConfigSquashfsZstd(cfgPath); ok {
+			return sup, true
+		}
+	}
+
+	// 2. Inspect squashfs.ko* module binary symbols (covers distros like Arch without /boot/config-*)
+	for _, base := range []string{"usr/lib/modules", "lib/modules"} {
+		sqDir := filepath.Join(rootDir, base, kver, "kernel", "fs", "squashfs")
+		for _, modName := range []string{"squashfs.ko", "squashfs.ko.gz", "squashfs.ko.xz", "squashfs.ko.zst"} {
+			if sup, ok := inspectSquashfsModuleZstd(filepath.Join(sqDir, modName)); ok {
+				return sup, true
+			}
+		}
+	}
+
+	// 3. Fallback to /proc/kallsyms when inspecting the running host kernel with built-in SquashFS
+	if isRunningHostKernel {
+		if sup, ok := readKallsymsSquashfsZstd("/proc/kallsyms"); ok {
+			return sup, true
+		}
+	}
+
+	return true, false
+}
+
+func readKernelConfigSquashfsZstd(path string) (supported bool, known bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, false
+	}
+	defer f.Close()
+
+	if st, sErr := f.Stat(); sErr != nil || st.IsDir() {
+		return false, false
+	}
+
+	var r io.Reader = f
+	if strings.HasSuffix(path, ".gz") {
+		gz, gzErr := gzip.NewReader(f)
+		if gzErr != nil {
+			return false, false
+		}
+		defer gz.Close()
+		r = gz
+	}
+
+	return parseKernelConfigSquashfsZstd(r)
+}
+
+func parseKernelConfigSquashfsZstd(r io.Reader) (supported bool, known bool) {
+	scanner := bufio.NewScanner(r)
+	hasConfigMarkers := false
+	configLines := 0
+
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		switch line {
+		case "CONFIG_SQUASHFS_ZSTD=y", "CONFIG_SQUASHFS_ZSTD=m":
+			return true, true
+		case "# CONFIG_SQUASHFS_ZSTD is not set", "CONFIG_SQUASHFS_ZSTD=n":
+			return false, true
+		}
+		if strings.HasPrefix(line, "CONFIG_SQUASHFS=") || line == "# CONFIG_SQUASHFS is not set" {
+			hasConfigMarkers = true
+		}
+		if strings.HasPrefix(line, "CONFIG_") || strings.HasPrefix(line, "# CONFIG_") {
+			configLines++
+			if configLines >= 10 {
+				hasConfigMarkers = true
+			}
+		}
+	}
+
+	if scanner.Err() == nil && hasConfigMarkers {
+		return false, true
+	}
+	return false, false
+}
+
+func inspectSquashfsModuleZstd(modPath string) (supported bool, known bool) {
+	if !RegularFileExists(modPath) {
+		return false, false
+	}
+
+	var (
+		raw []byte
+		err error
+	)
+	switch {
+	case strings.HasSuffix(modPath, ".ko"):
+		raw, err = os.ReadFile(modPath)
+	case strings.HasSuffix(modPath, ".ko.gz"):
+		var f *os.File
+		f, err = os.Open(modPath)
+		if err != nil {
+			return false, false
+		}
+		defer f.Close()
+		gz, gzErr := gzip.NewReader(f)
+		if gzErr != nil {
+			return false, false
+		}
+		defer gz.Close()
+		raw, err = io.ReadAll(gz)
+	case strings.HasSuffix(modPath, ".ko.xz"):
+		xzBin, lookErr := exec.LookPath("xz")
+		if lookErr != nil {
+			return false, false
+		}
+		raw, err = exec.Command(xzBin, "-dc", modPath).Output()
+	case strings.HasSuffix(modPath, ".ko.zst"):
+		if zstdBin, lookErr := exec.LookPath("zstd"); lookErr == nil {
+			raw, err = exec.Command(zstdBin, "-dc", modPath).Output()
+		} else if unzstdBin, lookErr2 := exec.LookPath("unzstd"); lookErr2 == nil {
+			raw, err = exec.Command(unzstdBin, "-c", modPath).Output()
+		} else {
+			return false, false
+		}
+	default:
+		return false, false
+	}
+
+	if err != nil || len(raw) < 4 || !bytes.HasPrefix(raw, []byte("\x7fELF")) || !bytes.Contains(raw, []byte("squashfs")) {
+		return false, false
+	}
+	if bytes.Contains(raw, []byte("zstd_init_dstream")) || bytes.Contains(raw, []byte("squashfs_zstd")) {
+		return true, true
+	}
+	return false, true
+}
+
+func readKallsymsSquashfsZstd(path string) (supported bool, known bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, false
+	}
+	defer f.Close()
+
+	hasSquashfs := false
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) < 3 {
+			continue
+		}
+		sym := fields[2]
+		if sym == "squashfs_zstd_comp_ops" {
+			return true, true
+		}
+		if len(fields) >= 4 && fields[3] == "[squashfs]" && strings.Contains(sym, "zstd") {
+			return true, true
+		}
+		if sym == "init_squashfs_fs" || sym == "squashfs_fill_super" {
+			hasSquashfs = true
+		}
+	}
+	if scanner.Err() == nil && hasSquashfs {
+		return false, true
+	}
+	return false, false
 }
 
 func unameRelease() string {

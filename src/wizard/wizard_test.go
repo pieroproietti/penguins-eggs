@@ -326,3 +326,31 @@ func writeFakeScript(t *testing.T, dir, name, content string) string {
 	}
 	return p
 }
+
+func TestWizardFallbackToXZWhenKernelLacksSquashfsZstd(t *testing.T) {
+	tmpBin := t.TempDir()
+	fakeEggs := writeFakeScript(t, tmpBin, "eggs", `#!/bin/sh
+case "$1 $2" in
+  "detect --json")
+    printf '%s\n' '{"distro":"openEuler 24.03 (LTS-SP1)","arch":"amd64","squashfs_zstd":false,"recommended_compression":"xz"}'
+    ;;
+  "config --json")
+    printf '%s\n' '{"compression_algo":"zstd","anonymous":false}'
+    ;;
+esac
+`)
+
+	t.Setenv("PATH", tmpBin)
+
+	m := NewModel(Options{
+		AppVersion: "v-test",
+		EggsBin:    fakeEggs,
+	})
+	if produceCompressions[m.compIdx].Algo != "xz" {
+		t.Fatalf("expected wizard to select xz when squashfs_zstd=false, got %q", produceCompressions[m.compIdx].Algo)
+	}
+	rendered := m.View()
+	if !strings.Contains(rendered, "eggs produce --compression xz -y") {
+		t.Fatalf("expected preview command to use --compression xz:\n%s", rendered)
+	}
+}

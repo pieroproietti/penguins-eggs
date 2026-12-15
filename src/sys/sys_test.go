@@ -1,6 +1,8 @@
 package sys
 
 import (
+	"bytes"
+	"compress/gzip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -165,6 +167,115 @@ func TestDetectKernelSimulated(t *testing.T) {
 	}
 	if alpInfo.Version != alpKver || alpInfo.VmlinuzPath != vmlinuzLts {
 		t.Errorf("DetectKernel(alpine) = %+v, expected version=%s path=%s", alpInfo, alpKver, vmlinuzLts)
+	}
+	if !alpInfo.SquashfsZstd || alpInfo.SquashfsZstdKnown || alpInfo.RecommendedCompression() != "zstd" {
+		t.Errorf("DetectKernel(synthetic without config) should default to SquashfsZstd=true, known=false: %+v", alpInfo)
+	}
+}
+
+func TestDetectKernelSquashfsZstd(t *testing.T) {
+	// 1. Kernel with CONFIG_SQUASHFS_ZSTD=y in /boot/config-<kver>
+	zstdRoot := t.TempDir()
+	kver := "6.12.57+deb13-amd64"
+	if err := os.MkdirAll(filepath.Join(zstdRoot, "lib/modules", kver), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(zstdRoot, "boot"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(zstdRoot, "boot", "vmlinuz-"+kver), []byte("vmlinuz"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(zstdRoot, "boot", "config-"+kver), []byte("CONFIG_SQUASHFS=m\nCONFIG_SQUASHFS_XZ=y\nCONFIG_SQUASHFS_ZSTD=y\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := DetectKernel(zstdRoot)
+	if err != nil {
+		t.Fatalf("DetectKernel(zstdRoot) failed: %v", err)
+	}
+	if !info.SquashfsZstd || !info.SquashfsZstdKnown || info.RecommendedCompression() != "zstd" {
+		t.Fatalf("expected SquashfsZstd=true known=true zstd, got %+v", info)
+	}
+	if got := RecommendedSquashfsCompression(zstdRoot); got != "zstd" {
+		t.Fatalf("RecommendedSquashfsCompression(zstdRoot) = %q, expected zstd", got)
+	}
+
+	// 2. Kernel without CONFIG_SQUASHFS_ZSTD (e.g. openEuler: # CONFIG_SQUASHFS_ZSTD is not set)
+	noZstdRoot := t.TempDir()
+	oeKver := "6.6.0-72.0.0.76.oe2403sp1.x86_64"
+	if err := os.MkdirAll(filepath.Join(noZstdRoot, "usr/lib/modules", oeKver), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(noZstdRoot, "boot"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(noZstdRoot, "boot", "vmlinuz-"+oeKver), []byte("vmlinuz"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(noZstdRoot, "boot", "config-"+oeKver), []byte("CONFIG_SQUASHFS=m\nCONFIG_SQUASHFS_XZ=y\n# CONFIG_SQUASHFS_ZSTD is not set\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	oeInfo, err := DetectKernel(noZstdRoot)
+	if err != nil {
+		t.Fatalf("DetectKernel(noZstdRoot) failed: %v", err)
+	}
+	if oeInfo.SquashfsZstd || !oeInfo.SquashfsZstdKnown || oeInfo.RecommendedCompression() != "xz" {
+		t.Fatalf("expected SquashfsZstd=false known=true xz, got %+v", oeInfo)
+	}
+	if got := RecommendedSquashfsCompression(noZstdRoot); got != "xz" {
+		t.Fatalf("RecommendedSquashfsCompression(noZstdRoot) = %q, expected xz", got)
+	}
+
+	// 3. Gzipped flavor config (/boot/config-lts.gz) where CONFIG_SQUASHFS=m is set without CONFIG_SQUASHFS_ZSTD
+	gzRoot := t.TempDir()
+	alpKver := "6.12.13-0-lts"
+	if err := os.MkdirAll(filepath.Join(gzRoot, "lib/modules", alpKver), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(gzRoot, "boot"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gzRoot, "boot", "vmlinuz-lts"), []byte("vmlinuz"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var gzBuf bytes.Buffer
+	gw := gzip.NewWriter(&gzBuf)
+	_, _ = gw.Write([]byte("CONFIG_SQUASHFS=m\nCONFIG_SQUASHFS_ZLIB=y\nCONFIG_SQUASHFS_XZ=y\n"))
+	_ = gw.Close()
+	if err := os.WriteFile(filepath.Join(gzRoot, "boot", "config-lts.gz"), gzBuf.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+	gzInfo, err := DetectKernel(gzRoot)
+	if err != nil {
+		t.Fatalf("DetectKernel(gzRoot) failed: %v", err)
+	}
+	if gzInfo.SquashfsZstd || !gzInfo.SquashfsZstdKnown || gzInfo.RecommendedCompression() != "xz" {
+		t.Fatalf("expected gzipped config without zstd to fallback to xz, got %+v", gzInfo)
+	}
+
+	// 4. Fallback to squashfs.ko ELF inspection when no /boot/config-* exists (Arch-style layout)
+	modRoot := t.TempDir()
+	archKver := "6.12.4-arch1-1"
+	sqModDir := filepath.Join(modRoot, "usr/lib/modules", archKver, "kernel", "fs", "squashfs")
+	if err := os.MkdirAll(sqModDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modRoot, "usr/lib/modules", archKver, "vmlinuz"), []byte("vmlinuz"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sqModDir, "squashfs.ko"), []byte("\x7fELF\x00squashfs_xz_uncompress\x00"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if sup, known := DetectKernelSquashfsZstd(modRoot, archKver); sup || !known {
+		t.Fatalf("expected squashfs.ko without zstd symbols to report (false, true), got (%v, %v)", sup, known)
+	}
+	if err := os.WriteFile(filepath.Join(sqModDir, "squashfs.ko"), []byte("\x7fELF\x00squashfs\x00zstd_init_dstream\x00"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if sup, known := DetectKernelSquashfsZstd(modRoot, archKver); !sup || !known {
+		t.Fatalf("expected squashfs.ko with zstd_init_dstream to report (true, true), got (%v, %v)", sup, known)
 	}
 }
 

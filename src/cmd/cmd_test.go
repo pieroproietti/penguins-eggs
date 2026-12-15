@@ -144,6 +144,50 @@ func TestDispatchDetectOnSimulatedRoots(t *testing.T) {
 	if code := dispatch([]string{garudaRoot}); code != 0 {
 		t.Fatalf("dispatch(garudaRoot) = %d, expected 0", code)
 	}
+
+	// Simulated root with a kernel lacking CONFIG_SQUASHFS_ZSTD must report squashfs_zstd=false and recommended_compression=xz
+	noZstdRoot := t.TempDir()
+	kver := "6.6.0-openeuler"
+	for rel, content := range map[string]string{
+		"etc/os-release":                         "ID=openEuler\nPRETTY_NAME=\"openEuler 24.03\"\n",
+		"usr/bin/dnf":                            "#!/bin/sh\n",
+		"usr/bin/dracut":                         "#!/bin/sh\n",
+		"usr/lib/dracut/modules.d/90dmsquash-live/module-setup.sh": "#!/bin/sh\n",
+		"usr/lib/modules/" + kver + "/modules.dep":                 "",
+		"boot/vmlinuz-" + kver:                                     "vmlinuz",
+		"boot/config-" + kver:                                      "CONFIG_SQUASHFS=m\nCONFIG_SQUASHFS_XZ=y\n# CONFIG_SQUASHFS_ZSTD is not set\n",
+	} {
+		full := filepath.Join(noZstdRoot, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	origStdout := os.Stdout
+	rPipe, wPipe, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = wPipe
+	code := dispatch([]string{"detect", "--json", "--root", noZstdRoot})
+	_ = wPipe.Close()
+	os.Stdout = origStdout
+	var outBuf bytes.Buffer
+	_, _ = io.Copy(&outBuf, rPipe)
+	_ = rPipe.Close()
+	if code != 0 {
+		t.Fatalf("dispatch(detect --json --root noZstdRoot) = %d, expected 0", code)
+	}
+	var rep DetectReportJSON
+	if err := json.Unmarshal(outBuf.Bytes(), &rep); err != nil {
+		t.Fatalf("unmarshal detect JSON failed: %v\n%s", err, outBuf.String())
+	}
+	if rep.SquashfsZstd || rep.RecommendedCompression != "xz" {
+		t.Fatalf("expected SquashfsZstd=false RecommendedCompression=xz, got %+v", rep)
+	}
 }
 
 func TestDispatchSysinstallDryRunWithKrill(t *testing.T) {

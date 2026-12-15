@@ -9,7 +9,7 @@
 `produce` runs the entire build under **Eternit** protection:
 
 0. **Automatic prerequisite check (`src/ovary/prerequisites.go`)**  
-   Because `eggs` ships as a single static binary (`CGO_ENABLED=0`), native `.deb`, `.rpm`, or `PKGBUILD` wrappers are unnecessary. Before preflight, `CheckPrerequisites` checks on disk for `mksquashfs`, `xorriso`, `mkfs.vfat`, `mtools`, `git`, live initramfs hooks (`live-boot`, `casper`, `dracut-live`, `archiso`, `manjaro-tools-iso`, `mkinitfs`), and bootloaders. When everything is present, it finishes in ~1ms; when tools are missing on a fresh host, it lists the exact native packages and prompts `[Y/n]` (or installs them unattended with `-y`).
+   Because `eggs` ships as a single static binary (`CGO_ENABLED=0`), native `.deb`, `.rpm`, or `PKGBUILD` wrappers are unnecessary. Before preflight, `CheckPrerequisites` checks on disk for `mksquashfs`, `xorriso`, `mkfs.vfat`, `mtools`, `git`, `rsync`, live initramfs hooks (`live-boot`, `casper`, `dracut-live`, `archiso`, `manjaro-tools-iso`, `mkinitfs`), and bootloaders. When everything is present, it finishes in ~1ms; when tools are missing on a fresh host, it lists the exact native packages and prompts `[Y/n]` (or installs them unattended with `-y`).
 1. **Side-effect-free preflight (`Preflight`, also available unprivileged via `--dry-run`)**  
    Verifies the distro profile (`apt + live-boot`), active or latest kernel in `/lib/modules`, required host binaries (`mksquashfs`, `xorriso`, `mkfs.vfat`, `mmd`, `mcopy`), and bootloader assets. Any missing requirement aborts *before* mounting a single directory.
 2. **`StartEternitGuard` + `BootstrapLiveRoot` (`[1/7]`)**  

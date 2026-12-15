@@ -153,7 +153,7 @@ func Produce(opts ProduceOptions) error {
 		opts.Mode = sys.ModeStandard
 	}
 	if opts.Compression == "" {
-		opts.Compression = "zstd"
+		opts.Compression = sys.RecommendedSquashfsCompression("/")
 	}
 	if opts.LiveUser == "" {
 		opts.LiveUser = "live"
@@ -199,6 +199,10 @@ func Produce(opts ProduceOptions) error {
 	report, err := Preflight(opts)
 	if err != nil {
 		return err
+	}
+	if opts.Compression == "zstd" && report.Kernel != nil && !report.Kernel.SquashfsZstd {
+		fmt.Printf("==> Kernel %s lacks SquashFS zstd support: falling back to --compression xz\n", report.Kernel.Version)
+		opts.Compression = "xz"
 	}
 
 	printPreflightSummary(report, opts)
@@ -289,6 +293,10 @@ func Produce(opts ProduceOptions) error {
 	chrootKernel, err := sys.DetectKernel(liveRoot)
 	if err != nil {
 		return err
+	}
+	if opts.Compression == "zstd" && !chrootKernel.SquashfsZstd {
+		fmt.Printf("==> Kernel %s lacks SquashFS zstd support: falling back to --compression xz\n", chrootKernel.Version)
+		opts.Compression = "xz"
 	}
 
 	vmlinuzDest := filepath.Join(liveMediaDir, "vmlinuz")
@@ -507,7 +515,11 @@ func printPreflightSummary(r *PreflightReport, opts ProduceOptions) {
 			fmt.Println("SELinux Warning:  Host SELinux is in Enforcing mode; if chroot/overlay denials occur, run 'sudo setenforce 0'")
 		}
 	}
-	fmt.Printf("Kernel:           %s (%s)\n", r.Kernel.Version, r.Kernel.VmlinuzPath)
+	zstdNote := "squashfs zstd: yes"
+	if !r.Kernel.SquashfsZstd {
+		zstdNote = "squashfs zstd: no -> xz"
+	}
+	fmt.Printf("Kernel:           %s (%s) [%s]\n", r.Kernel.Version, r.Kernel.VmlinuzPath, zstdNote)
 	fmt.Printf("Bootloader src:   %s\n", bootSrc)
 	fmt.Printf("Mode:             %s (compression: %s)\n", opts.Mode, opts.Compression)
 	if opts.Mode == sys.ModeStandard {

@@ -23,8 +23,10 @@ type DetectReportJSON struct {
 	PkgManager           string   `json:"pkg_manager"`
 	InitramfsDriver      string   `json:"initramfs_driver,omitempty"`
 	SELinux              string   `json:"selinux"`
-	KernelVersion        string   `json:"kernel_version,omitempty"`
-	VmlinuzPath          string   `json:"vmlinuz_path,omitempty"`
+	KernelVersion          string   `json:"kernel_version,omitempty"`
+	VmlinuzPath            string   `json:"vmlinuz_path,omitempty"`
+	SquashfsZstd           bool     `json:"squashfs_zstd"`
+	RecommendedCompression string   `json:"recommended_compression,omitempty"`
 	MissingPrerequisites []string `json:"missing_prerequisites"`
 	VolID                string   `json:"vol_id,omitempty"`
 	LiveDir              string   `json:"live_dir,omitempty"`
@@ -115,7 +117,11 @@ func runDetect(args []string) int {
 	fmt.Printf("SELinux:          %s\n", selinux.Summary())
 
 	if k, err := sys.DetectKernel(targetRoot); err == nil {
-		fmt.Printf("Kernel:           %s (%s)\n", k.Version, k.VmlinuzPath)
+		zstdInfo := "squashfs zstd: yes"
+		if !k.SquashfsZstd {
+			zstdInfo = "squashfs zstd: no -> xz"
+		}
+		fmt.Printf("Kernel:           %s (%s) [%s]\n", k.Version, k.VmlinuzPath, zstdInfo)
 	}
 	if plan, err := ovary.CheckPrerequisites(targetRoot, runtime.GOARCH); err == nil && len(plan.MissingPackages) > 0 {
 		fmt.Printf("Prerequisites:    missing [%s]\n", strings.Join(plan.MissingPackages, ", "))
@@ -234,14 +240,16 @@ func buildDetectReportJSON(targetRoot, cleanRoot, volLabel string, pkgMgr detect
 	selinux := detect.DetectSELinux(targetRoot)
 	hostID := ovary.DetectHostIdentity(targetRoot)
 	rep := DetectReportJSON{
-		TargetRoot:           targetRoot,
-		Distro:               readPrettyOSName(targetRoot),
-		Arch:                 runtime.GOARCH,
-		PkgManager:           pkgMgr.Name(),
-		SELinux:              selinux.Summary(),
-		MissingPrerequisites: []string{},
-		IsLive:               krill.IsLiveAt(targetRoot),
-		AutoISOPrefix:        strings.TrimRight(ovary.FormatISOPrefix(hostID, "", sys.ModeStandard), "-"),
+		TargetRoot:             targetRoot,
+		Distro:                 readPrettyOSName(targetRoot),
+		Arch:                   runtime.GOARCH,
+		PkgManager:             pkgMgr.Name(),
+		SELinux:                selinux.Summary(),
+		SquashfsZstd:           true,
+		RecommendedCompression: "zstd",
+		MissingPrerequisites:   []string{},
+		IsLive:                 krill.IsLiveAt(targetRoot),
+		AutoISOPrefix:          strings.TrimRight(ovary.FormatISOPrefix(hostID, "", sys.ModeStandard), "-"),
 	}
 	if rep.Distro == "" {
 		rep.Distro = hostID.Distro
@@ -249,6 +257,8 @@ func buildDetectReportJSON(targetRoot, cleanRoot, volLabel string, pkgMgr detect
 	if k, err := sys.DetectKernel(targetRoot); err == nil {
 		rep.KernelVersion = k.Version
 		rep.VmlinuzPath = k.VmlinuzPath
+		rep.SquashfsZstd = k.SquashfsZstd
+		rep.RecommendedCompression = k.RecommendedCompression()
 	}
 	if plan, err := ovary.CheckPrerequisites(targetRoot, runtime.GOARCH); err == nil && len(plan.MissingPackages) > 0 {
 		rep.MissingPrerequisites = plan.MissingPackages
