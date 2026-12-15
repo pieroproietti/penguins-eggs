@@ -166,17 +166,31 @@ func TestChefDynamicCompletions(t *testing.T) {
 			}
 		}
 
-		cmdPkg := newRootCmd()
-		var pkgOut bytes.Buffer
-		cmdPkg.SetOut(&pkgOut)
-		cmdPkg.SetErr(&pkgOut)
-		cmdPkg.SetArgs([]string{"__complete", "--pkg", ""})
-		if err := cmdPkg.Execute(); err != nil {
-			t.Fatalf("__complete --pkg failed: %v", err)
+		cmdTarget := newRootCmd()
+		var targetOut bytes.Buffer
+		cmdTarget.SetOut(&targetOut)
+		cmdTarget.SetErr(&targetOut)
+		cmdTarget.SetArgs([]string{"__complete", "--target", ""})
+		if err := cmdTarget.Execute(); err != nil {
+			t.Fatalf("__complete --target failed: %v", err)
 		}
-		for _, mgr := range []string{"apt\t", "pacman\t", "dnf\t", "zypper\t", "apk\t"} {
-			if !strings.Contains(pkgOut.String(), mgr) {
-				t.Fatalf("expected --pkg completion %q, got:\n%s", mgr, pkgOut.String())
+		for _, prof := range []string{"apt\t", "pacman\t", "dnf\t", "zypper\t", "apk\t", "apk:openrc\t"} {
+			if !strings.Contains(targetOut.String(), prof) {
+				t.Fatalf("expected --target completion %q, got:\n%s", prof, targetOut.String())
+			}
+		}
+
+		cmdTargetInit := newRootCmd()
+		var targetInitOut bytes.Buffer
+		cmdTargetInit.SetOut(&targetInitOut)
+		cmdTargetInit.SetErr(&targetInitOut)
+		cmdTargetInit.SetArgs([]string{"__complete", "--target", "apt:"})
+		if err := cmdTargetInit.Execute(); err != nil {
+			t.Fatalf("__complete --target apt: failed: %v", err)
+		}
+		for _, sub := range []string{"apt:systemd\t", "apt:openrc\t", "apt:sysvinit\t"} {
+			if !strings.Contains(targetInitOut.String(), sub) {
+				t.Fatalf("expected --target subprofile completion %q, got:\n%s", sub, targetInitOut.String())
 			}
 		}
 

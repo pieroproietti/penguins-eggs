@@ -23,17 +23,18 @@ func TestCookCmdFlags(t *testing.T) {
 		t.Errorf("expected shorthand 's' for --script, got %q", scriptFlag.Shorthand)
 	}
 
-	if dryRunFlag := cmd.Flags().Lookup("dry-run"); dryRunFlag != nil {
-		t.Fatal("expected removed --dry-run flag to be absent")
+	targetFlag := cmd.Flags().Lookup("target")
+	if targetFlag == nil {
+		t.Fatal("expected --target flag to exist")
+	}
+	if targetFlag.Shorthand != "t" {
+		t.Errorf("expected shorthand 't' for --target, got %q", targetFlag.Shorthand)
 	}
 
-	pkgFlag := cmd.Flags().Lookup("pkg")
-	if pkgFlag == nil {
-		t.Fatal("expected --pkg flag to exist")
-	}
-
-	if familyFlag := cmd.Flags().Lookup("family"); familyFlag != nil {
-		t.Fatal("expected removed --family flag to be absent")
+	for _, removed := range []string{"dry-run", "family", "pkg", "init", "sysroot", "url", "branch"} {
+		if f := cmd.Flags().Lookup(removed); f != nil {
+			t.Fatalf("expected removed --%s flag to be absent", removed)
+		}
 	}
 
 	pullFlag := cmd.Flags().Lookup("pull")
@@ -42,22 +43,6 @@ func TestCookCmdFlags(t *testing.T) {
 	}
 	if pullFlag.Shorthand != "p" {
 		t.Errorf("expected shorthand 'p' for --pull, got %q", pullFlag.Shorthand)
-	}
-
-	urlFlag := cmd.Flags().Lookup("url")
-	if urlFlag == nil {
-		t.Fatal("expected --url flag to exist")
-	}
-	if urlFlag.Shorthand != "u" {
-		t.Errorf("expected shorthand 'u' for --url, got %q", urlFlag.Shorthand)
-	}
-
-	branchFlag := cmd.Flags().Lookup("branch")
-	if branchFlag == nil {
-		t.Fatal("expected --branch flag to exist")
-	}
-	if branchFlag.Shorthand != "b" {
-		t.Errorf("expected shorthand 'b' for --branch, got %q", branchFlag.Shorthand)
 	}
 
 	verFlag := cmd.Flags().Lookup("version")
@@ -116,14 +101,14 @@ func TestCookScriptDoesNotExecuteOrWrite(t *testing.T) {
 				svc = "lightdm"
 			}
 			recipe := filepath.Join(dir, "recipe.yaml")
-			text := "version: 1\nname: test\nsysroot: missing-default\nprofiles:\n  " + pkgMgr + ":\n    packages: [lightdm]\n    files:\n      - path: " + target + "\n        content: test\n    services: [" + svc + "]\n"
+			text := "version: 1\nname: test\nsysroot: sysroot\nprofiles:\n  " + pkgMgr + ":\n    packages: [lightdm]\n    files:\n      - path: " + target + "\n        content: test\n    services: [" + svc + "]\n"
 			if err := os.WriteFile(recipe, []byte(text), 0644); err != nil {
 				t.Fatal(err)
 			}
 			cmd := newRootCmd()
 			var out bytes.Buffer
 			cmd.SetOut(&out)
-			cmd.SetArgs([]string{recipe, "--script", "--pkg", pkgMgr, "--sysroot", sysroot})
+			cmd.SetArgs([]string{recipe, "--script", "--target", pkgMgr})
 			if err := cmd.Execute(); err != nil {
 				t.Fatal(err)
 			}
@@ -178,8 +163,9 @@ func TestCookScriptAutoDetectsPackageManagerWithoutDistro(t *testing.T) {
 
 func TestCookRejectsTargetOverrideWithoutScript(t *testing.T) {
 	for _, args := range [][]string{
-		{"nonexistent.yaml", "--pkg", "pacman"},
-		{"nonexistent.yaml", "--init", "openrc"},
+		{"nonexistent.yaml", "--target", "pacman"},
+		{"nonexistent.yaml", "-t", "apt:openrc"},
+		{"nonexistent.yaml", "--target", "openrc"},
 	} {
 		cmd := newRootCmd()
 		cmd.SetArgs(args)
@@ -203,7 +189,7 @@ func TestCookScriptAPTAlternativeInit(t *testing.T) {
 			cmd := newRootCmd()
 			var out bytes.Buffer
 			cmd.SetOut(&out)
-			cmd.SetArgs([]string{recipe, "--script", "--pkg", "apt", "--init", initName})
+			cmd.SetArgs([]string{recipe, "--script", "--target", "apt:" + initName})
 			if err := cmd.Execute(); err != nil {
 				t.Fatalf("script failed for apt with init %s: %v", initName, err)
 			}
@@ -230,9 +216,9 @@ func TestCookScriptCrossPkgWithoutInit(t *testing.T) {
 			cmd := newRootCmd()
 			var out bytes.Buffer
 			cmd.SetOut(&out)
-			cmd.SetArgs([]string{recipe, "--script", "--pkg", pkgMgr})
+			cmd.SetArgs([]string{recipe, "--script", "--target", pkgMgr})
 			if err := cmd.Execute(); err != nil {
-				t.Fatalf("cross-pkg --script failed for %s without --init: %v", pkgMgr, err)
+				t.Fatalf("cross-pkg --script failed for %s without explicit init: %v", pkgMgr, err)
 			}
 			if !strings.Contains(out.String(), "systemctl enable") || !strings.Contains(out.String(), "lightdm.service") {
 				t.Fatalf("expected systemd enable command in script for %s:\n%s", pkgMgr, out.String())
@@ -252,7 +238,7 @@ func TestCookScriptAPKDefaultsToOpenRC(t *testing.T) {
 	cmd := newRootCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	cmd.SetArgs([]string{recipe, "--script", "--pkg", "apk"})
+	cmd.SetArgs([]string{recipe, "--script", "--target", "apk"})
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("--script failed for apk: %v", err)
 	}
@@ -293,7 +279,7 @@ func TestCookWithoutArgsInteractiveCancelledDoesNotElevate(t *testing.T) {
 
 	elevateCalled := false
 	geteuidFn = func() int { return 1000 }
-	elevateChefFn = func(cmd *cobra.Command, recipePaths []string, sysroot string) error {
+	elevateChefFn = func(cmd *cobra.Command, recipePaths []string) error {
 		elevateCalled = true
 		return nil
 	}
@@ -344,7 +330,7 @@ func TestCookWithoutArgsInteractiveSelectedScript(t *testing.T) {
 	cmd := newRootCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"-s", "--pkg", "apt"})
+	cmd.SetArgs([]string{"-s", "-t", "apt"})
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("cook with picker and -s failed: %v", err)
 	}
@@ -406,15 +392,16 @@ func TestCookPullFlagTriggersDownload(t *testing.T) {
 		return nil
 	}
 
+	t.Setenv("CHEF_REPO", "https://example.com/chef.git#devel")
 	cmd := newRootCmd()
-	cmd.SetArgs([]string{"--pull", "--url", "https://example.com/chef.git", "--branch", "devel"})
+	cmd.SetArgs([]string{"--pull"})
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("expected nil error on non-interactive --pull, got: %v", err)
 	}
 	if !getCalled {
 		t.Fatal("expected chef.Get to be called when --pull is passed")
 	}
-	if gotURL != "https://example.com/chef.git" || gotBranch != "devel" {
+	if gotURL != "https://example.com/chef.git#devel" || gotBranch != "" {
 		t.Fatalf("unexpected url/branch passed to chef.Get: %q / %q", gotURL, gotBranch)
 	}
 }
@@ -478,7 +465,7 @@ func TestCookMigratesLegacyChefRepoAndResolvesSparsePath(t *testing.T) {
 	cmd := newRootCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"costumes/colibri", "--script", "--pkg", "apt"})
+	cmd.SetArgs([]string{"costumes/colibri", "--script", "--target", "apt"})
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("expected legacy ~/.chef to migrate and generate script for costumes/colibri cleanly, got: %v", err)
 	}
@@ -525,9 +512,9 @@ func TestCookMultiRecipesCLIAndLeafNames(t *testing.T) {
 		name string
 		args []string
 	}{
-		{name: "bare-leaf-names", args: []string{"colibri", "devel", "calamares", "--script", "--pkg", "apt"}},
-		{name: "category-paths", args: []string{"costumes/colibri", "development/devel", "system/calamares", "--script", "--pkg", "apt"}},
-		{name: "comma-separated", args: []string{"colibri,devel,calamares", "--script", "--pkg", "apt"}},
+		{name: "bare-leaf-names", args: []string{"colibri", "devel", "calamares", "--script", "--target", "apt"}},
+		{name: "category-paths", args: []string{"costumes/colibri", "development/devel", "system/calamares", "--script", "--target", "apt"}},
+		{name: "comma-separated", args: []string{"colibri,devel,calamares", "--script", "--target", "apt"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := newRootCmd()
@@ -595,10 +582,8 @@ func TestCookInteractiveMultiSelectedAutoElevatesWhenNotRoot(t *testing.T) {
 	}
 
 	var elevatedPaths []string
-	var elevatedSysroot string
-	elevateChefFn = func(cmd *cobra.Command, recipePaths []string, sysroot string) error {
+	elevateChefFn = func(cmd *cobra.Command, recipePaths []string) error {
 		elevatedPaths = append([]string(nil), recipePaths...)
-		elevatedSysroot = sysroot
 		return nil
 	}
 
@@ -608,8 +593,8 @@ func TestCookInteractiveMultiSelectedAutoElevatesWhenNotRoot(t *testing.T) {
 		t.Fatalf("interactive multi-select auto-elevate failed: %v", err)
 	}
 	want := []string{r1, r2, r3}
-	if !reflect.DeepEqual(elevatedPaths, want) || elevatedSysroot != "" {
-		t.Fatalf("elevatedPaths = %v (sysroot=%q), want %v", elevatedPaths, elevatedSysroot, want)
+	if !reflect.DeepEqual(elevatedPaths, want) {
+		t.Fatalf("elevatedPaths = %v, want %v", elevatedPaths, want)
 	}
 }
 
@@ -650,7 +635,7 @@ func TestCookCLIMultiAutoElevatesAndValidatesBeforePrompting(t *testing.T) {
 
 	elevateCalled := false
 	var gotPaths []string
-	elevateChefFn = func(cmd *cobra.Command, recipePaths []string, sysroot string) error {
+	elevateChefFn = func(cmd *cobra.Command, recipePaths []string) error {
 		elevateCalled = true
 		gotPaths = append([]string(nil), recipePaths...)
 		return nil
@@ -691,7 +676,7 @@ func TestDefaultElevateChefUsesSudoAndGuardsRecursion(t *testing.T) {
 	// 1. Recursion guard when CHEF_ELEVATED=1
 	t.Setenv("CHEF_ELEVATED", "1")
 	c := newRootCmd()
-	if err := defaultElevateChef(c, []string{"/tmp/r.yaml"}, ""); err == nil || !strings.Contains(err.Error(), "did not grant root") {
+	if err := defaultElevateChef(c, []string{"/tmp/r.yaml"}); err == nil || !strings.Contains(err.Error(), "did not grant root") {
 		t.Fatalf("expected recursion guard error, got: %v", err)
 	}
 	t.Setenv("CHEF_ELEVATED", "")
@@ -708,8 +693,7 @@ func TestDefaultElevateChefUsesSudoAndGuardsRecursion(t *testing.T) {
 
 	r1 := filepath.Join(fakeBinDir, "one.yaml")
 	r2 := filepath.Join(fakeBinDir, "two.yaml")
-	sysDir := filepath.Join(fakeBinDir, "sysroot")
-	if err := defaultElevateChef(c, []string{r1, r2}, sysDir); err != nil {
+	if err := defaultElevateChef(c, []string{r1, r2}); err != nil {
 		t.Fatalf("defaultElevateChef with fake sudo failed: %v", err)
 	}
 	recorded, err := os.ReadFile(argsRecord)
@@ -717,10 +701,10 @@ func TestDefaultElevateChefUsesSudoAndGuardsRecursion(t *testing.T) {
 		t.Fatalf("expected fake sudo to run: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(recorded)), "\n")
-	if len(lines) != 6 {
+	if len(lines) != 4 {
 		t.Fatalf("unexpected sudo args (%d): %v", len(lines), lines)
 	}
-	if lines[1] != "--sysroot" || lines[2] != sysDir || lines[3] != "--" || lines[4] != r1 || lines[5] != r2 {
+	if lines[1] != "--" || lines[2] != r1 || lines[3] != r2 {
 		t.Fatalf("unexpected forwarded args to elevated chef: %v", lines)
 	}
 }

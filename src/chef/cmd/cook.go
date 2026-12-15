@@ -43,8 +43,7 @@ var (
 
 func newChefCmd() *cobra.Command {
 	var scriptMode, pull, showVersion bool
-	var pkgFlag, initSystem, sysroot string
-	var repoURL, branch string
+	var targetFlag string
 
 	cmd := &cobra.Command{
 		Use:   "chef [recipe.yaml]...",
@@ -65,13 +64,14 @@ Recipes are automatically downloaded to ~/.chef if missing.`,
 				printVersion(cmd.OutOrStdout())
 				return nil
 			}
-			if !scriptMode && (pkgFlag != "" || initSystem != "") {
-				return fmt.Errorf("--pkg and --init are only allowed with --script")
+			if !scriptMode && strings.TrimSpace(targetFlag) != "" {
+				return fmt.Errorf("--target is only allowed with --script")
 			}
 
+			repoOverride := strings.TrimSpace(os.Getenv("CHEF_REPO"))
 			pulled := false
-			if pull || repoURL != "" || branch != "" {
-				if err := chefGetFn(repoURL, branch); err != nil {
+			if pull {
+				if err := chefGetFn(repoOverride, ""); err != nil {
 					return err
 				}
 				pulled = true
@@ -87,7 +87,7 @@ Recipes are automatically downloaded to ~/.chef if missing.`,
 					}
 					if !found && !pulled {
 						if recipes, err := findRecipesFn(); err == nil && len(recipes) == 0 {
-							if err := chefGetFn(repoURL, branch); err != nil {
+							if err := chefGetFn(repoOverride, ""); err != nil {
 								return err
 							}
 							pulled = true
@@ -112,7 +112,7 @@ Recipes are automatically downloaded to ~/.chef if missing.`,
 				}
 				if !pulled {
 					if recipes, err := findRecipesFn(); err == nil && len(recipes) == 0 {
-						if err := chefGetFn(repoURL, branch); err != nil {
+						if err := chefGetFn(repoOverride, ""); err != nil {
 							return err
 						}
 						pulled = true
@@ -144,7 +144,7 @@ Recipes are automatically downloaded to ~/.chef if missing.`,
 				loadedRecipes = append(loadedRecipes, r)
 			}
 
-			pkgOverride := strings.ToLower(strings.TrimSpace(pkgFlag))
+			pkgOverride, initOverride := parseTargetFlag(targetFlag)
 
 			var targetPkg string
 			if pkgOverride != "" {
@@ -157,7 +157,7 @@ Recipes are automatically downloaded to ~/.chef if missing.`,
 				targetPkg = detected
 			}
 
-			targetInit := strings.ToLower(strings.TrimSpace(initSystem))
+			targetInit := initOverride
 			if targetInit == "" {
 				switch {
 				case scriptMode && targetPkg == "apk":
@@ -171,25 +171,15 @@ Recipes are automatically downloaded to ~/.chef if missing.`,
 				}
 			}
 
-			if sysroot != "" {
-				for i := range loadedRecipes {
-					loadedRecipes[i].Sysroot = "" // The explicit CLI source overrides recipe defaults.
-				}
-			}
 			plan, err := provision.BuildMany(loadedRecipes, targetPkg, targetInit)
 			if err != nil {
 				return err
-			}
-			if sysroot != "" {
-				if err := plan.AddSysroot(sysroot); err != nil {
-					return err
-				}
 			}
 			if scriptMode {
 				return plan.Script(cmd.OutOrStdout())
 			}
 			if geteuidFn() != 0 {
-				return elevateChefFn(cmd, recipePaths, sysroot)
+				return elevateChefFn(cmd, recipePaths)
 			}
 
 			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "==> Cooking %s (packages: %s, init: %s)\n", plan.Name, targetPkg, targetInit); err != nil {
@@ -246,33 +236,51 @@ Recipes are automatically downloaded to ~/.chef if missing.`,
 	}
 
 	cmd.Flags().BoolVarP(&scriptMode, "script", "s", false, "Generate and print the installation shell script without executing it")
-	cmd.Flags().StringVar(&pkgFlag, "pkg", "", "Target package manager: apt, pacman, dnf, zypper or apk (--script only)")
-	cmd.Flags().StringVar(&initSystem, "init", "", "Target init system: systemd, openrc, sysvinit (--script only)")
-	cmd.Flags().StringVar(&sysroot, "sysroot", "", "Copy the contents of a local sysroot directory to /, preserving archive metadata, ACLs and xattrs")
-	cmd.Flags().BoolVarP(&pull, "pull", "p", false, "Clone or pull the chef repository in ~/.chef before cooking")
-	cmd.Flags().StringVarP(&repoURL, "url", "u", "", "URL of the chef repository")
-	cmd.Flags().StringVarP(&branch, "branch", "b", "", "Branch of the chef repository")
+	cmd.Flags().StringVarP(&targetFlag, "target", "t", "", "Target profile: <pkg>[:<init>] (e.g. apt, pacman, apk:openrc; --script only)")
+	cmd.Flags().BoolVarP(&pull, "pull", "p", false, "Update recipes in ~/.chef before cooking")
 	cmd.Flags().BoolVarP(&showVersion, "version", "v", false, "Print chef version")
 
-	_ = cmd.MarkFlagDirname("sysroot")
-	_ = cmd.RegisterFlagCompletionFunc("pkg", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-		return []string{
-			"apt\tAPT (Debian, Ubuntu, Devuan, Mint, openKylin)",
-			"pacman\tpacman (Arch Linux, Manjaro, Garuda, CachyOS)",
-			"dnf\tDNF (Fedora, RHEL, Rocky, AlmaLinux)",
-			"zypper\tZypper (openSUSE Tumbleweed / Leap)",
-			"apk\tAPK (Alpine Linux)",
-		}, cobra.ShellCompDirectiveNoFileComp
-	})
-	_ = cmd.RegisterFlagCompletionFunc("init", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-		return []string{
-			"systemd\tsystemd service manager",
-			"openrc\tOpenRC init system",
-			"sysvinit\tSysVinit scripts",
-		}, cobra.ShellCompDirectiveNoFileComp
-	})
+	_ = cmd.RegisterFlagCompletionFunc("target", completeTargetFlag)
 
 	return cmd
+}
+
+func parseTargetFlag(raw string) (pkgMgr string, initSystem string) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "" {
+		return "", ""
+	}
+	if idx := strings.IndexAny(trimmed, ":/"); idx != -1 {
+		return strings.TrimSpace(trimmed[:idx]), strings.TrimSpace(trimmed[idx+1:])
+	}
+	switch trimmed {
+	case "systemd", "openrc", "sysv", "sysvinit":
+		return "", trimmed
+	default:
+		return trimmed, ""
+	}
+}
+
+func completeTargetFlag(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	if idx := strings.Index(toComplete, ":"); idx != -1 {
+		prefix := toComplete[:idx]
+		return []string{
+			prefix + ":systemd\tsystemd service manager",
+			prefix + ":openrc\tOpenRC init system",
+			prefix + ":sysvinit\tSysVinit scripts",
+		}, cobra.ShellCompDirectiveNoFileComp
+	}
+	return []string{
+		"apt\tAPT (Debian, Ubuntu, Devuan, Mint, openKylin)",
+		"pacman\tpacman (Arch Linux, Manjaro, Garuda, CachyOS)",
+		"dnf\tDNF (Fedora, RHEL, Rocky, AlmaLinux)",
+		"zypper\tZypper (openSUSE Tumbleweed / Leap)",
+		"apk\tAPK (Alpine Linux)",
+		"apt:openrc\tAPT with OpenRC",
+		"apt:sysvinit\tAPT with SysVinit",
+		"pacman:openrc\tpacman with OpenRC",
+		"apk:openrc\tAPK with OpenRC",
+	}, cobra.ShellCompDirectiveNoFileComp
 }
 
 func completeCookRecipes(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
@@ -566,21 +574,13 @@ func resolveSelfBinary() string {
 	return "chef"
 }
 
-func defaultElevateChef(cmd *cobra.Command, recipePaths []string, sysroot string) error {
+func defaultElevateChef(cmd *cobra.Command, recipePaths []string) error {
 	if os.Getenv("CHEF_ELEVATED") == "1" {
 		return fmt.Errorf("privilege elevation did not grant root privileges (euid=%d)", geteuidFn())
 	}
 
 	selfBin := resolveSelfBinary()
-	var childArgs []string
-	if sysroot != "" {
-		absSysroot := sysroot
-		if abs, err := filepath.Abs(sysroot); err == nil {
-			absSysroot = abs
-		}
-		childArgs = append(childArgs, "--sysroot", absSysroot)
-	}
-	childArgs = append(childArgs, "--")
+	childArgs := []string{"--"}
 	for _, rp := range recipePaths {
 		absRP := rp
 		if abs, err := filepath.Abs(rp); err == nil {

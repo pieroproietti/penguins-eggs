@@ -34,7 +34,7 @@ func TestMCPInitializeAndToolsList(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[0]), &initResp); err != nil {
 		t.Fatalf("invalid init JSON: %v", err)
 	}
-	for _, expectedTool := range []string{"eggs_detect", "eggs_prerequisites", "eggs_produce", "eggs_sysinstall", "eggs_tools", "chef_cook"} {
+	for _, expectedTool := range []string{"eggs_detect", "eggs_prerequisites", "eggs_produce", "eggs_sysinstall", "eggs_tools", "chef"} {
 		if !strings.Contains(lines[1], expectedTool) {
 			t.Errorf("tools/list missing %s: %s", expectedTool, lines[1])
 		}
@@ -219,13 +219,29 @@ func TestBuildToolCommandAndSudoRules(t *testing.T) {
 		t.Errorf("unexpected unattended eggs_sysinstall: sudo=%v args=%v err=%v", sudo, args, rpcErr)
 	}
 
-	// 5. chef_cook script mode (without sudo) and live execution (with sudo)
+	// 5. chef tool script mode (without sudo), target override, and legacy chef_cook alias
+	tgt, sudo, args, rpcErr = buildToolCommand(ToolCallParams{
+		Name:      "chef",
+		Arguments: map[string]interface{}{"recipe": "base", "script": true},
+	})
+	if rpcErr != nil || tgt != targetChef || sudo || !reflect.DeepEqual(args, []string{"--script", "base"}) {
+		t.Errorf("unexpected chef script: tgt=%v sudo=%v args=%v err=%v", tgt, sudo, args, rpcErr)
+	}
+
+	tgt, sudo, args, rpcErr = buildToolCommand(ToolCallParams{
+		Name:      "chef",
+		Arguments: map[string]interface{}{"recipe": "base", "script": true, "target": "apk:openrc"},
+	})
+	if rpcErr != nil || tgt != targetChef || sudo || !reflect.DeepEqual(args, []string{"--script", "--target", "apk:openrc", "base"}) {
+		t.Errorf("unexpected chef target script: tgt=%v sudo=%v args=%v err=%v", tgt, sudo, args, rpcErr)
+	}
+
 	tgt, sudo, args, rpcErr = buildToolCommand(ToolCallParams{
 		Name:      "chef_cook",
 		Arguments: map[string]interface{}{"recipe": "base", "script": true},
 	})
 	if rpcErr != nil || tgt != targetChef || sudo || !reflect.DeepEqual(args, []string{"--script", "base"}) {
-		t.Errorf("unexpected chef_cook script: tgt=%v sudo=%v args=%v err=%v", tgt, sudo, args, rpcErr)
+		t.Errorf("unexpected legacy chef_cook alias: tgt=%v sudo=%v args=%v err=%v", tgt, sudo, args, rpcErr)
 	}
 
 	// 6. eggs_exec: quote parsing, selective sudo, and mcp recursion block

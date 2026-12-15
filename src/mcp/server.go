@@ -253,15 +253,14 @@ func (s *Server) handleToolsList(id interface{}) {
 			},
 		},
 		{
-			Name:        "chef_cook",
+			Name:        "chef",
 			Description: "Provision or customize the system using one or more declarative YAML recipes via penguins-chef (chef)",
 			InputSchema: InputSchema{
 				Type: "object",
 				Properties: map[string]Property{
 					"recipe": {Type: "string", Description: "Recipe name(s) or path(s), single or comma-separated (e.g. 'base', 'colibri,devel,calamares')"},
 					"script": {Type: "boolean", Description: "Generate installation shell script (--script) without modifying the system"},
-					"pkg":    {Type: "string", Description: "Optional package manager override when script is true: apt, pacman, dnf, zypper, apk", Enum: []string{"apt", "pacman", "dnf", "zypper", "apk"}},
-					"init":   {Type: "string", Description: "Optional init system override when script is true: systemd, openrc, sysvinit", Enum: []string{"systemd", "openrc", "sysvinit"}},
+					"target": {Type: "string", Description: "Optional target profile (<pkg>[:<init>], e.g. 'apt', 'pacman', 'apk:openrc') when script is true"},
 					"pull":   {Type: "boolean", Description: "Pull latest recipes into ~/.chef before cooking"},
 				},
 				Required: []string{"recipe"},
@@ -454,7 +453,7 @@ func buildToolCommand(params ToolCallParams) (target commandTarget, needSudo boo
 	case "eggs_version":
 		args = []string{"version"}
 
-	case "chef_cook":
+	case "chef", "chef_cook":
 		recipe := strings.TrimSpace(stringArg(params.Arguments, "recipe"))
 		if recipe == "" {
 			return target, false, nil, &JSONRPCError{
@@ -468,11 +467,21 @@ func buildToolCommand(params ToolCallParams) (target commandTarget, needSudo boo
 		dryLegacy, _ := params.Arguments["dry_run"].(bool)
 		if scriptMode || dryLegacy {
 			args = append(args, "--script")
-			if pkg := strings.TrimSpace(stringArg(params.Arguments, "pkg")); pkg != "" {
-				args = append(args, "--pkg", pkg)
+			targetProf := strings.TrimSpace(stringArg(params.Arguments, "target"))
+			if targetProf == "" {
+				pkg := strings.TrimSpace(stringArg(params.Arguments, "pkg"))
+				initSys := strings.TrimSpace(stringArg(params.Arguments, "init"))
+				switch {
+				case pkg != "" && initSys != "":
+					targetProf = pkg + ":" + initSys
+				case pkg != "":
+					targetProf = pkg
+				case initSys != "":
+					targetProf = ":" + initSys
+				}
 			}
-			if initSys := strings.TrimSpace(stringArg(params.Arguments, "init")); initSys != "" {
-				args = append(args, "--init", initSys)
+			if targetProf != "" {
+				args = append(args, "--target", targetProf)
 			}
 		} else {
 			needSudo = true
