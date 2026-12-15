@@ -86,7 +86,7 @@ _eggs_completions() {
 
     # 2. Complete arguments for flags that take a value
     case "${prev}" in
-        --work-dir|--path|--target-dir|-t|--root|--target-root|--dir|-d)
+        --work-dir|--target-dir|-t|--root|--target-root|--dir|-d)
             _eggs_complete_dirs "${cur}"
             return 0
             ;;
@@ -176,7 +176,7 @@ _eggs_completions() {
 
         destroy)
             if [[ "${cur}" == -* ]]; then
-                COMPREPLY=( $(compgen -W "--work-dir --path --help -h" -- "${cur}") )
+                COMPREPLY=( $(compgen -W "--work-dir --help -h" -- "${cur}") )
             else
                 _eggs_complete_dirs "${cur}"
             fi
@@ -193,7 +193,7 @@ _eggs_completions() {
             ;;
 
         produce)
-            COMPREPLY=( $(compgen -W "--work-dir --path --target-dir -t --output --prefix --label --compression --clone --crypted --user --password -y --yes --anonymous --dry-run --keep-work --tmpfs --help -h" -- "${cur}") )
+            COMPREPLY=( $(compgen -W "--work-dir --target-dir -t --output --prefix --label --compression --clone --crypted --user --password -y --yes --anonymous --dry-run --keep-work --tmpfs --help -h" -- "${cur}") )
             return 0
             ;;
 
@@ -315,7 +315,7 @@ _eggs() {
             _arguments '--show[Print current configuration]' '--json[Print current configuration as JSON]' '*--set[Set key=value]:pair:' '--help[Show help]'
             ;;
         cleanup|destroy)
-            _arguments '--work-dir[Working directory]:dir:_files -/' '--path[Alias for --work-dir]:dir:_files -/' '*:dir:_files -/'
+            _arguments '--work-dir[Working directory]:dir:_files -/' '*:dir:_files -/'
             ;;
         detect|status)
             _arguments '--root[Root directory]:dir:_files -/' '--label[ISO volume label]:label:' '--json[Output diagnostics as JSON]' '*:dir:_files -/'
@@ -323,7 +323,6 @@ _eggs() {
         produce)
             _arguments \
                 '--work-dir[Working directory]:dir:_files -/' \
-                '--path[Alias for --work-dir]:dir:_files -/' \
                 '--target-dir[External target directory]:dir:_files -/' \
                 '--output[Output ISO file]:iso:_files -g "*.iso"' \
                 '--prefix[ISO filename prefix]:prefix:' \

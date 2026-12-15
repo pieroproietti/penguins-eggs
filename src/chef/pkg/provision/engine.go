@@ -56,7 +56,7 @@ func (r HostRunner) Run(ctx context.Context, args []string) error {
 }
 
 func (p Plan) Describe(w io.Writer) error {
-	pkgMgr := NormalizePkgManager(p.PkgManager)
+	pkgMgr := strings.ToLower(strings.TrimSpace(p.PkgManager))
 	if _, err := fmt.Fprintf(w, "%s (packages: %s, init: %s)\n", p.Name, pkgMgr, p.Init); err != nil {
 		return err
 	}
@@ -236,7 +236,7 @@ func (p Plan) executeStep(ctx context.Context, r Runner, s Step) error {
 		if err != nil {
 			return nil
 		}
-		pkgMgr := NormalizePkgManager(p.PkgManager)
+		pkgMgr := strings.ToLower(strings.TrimSpace(p.PkgManager))
 		check := backend.check(s.Service)
 		// zypper (openSUSE) and pacman (Arch/Manjaro) systems may retain another display-manager alias.
 		// Selecting a display manager must reconcile that alias even if it is already enabled.

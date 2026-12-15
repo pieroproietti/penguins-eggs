@@ -44,7 +44,6 @@ func runProduce(args []string) int {
 	}
 
 	workDir := fs.String("work-dir", defWork, "Temporary working directory and default ISO output dir")
-	pathAlias := fs.String("path", "", "Alias for --work-dir")
 	targetDir := fs.String("target-dir", cfg.TargetDir, "Optional external target directory for isodir and final ISO")
 	targetShort := fs.String("t", "", "Alias for --target-dir")
 	outputISO := fs.String("output", "", "Explicit output .iso path (default: <work-dir>/egg-of-<distro>-<codename>-<host>-<arch>-<timestamp>.iso)")
@@ -53,7 +52,6 @@ func runProduce(args []string) int {
 	compression := fs.String("compression", defAlgo, "SquashFS compression algorithm (zstd, xz, gzip)")
 	clone := fs.Bool("clone", false, "Clone mode: preserve host users and /home")
 	crypted := fs.Bool("crypted", false, "Crypted clone mode: preserve users and /home inside a LUKS2-encrypted live container (Debian/Devuan)")
-	cryptedClone := fs.Bool("cryptedclone", false, "Alias for --crypted (legacy penguins-eggs compatibility)")
 	liveUser := fs.String("user", defUser, "Live session username (standard mode)")
 	livePass := fs.String("password", defPass, "Live session user password (standard mode)")
 	assumeYes := fs.Bool("y", false, "Automatically install any missing prerequisites without confirmation")
@@ -71,16 +69,12 @@ func runProduce(args []string) int {
 	}
 
 	resolvedWork := *workDir
-	if *pathAlias != "" {
-		resolvedWork = *pathAlias
-	}
 	resolvedTarget := *targetDir
 	if *targetShort != "" {
 		resolvedTarget = *targetShort
 	}
 
-	isCrypted := *crypted || *cryptedClone
-	if *clone && isCrypted {
+	if *clone && *crypted {
 		fmt.Fprintln(os.Stderr, "Produce error: --clone and --crypted flags are mutually exclusive.")
 		return 2
 	}
@@ -88,14 +82,14 @@ func runProduce(args []string) int {
 	mode := sys.ModeStandard
 	if *clone {
 		mode = sys.ModeClone
-	} else if isCrypted {
+	} else if *crypted {
 		mode = sys.ModeCrypted
 	}
 
 	isAssumeYes := *assumeYes || *assumeYesLong
 	var luksPass string
 	luksCfg := ovary.DefaultLuksCryptoConfig()
-	if isCrypted && !*dryRun {
+	if *crypted && !*dryRun {
 		var err error
 		luksPass, luksCfg, err = promptLuksSettings(isAssumeYes)
 		if err != nil {

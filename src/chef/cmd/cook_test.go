@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"penguins-eggs/src/chef/pkg/tui"
-	"penguins-eggs/src/sys"
 )
 
 func TestCookCmdFlags(t *testing.T) {
@@ -19,9 +18,8 @@ func TestCookCmdFlags(t *testing.T) {
 		t.Fatal("expected --pkg flag to exist")
 	}
 
-	familyFlag := cmd.Flags().Lookup("family")
-	if familyFlag == nil {
-		t.Fatal("expected legacy --family alias flag to exist")
+	if familyFlag := cmd.Flags().Lookup("family"); familyFlag != nil {
+		t.Fatal("expected removed --family flag to be absent")
 	}
 
 	pullFlag := cmd.Flags().Lookup("pull")
@@ -109,7 +107,7 @@ func TestCookAutoDetectsPackageManagerWithoutDistro(t *testing.T) {
 			cmd := cookCmd()
 			var out bytes.Buffer
 			cmd.SetOut(&out)
-			// Notice: neither --pkg nor --family is passed; package manager is detected directly
+			// Notice: --pkg is not passed; package manager is detected directly
 			cmd.SetArgs([]string{recipe, "--dry-run"})
 			if err := cmd.Execute(); err != nil {
 				t.Fatalf("auto-detected cook failed for %s: %v", pkgMgr, err)
@@ -122,20 +120,15 @@ func TestCookAutoDetectsPackageManagerWithoutDistro(t *testing.T) {
 }
 
 func TestCookRejectsTargetOverrideDuringExecution(t *testing.T) {
-	for _, flagName := range []string{"--pkg", "--family"} {
+	for _, args := range [][]string{
+		{"nonexistent.yaml", "--pkg", "pacman"},
+		{"nonexistent.yaml", "--init", "openrc"},
+	} {
 		cmd := cookCmd()
-		cmd.SetArgs([]string{"nonexistent.yaml", flagName, "pacman"})
+		cmd.SetArgs(args)
 		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "only allowed with --dry-run") {
-			t.Fatalf("override %s accepted: %v", flagName, err)
+			t.Fatalf("override %v accepted: %v", args, err)
 		}
-	}
-}
-
-func TestCookRejectsConflictingPkgAndFamilyFlags(t *testing.T) {
-	cmd := cookCmd()
-	cmd.SetArgs([]string{"nonexistent.yaml", "--dry-run", "--pkg", "apt", "--family", "fedora"})
-	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "conflicting --pkg") {
-		t.Fatalf("expected conflicting --pkg/--family error, got: %v", err)
 	}
 }
 
@@ -211,65 +204,6 @@ func TestCookDryRunAPKDefaultsToOpenRC(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "service:chronyd") {
 		t.Fatalf("expected OpenRC service step for apk dry-run, got: %s", out.String())
-	}
-}
-
-func TestCookLegacyFamilyAliasesRemainCompatible(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	cases := []struct {
-		family   string
-		wantPlan string
-		wantInit bool
-	}{
-		{"debian", "packages: apt, init: systemd", true},
-		{"devuan", "packages: apt, init: sysvinit", false},
-		{"openkylin", "packages: apt, init: systemd", true},
-		{"archlinux", "packages: pacman, init: systemd", true},
-		{"fedora", "packages: dnf, init: systemd", true},
-		{"opensuse", "packages: zypper, init: systemd", true},
-		{"alpine", "packages: apk, init: openrc", false},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.family, func(t *testing.T) {
-			dir := t.TempDir()
-			recipe := filepath.Join(dir, "recipe.yaml")
-			// Also uses legacy profile names in YAML to verify end-to-end ~/.chef backward compatibility
-			text := `version: 1
-name: legacy
-profiles:
-  debian:
-    packages: [lightdm]
-    services: [lightdm.service]
-  archlinux:
-    packages: [lightdm]
-    services: [lightdm.service]
-  fedora:
-    packages: [lightdm]
-    services: [lightdm.service]
-  opensuse:
-    packages: [lightdm]
-    services: [lightdm.service]
-  alpine:
-    packages: [lightdm]
-`
-			if err := os.WriteFile(recipe, []byte(text), 0644); err != nil {
-				t.Fatal(err)
-			}
-			cmd := cookCmd()
-			var out bytes.Buffer
-			cmd.SetOut(&out)
-			cmd.SetArgs([]string{recipe, "--dry-run", "--family", tc.family})
-			if err := cmd.Execute(); err != nil {
-				t.Fatalf("dry-run failed for legacy family %s: %v", tc.family, err)
-			}
-			if !strings.Contains(out.String(), tc.wantPlan) {
-				t.Fatalf("expected %q for --family %s, got: %s", tc.wantPlan, tc.family, out.String())
-			}
-			if tc.wantInit != strings.Contains(out.String(), "[init]") {
-				t.Fatalf("unexpected [init] presence for --family %s: %s", tc.family, out.String())
-			}
-		})
 	}
 }
 
@@ -412,25 +346,5 @@ func TestCookPullFlagTriggersDownload(t *testing.T) {
 	}
 	if gotURL != "https://example.com/chef.git" || gotBranch != "devel" {
 		t.Fatalf("unexpected url/branch passed to chef.Get: %q / %q", gotURL, gotBranch)
-	}
-}
-
-func TestHostIdentityForExportLog(t *testing.T) {
-	tests := []struct {
-		name string
-		info map[string]string
-		want string
-	}{
-		{"codename", map[string]string{"ID": "Debian", "VERSION_CODENAME": "Bookworm", "VERSION_ID": "12"}, "debian-bookworm"},
-		{"release fallback", map[string]string{"ID": "Arch Linux", "VERSION_ID": "rolling release"}, "arch-linux-rolling-release"},
-		{"distribution only", map[string]string{"ID": "Alpine"}, "alpine"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := hostIdentity(sys.OSReleaseFromMap(tt.info))
-			if got != tt.want {
-				t.Fatalf("hostIdentity() = %q, want %q", got, tt.want)
-			}
-		})
 	}
 }

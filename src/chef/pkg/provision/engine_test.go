@@ -18,7 +18,7 @@ func (e statusError) Error() string { return fmt.Sprintf("status %d", e) }
 func (e statusError) ExitCode() int { return int(e) }
 
 type fakeRunner struct {
-	family         string
+	pkgMgr         string
 	events         []string
 	installed      map[string]bool
 	defaultTarget  string
@@ -85,7 +85,7 @@ func (r *fakeRunner) Output(_ context.Context, args []string) (string, error) {
 		return "disabled\n", statusError(1)
 	default:
 		if r.installed[last] {
-			if NormalizePkgManager(r.family) == "apt" {
+			if strings.ToLower(strings.TrimSpace(r.pkgMgr)) == "apt" {
 				return "install ok installed", nil
 			}
 			return last + " 1.0", nil
@@ -158,7 +158,7 @@ func fixture(t *testing.T, pkgMgr string) (Plan, *fakeRunner, string) {
 	path := filepath.Join(t.TempDir(), "etc", "lightdm.conf")
 	initSys := "systemd"
 	svc := "lightdm.service"
-	if NormalizePkgManager(pkgMgr) == "apk" {
+	if pkgMgr == "apk" {
 		initSys = "openrc"
 		svc = "lightdm"
 	}
@@ -168,7 +168,7 @@ func fixture(t *testing.T, pkgMgr string) (Plan, *fakeRunner, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return plan, &fakeRunner{family: pkgMgr, installed: map[string]bool{}}, path
+	return plan, &fakeRunner{pkgMgr: pkgMgr, installed: map[string]bool{}}, path
 }
 
 func TestExecutionOrderAndResume(t *testing.T) {
@@ -302,7 +302,7 @@ func TestFailuresStopDependentOperations(t *testing.T) {
 }
 
 func TestInterruptedExecutionResumesFromSystemState(t *testing.T) {
-	p, r, path := fixture(t, "debian")
+	p, r, path := fixture(t, "apt")
 	r.failRun = "systemctl enable"
 	if err := p.Execute(context.Background(), r, io.Discard); err == nil {
 		t.Fatal("expected service failure")
@@ -328,7 +328,7 @@ func TestInterruptedExecutionResumesFromSystemState(t *testing.T) {
 }
 
 func TestManagedFileRejectsSymlinksBeforeMutation(t *testing.T) {
-	p, r, path := fixture(t, "debian")
+	p, r, path := fixture(t, "apt")
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -401,13 +401,13 @@ func TestBuildRejectsInvalidProfiles(t *testing.T) {
 	}
 }
 
-func TestDebianAPTTrustsPackageServiceManagementOnNonSystemdInit(t *testing.T) {
+func TestAPTTrustsPackageServiceManagementOnNonSystemdInit(t *testing.T) {
 	filePath := filepath.Join(t.TempDir(), "etc", "lightdm.conf")
 	recipe := Recipe{
 		Version: 1,
 		Name:    "test-decouple",
 		Profiles: map[string]Profile{
-			"debian": {
+			"apt": {
 				Packages:      []string{"lightdm", "lightdm-gtk-greeter"},
 				Files:         []File{{Path: filePath, Content: "[Seat:*]\n"}},
 				Services:      []string{"lightdm.service"},
@@ -418,9 +418,9 @@ func TestDebianAPTTrustsPackageServiceManagementOnNonSystemdInit(t *testing.T) {
 
 	for _, initName := range []string{"sysv", "sysvinit", "openrc", "unknown", "none"} {
 		t.Run("non-systemd-"+initName, func(t *testing.T) {
-			plan, err := Build(recipe, "debian", initName)
+			plan, err := Build(recipe, "apt", initName)
 			if err != nil {
-				t.Fatalf("Build failed for debian with init %s: %v", initName, err)
+				t.Fatalf("Build failed for apt with init %s: %v", initName, err)
 			}
 			// Verify that no service or default-target steps were added (delegated cleanly to APT)
 			for _, step := range plan.Steps {
@@ -446,10 +446,10 @@ func TestDebianAPTTrustsPackageServiceManagementOnNonSystemdInit(t *testing.T) {
 				t.Fatal("packages:install step missing from plan")
 			}
 			// Verify execution does not attempt to invoke systemctl or fail
-			runner := &fakeRunner{family: "debian", installed: map[string]bool{}}
+			runner := &fakeRunner{pkgMgr: "apt", installed: map[string]bool{}}
 			var out strings.Builder
 			if err := plan.Execute(context.Background(), runner, &out); err != nil {
-				t.Fatalf("Execute failed for debian with init %s: %v", initName, err)
+				t.Fatalf("Execute failed for apt with init %s: %v", initName, err)
 			}
 			for _, ev := range runner.events {
 				if strings.Contains(ev, "systemctl") {
@@ -461,9 +461,9 @@ func TestDebianAPTTrustsPackageServiceManagementOnNonSystemdInit(t *testing.T) {
 
 	// Verify that with systemd, explicit service and target steps ARE included and managed
 	t.Run("systemd", func(t *testing.T) {
-		plan, err := Build(recipe, "debian", "systemd")
+		plan, err := Build(recipe, "apt", "systemd")
 		if err != nil {
-			t.Fatalf("Build failed for debian with systemd: %v", err)
+			t.Fatalf("Build failed for apt with systemd: %v", err)
 		}
 		hasService := false
 		hasTarget := false
@@ -478,10 +478,10 @@ func TestDebianAPTTrustsPackageServiceManagementOnNonSystemdInit(t *testing.T) {
 		if !hasService || !hasTarget {
 			t.Fatalf("expected service and default-target steps with systemd, got steps: %v", plan.Steps)
 		}
-		runner := &fakeRunner{family: "debian", installed: map[string]bool{}}
+		runner := &fakeRunner{pkgMgr: "apt", installed: map[string]bool{}}
 		var out strings.Builder
 		if err := plan.Execute(context.Background(), runner, &out); err != nil {
-			t.Fatalf("Execute failed for debian with systemd: %v", err)
+			t.Fatalf("Execute failed for apt with systemd: %v", err)
 		}
 		systemctlCalled := false
 		for _, ev := range runner.events {
@@ -495,25 +495,25 @@ func TestDebianAPTTrustsPackageServiceManagementOnNonSystemdInit(t *testing.T) {
 		}
 	})
 
-	// Verify that non-systemd init is tolerated across all distributions without blocking
-	for _, fam := range []string{"fedora", "archlinux", "opensuse"} {
-		t.Run("tolerant-"+fam, func(t *testing.T) {
-			famRecipe := Recipe{
+	// Verify that non-systemd init is tolerated across all package managers without blocking
+	for _, mgr := range []string{"dnf", "pacman", "zypper"} {
+		t.Run("tolerant-"+mgr, func(t *testing.T) {
+			mgrRecipe := Recipe{
 				Version: 1,
 				Name:    "test",
 				Profiles: map[string]Profile{
-					fam: {
+					mgr: {
 						Services: []string{"lightdm.service"},
 					},
 				},
 			}
-			plan, err := Build(famRecipe, fam, "sysv")
+			plan, err := Build(mgrRecipe, mgr, "sysv")
 			if err != nil {
-				t.Fatalf("expected Build to succeed for %s with sysv, got %v", fam, err)
+				t.Fatalf("expected Build to succeed for %s with sysv, got %v", mgr, err)
 			}
 			for _, step := range plan.Steps {
 				if step.Service != "" {
-					t.Fatalf("unexpected service step for %s with sysv: %s", fam, step.ID)
+					t.Fatalf("unexpected service step for %s with sysv: %s", mgr, step.ID)
 				}
 			}
 		})
@@ -532,10 +532,10 @@ func TestBaseRecipeConditionalSystemdPackages(t *testing.T) {
 		t.Fatalf("failed to load base.yaml: %v", err)
 	}
 
-	// 1. With systemd on debian, systemd-timesyncd is included in packages and services
-	planSystemd, err := Build(recipe, "debian", "systemd")
+	// 1. With systemd on apt, systemd-timesyncd is included in packages and services
+	planSystemd, err := Build(recipe, "apt", "systemd")
 	if err != nil {
-		t.Fatalf("Build failed for base debian with systemd: %v", err)
+		t.Fatalf("Build failed for base apt with systemd: %v", err)
 	}
 	hasTimesyncdPkg := false
 	hasTimesyncdSvc := false
@@ -552,49 +552,49 @@ func TestBaseRecipeConditionalSystemdPackages(t *testing.T) {
 		}
 	}
 	if !hasTimesyncdPkg {
-		t.Fatal("expected systemd-timesyncd in packages for debian with systemd")
+		t.Fatal("expected systemd-timesyncd in packages for apt with systemd")
 	}
 	if !hasTimesyncdSvc {
-		t.Fatal("expected systemd-timesyncd.service in services for debian with systemd")
+		t.Fatal("expected systemd-timesyncd.service in services for apt with systemd")
 	}
 
-	// 2. With non-systemd (e.g. sysv, sysvinit, openrc) on debian, systemd-timesyncd is excluded
+	// 2. With non-systemd (e.g. sysv, sysvinit, openrc) on apt, systemd-timesyncd is excluded
 	for _, initName := range []string{"sysv", "sysvinit", "openrc", "unknown"} {
 		t.Run("non-systemd-"+initName, func(t *testing.T) {
-			planNonSystemd, err := Build(recipe, "debian", initName)
+			planNonSystemd, err := Build(recipe, "apt", initName)
 			if err != nil {
-				t.Fatalf("Build failed for base debian with init %s: %v", initName, err)
+				t.Fatalf("Build failed for base apt with init %s: %v", initName, err)
 			}
 			for _, step := range planNonSystemd.Steps {
 				if step.ID == "packages:install" {
 					for _, pkg := range step.Packages {
 						if pkg == "systemd-timesyncd" {
-							t.Fatalf("unexpected systemd-timesyncd in packages for debian with init %s", initName)
+							t.Fatalf("unexpected systemd-timesyncd in packages for apt with init %s", initName)
 						}
 					}
 				}
 				if step.Service != "" {
-					t.Fatalf("unexpected service step %s for debian with init %s", step.ID, initName)
+					t.Fatalf("unexpected service step %s for apt with init %s", step.ID, initName)
 				}
 			}
 		})
 	}
 }
 
-func TestDebianExcludesSystemdPackagesOnNonSystemdInit(t *testing.T) {
-	// Even if a recipe explicitly declares systemd-timesyncd in generic debian packages,
-	// building for non-systemd debian excludes it to prevent blocking availability checks on Devuan.
+func TestAPTExcludesSystemdPackagesOnNonSystemdInit(t *testing.T) {
+	// Even if a recipe explicitly declares systemd-timesyncd in generic apt packages,
+	// building for non-systemd apt excludes it to prevent blocking availability checks on Devuan.
 	r := Recipe{
 		Version: 1,
-		Name:    "legacy-recipe",
+		Name:    "apt-recipe",
 		Profiles: map[string]Profile{
-			"debian": {
+			"apt": {
 				Packages: []string{"curl", "systemd-timesyncd", "systemd-resolved", "git"},
 			},
 		},
 	}
 
-	planSysv, err := Build(r, "debian", "sysv")
+	planSysv, err := Build(r, "apt", "sysv")
 	if err != nil {
 		t.Fatalf("Build failed: %v", err)
 	}
@@ -611,7 +611,7 @@ func TestDebianExcludesSystemdPackagesOnNonSystemdInit(t *testing.T) {
 	}
 
 	// On systemd, all packages are preserved
-	planSystemd, err := Build(r, "debian", "systemd")
+	planSystemd, err := Build(r, "apt", "systemd")
 	if err != nil {
 		t.Fatalf("Build failed: %v", err)
 	}
@@ -627,16 +627,16 @@ func TestDebianExcludesSystemdPackagesOnNonSystemdInit(t *testing.T) {
 
 func TestStrictSchema(t *testing.T) {
 	for _, input := range []string{
-		"version: 1\nname: test\nprofiles:\n  debian:\n    package: [lightdm]\n",
-		"version: 2\nname: test\nprofiles: {debian: {}}\n",
-		"version: 1\nname: test\nprofiles: {debian: {}}\n---\nname: second\n",
+		"version: 1\nname: test\nprofiles:\n  apt:\n    package: [lightdm]\n",
+		"version: 2\nname: test\nprofiles: {apt: {}}\n",
+		"version: 1\nname: test\nprofiles: {apt: {}}\n---\nname: second\n",
 	} {
 		if _, err := Load(strings.NewReader(input)); err == nil {
 			t.Fatalf("invalid schema accepted: %s", input)
 		}
 	}
 	for _, recipePath := range []string{"../../recipes/dm/lightdm.yaml", "../../recipes/costumes/colibri/colibri.yaml"} {
-		for _, family := range []string{"debian", "archlinux", "fedora", "opensuse"} {
+		for _, pkgMgr := range []string{"apt", "pacman", "dnf", "zypper"} {
 			f, err := os.Open(recipePath)
 			if err != nil {
 				t.Fatal(err)
@@ -646,7 +646,7 @@ func TestStrictSchema(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			p, err := Build(recipe, family, "systemd")
+			p, err := Build(recipe, pkgMgr, "systemd")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -676,7 +676,7 @@ func TestDNFAvailabilityRejectsEmptyAndDiagnosticOutput(t *testing.T) {
 func TestDefaultTargetReconciliation(t *testing.T) {
 	for _, failure := range []string{"", "query", "set", "verify", "service"} {
 		t.Run(failure, func(t *testing.T) {
-			p, err := Build(Recipe{Profiles: map[string]Profile{"fedora": {Services: []string{"lightdm.service"}, DefaultTarget: "graphical.target"}}}, "fedora", "systemd")
+			p, err := Build(Recipe{Profiles: map[string]Profile{"dnf": {Services: []string{"lightdm.service"}, DefaultTarget: "graphical.target"}}}, "dnf", "systemd")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -722,11 +722,11 @@ func TestDefaultTargetReconciliation(t *testing.T) {
 
 func TestDefaultTargetValidation(t *testing.T) {
 	for _, target := range []string{"--bad.target", "graphical.service", "../graphical.target"} {
-		if _, err := Build(Recipe{Profiles: map[string]Profile{"fedora": {DefaultTarget: target}}}, "fedora", "systemd"); err == nil {
+		if _, err := Build(Recipe{Profiles: map[string]Profile{"dnf": {DefaultTarget: target}}}, "dnf", "systemd"); err == nil {
 			t.Fatalf("accepted %q", target)
 		}
 	}
-	plan, err := Build(Recipe{Profiles: map[string]Profile{"fedora": {DefaultTarget: "graphical.target"}}}, "fedora", "sysv")
+	plan, err := Build(Recipe{Profiles: map[string]Profile{"dnf": {DefaultTarget: "graphical.target"}}}, "dnf", "sysv")
 	if err != nil {
 		t.Fatalf("unexpected Build failure with sysv: %v", err)
 	}
@@ -799,7 +799,7 @@ func TestRecipeIncludeResolution(t *testing.T) {
 	baseContent := `version: 1
 name: base
 profiles:
-  debian:
+  apt:
     packages: [sudo, curl]
     files:
       - path: /etc/test.conf
@@ -816,7 +816,7 @@ name: child
 include:
   - base.yaml
 profiles:
-  debian:
+  apt:
     packages: [curl, git]
     files:
       - path: /etc/test.conf
@@ -841,7 +841,7 @@ profiles:
 		t.Fatal(err)
 	}
 
-	plan, err := Build(recipe, "debian", "systemd")
+	plan, err := Build(recipe, "apt", "systemd")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -893,8 +893,8 @@ func TestRecipeIncludeCircularDetection(t *testing.T) {
 	aPath := filepath.Join(dir, "a.yaml")
 	bPath := filepath.Join(dir, "b.yaml")
 
-	aContent := fmt.Sprintf("version: 1\nname: a\ninclude:\n  - %s\nprofiles:\n  debian: {}\n", bPath)
-	bContent := fmt.Sprintf("version: 1\nname: b\ninclude:\n  - %s\nprofiles:\n  debian: {}\n", aPath)
+	aContent := fmt.Sprintf("version: 1\nname: a\ninclude:\n  - %s\nprofiles:\n  apt: {}\n", bPath)
+	bContent := fmt.Sprintf("version: 1\nname: b\ninclude:\n  - %s\nprofiles:\n  apt: {}\n", aPath)
 
 	if err := os.WriteFile(aPath, []byte(aContent), 0644); err != nil {
 		t.Fatal(err)
@@ -914,7 +914,7 @@ func TestRecipeIncludeCircularDetection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = Build(recipe, "debian", "systemd")
+	_, err = Build(recipe, "apt", "systemd")
 	if err == nil || !strings.Contains(err.Error(), "circular include detected") {
 		t.Fatalf("expected circular include error, got: %v", err)
 	}
@@ -1052,9 +1052,9 @@ func TestCostumeHostnameInBuild(t *testing.T) {
 		Version:  1,
 		Name:     "custom",
 		Hostname: "myhost",
-		Profiles: map[string]Profile{"fedora": {}},
+		Profiles: map[string]Profile{"dnf": {}},
 	}
-	p1, err := Build(r1, "fedora", "systemd")
+	p1, err := Build(r1, "dnf", "systemd")
 	if err != nil {
 		t.Fatalf("Build failed: %v", err)
 	}
@@ -1074,9 +1074,9 @@ func TestCostumeHostnameInBuild(t *testing.T) {
 		Version:  1,
 		Name:     "colibri",
 		baseDir:  "/home/user/recipes/costumes/colibri",
-		Profiles: map[string]Profile{"fedora": {}},
+		Profiles: map[string]Profile{"dnf": {}},
 	}
-	p2, err := Build(r2, "fedora", "systemd")
+	p2, err := Build(r2, "dnf", "systemd")
 	if err != nil {
 		t.Fatalf("Build failed: %v", err)
 	}
@@ -1096,9 +1096,9 @@ func TestCostumeHostnameInBuild(t *testing.T) {
 		Version:  1,
 		Name:     "xfce4",
 		baseDir:  "/home/user/recipes/de",
-		Profiles: map[string]Profile{"fedora": {}},
+		Profiles: map[string]Profile{"dnf": {}},
 	}
-	p3, err := Build(r3, "fedora", "systemd")
+	p3, err := Build(r3, "dnf", "systemd")
 	if err != nil {
 		t.Fatalf("Build failed: %v", err)
 	}
@@ -1115,15 +1115,15 @@ func TestCostumeHostnameInBuild(t *testing.T) {
 			Version:  1,
 			Name:     "test",
 			Hostname: inv,
-			Profiles: map[string]Profile{"fedora": {}},
+			Profiles: map[string]Profile{"dnf": {}},
 		}
-		if _, err := Build(rInv, "fedora", "systemd"); err == nil {
+		if _, err := Build(rInv, "dnf", "systemd"); err == nil {
 			t.Fatalf("Build accepted invalid hostname %q", inv)
 		}
 	}
 
 	// Hostname step is preserved with alternative init
-	pSysv, err := Build(r1, "fedora", "sysv")
+	pSysv, err := Build(r1, "dnf", "sysv")
 	if err != nil {
 		t.Fatalf("Build failed with sysv: %v", err)
 	}
@@ -1154,10 +1154,10 @@ func TestColibriRecipeHasHostname(t *testing.T) {
 		t.Fatalf("recipe.Hostname = %q, want %q", recipe.Hostname, "colibri")
 	}
 
-	for _, family := range []string{"debian", "archlinux", "fedora", "opensuse"} {
-		plan, err := Build(recipe, family, "systemd")
+	for _, pkgMgr := range []string{"apt", "pacman", "dnf", "zypper"} {
+		plan, err := Build(recipe, pkgMgr, "systemd")
 		if err != nil {
-			t.Fatalf("Build for %s failed: %v", family, err)
+			t.Fatalf("Build for %s failed: %v", pkgMgr, err)
 		}
 		var found bool
 		for _, s := range plan.Steps {
@@ -1167,7 +1167,7 @@ func TestColibriRecipeHasHostname(t *testing.T) {
 			}
 		}
 		if !found {
-			t.Fatalf("step hostname:colibri missing in plan for family %s", family)
+			t.Fatalf("step hostname:colibri missing in plan for %s", pkgMgr)
 		}
 	}
 }
@@ -1188,10 +1188,10 @@ func TestDuckRecipeHasHostnameAndBuilds(t *testing.T) {
 		t.Fatalf("recipe.Hostname = %q, want %q", recipe.Hostname, "duck")
 	}
 
-	for _, family := range []string{"debian", "archlinux", "fedora", "opensuse"} {
-		plan, err := Build(recipe, family, "systemd")
+	for _, pkgMgr := range []string{"apt", "pacman", "dnf", "zypper"} {
+		plan, err := Build(recipe, pkgMgr, "systemd")
 		if err != nil {
-			t.Fatalf("Build for %s failed: %v", family, err)
+			t.Fatalf("Build for %s failed: %v", pkgMgr, err)
 		}
 		var found bool
 		for _, s := range plan.Steps {
@@ -1201,7 +1201,7 @@ func TestDuckRecipeHasHostnameAndBuilds(t *testing.T) {
 			}
 		}
 		if !found {
-			t.Fatalf("step hostname:duck missing in plan for family %s", family)
+			t.Fatalf("step hostname:duck missing in plan for %s", pkgMgr)
 		}
 	}
 }
@@ -1222,10 +1222,10 @@ func TestEagleRecipeHasHostnameAndBuilds(t *testing.T) {
 		t.Fatalf("recipe.Hostname = %q, want %q", recipe.Hostname, "eagle")
 	}
 
-	for _, family := range []string{"debian", "archlinux", "fedora", "opensuse"} {
-		plan, err := Build(recipe, family, "systemd")
+	for _, pkgMgr := range []string{"apt", "pacman", "dnf", "zypper"} {
+		plan, err := Build(recipe, pkgMgr, "systemd")
 		if err != nil {
-			t.Fatalf("Build for %s failed: %v", family, err)
+			t.Fatalf("Build for %s failed: %v", pkgMgr, err)
 		}
 		var found bool
 		for _, s := range plan.Steps {
@@ -1235,7 +1235,7 @@ func TestEagleRecipeHasHostnameAndBuilds(t *testing.T) {
 			}
 		}
 		if !found {
-			t.Fatalf("step hostname:eagle missing in plan for family %s", family)
+			t.Fatalf("step hostname:eagle missing in plan for %s", pkgMgr)
 		}
 	}
 }
@@ -1256,10 +1256,10 @@ func TestMateDesktopRecipeBuilds(t *testing.T) {
 		t.Fatalf("recipe.Name = %q, want %q", recipe.Name, "mate-desktop")
 	}
 
-	for _, family := range []string{"debian", "archlinux", "fedora", "opensuse"} {
-		plan, err := Build(recipe, family, "systemd")
+	for _, pkgMgr := range []string{"apt", "pacman", "dnf", "zypper"} {
+		plan, err := Build(recipe, pkgMgr, "systemd")
 		if err != nil {
-			t.Fatalf("Build for %s failed: %v", family, err)
+			t.Fatalf("Build for %s failed: %v", pkgMgr, err)
 		}
 		var foundPackages bool
 		for _, s := range plan.Steps {
@@ -1269,7 +1269,7 @@ func TestMateDesktopRecipeBuilds(t *testing.T) {
 			}
 		}
 		if !foundPackages {
-			t.Fatalf("step packages:install missing in plan for family %s", family)
+			t.Fatalf("step packages:install missing in plan for %s", pkgMgr)
 		}
 	}
 }
@@ -1290,10 +1290,10 @@ func TestSparrowRecipeHasHostnameAndBuilds(t *testing.T) {
 		t.Fatalf("recipe.Hostname = %q, want %q", recipe.Hostname, "sparrow")
 	}
 
-	for _, family := range []string{"debian", "archlinux", "fedora", "opensuse"} {
-		plan, err := Build(recipe, family, "systemd")
+	for _, pkgMgr := range []string{"apt", "pacman", "dnf", "zypper"} {
+		plan, err := Build(recipe, pkgMgr, "systemd")
 		if err != nil {
-			t.Fatalf("Build for %s failed: %v", family, err)
+			t.Fatalf("Build for %s failed: %v", pkgMgr, err)
 		}
 		var found bool
 		for _, s := range plan.Steps {
@@ -1303,7 +1303,7 @@ func TestSparrowRecipeHasHostnameAndBuilds(t *testing.T) {
 			}
 		}
 		if !found {
-			t.Fatalf("step hostname:sparrow missing in plan for family %s", family)
+			t.Fatalf("step hostname:sparrow missing in plan for %s", pkgMgr)
 		}
 	}
 }
@@ -1324,10 +1324,10 @@ func TestLxqtDesktopRecipeBuilds(t *testing.T) {
 		t.Fatalf("recipe.Name = %q, want %q", recipe.Name, "lxqt-desktop")
 	}
 
-	for _, family := range []string{"debian", "archlinux", "fedora", "opensuse"} {
-		plan, err := Build(recipe, family, "systemd")
+	for _, pkgMgr := range []string{"apt", "pacman", "dnf", "zypper"} {
+		plan, err := Build(recipe, pkgMgr, "systemd")
 		if err != nil {
-			t.Fatalf("Build for %s failed: %v", family, err)
+			t.Fatalf("Build for %s failed: %v", pkgMgr, err)
 		}
 		var foundPackages bool
 		for _, s := range plan.Steps {
@@ -1337,7 +1337,7 @@ func TestLxqtDesktopRecipeBuilds(t *testing.T) {
 			}
 		}
 		if !foundPackages {
-			t.Fatalf("step packages:install missing in plan for family %s", family)
+			t.Fatalf("step packages:install missing in plan for %s", pkgMgr)
 		}
 	}
 }
@@ -1359,10 +1359,10 @@ func TestDisplayManagerRecipesBuild(t *testing.T) {
 		if err != nil {
 			t.Fatalf("failed to load %s: %v", dm.path, err)
 		}
-		for _, family := range []string{"debian", "archlinux", "fedora", "opensuse"} {
-			plan, err := Build(recipe, family, "systemd")
+		for _, pkgMgr := range []string{"apt", "pacman", "dnf", "zypper"} {
+			plan, err := Build(recipe, pkgMgr, "systemd")
 			if err != nil {
-				t.Fatalf("Build for %s failed: %v", family, err)
+				t.Fatalf("Build for %s failed: %v", pkgMgr, err)
 			}
 			var foundDM, foundTarget bool
 			for _, s := range plan.Steps {
@@ -1399,10 +1399,10 @@ func TestSwallowRecipeHasHostnameAndBuilds(t *testing.T) {
 		t.Fatalf("recipe.Hostname = %q, want %q", recipe.Hostname, "swallow")
 	}
 
-	for _, family := range []string{"debian", "archlinux", "fedora", "opensuse"} {
-		plan, err := Build(recipe, family, "systemd")
+	for _, pkgMgr := range []string{"apt", "pacman", "dnf", "zypper"} {
+		plan, err := Build(recipe, pkgMgr, "systemd")
 		if err != nil {
-			t.Fatalf("Build for %s failed: %v", family, err)
+			t.Fatalf("Build for %s failed: %v", pkgMgr, err)
 		}
 		var found bool
 		for _, s := range plan.Steps {
@@ -1412,7 +1412,7 @@ func TestSwallowRecipeHasHostnameAndBuilds(t *testing.T) {
 			}
 		}
 		if !found {
-			t.Fatalf("step hostname:swallow missing in plan for family %s", family)
+			t.Fatalf("step hostname:swallow missing in plan for %s", pkgMgr)
 		}
 	}
 }
@@ -1433,13 +1433,13 @@ func TestAppRecipesBuild(t *testing.T) {
 		if err != nil {
 			t.Fatalf("failed to load %s: %v", appPath, err)
 		}
-		for _, family := range []string{"debian", "archlinux", "fedora", "opensuse"} {
-			plan, err := Build(recipe, family, "systemd")
+		for _, pkgMgr := range []string{"apt", "pacman", "dnf", "zypper"} {
+			plan, err := Build(recipe, pkgMgr, "systemd")
 			if err != nil {
-				t.Fatalf("Build for %s (%s) failed: %v", appPath, family, err)
+				t.Fatalf("Build for %s (%s) failed: %v", appPath, pkgMgr, err)
 			}
 			if len(plan.Steps) == 0 {
-				t.Fatalf("expected plan steps for %s (%s)", appPath, family)
+				t.Fatalf("expected plan steps for %s (%s)", appPath, pkgMgr)
 			}
 		}
 	}
@@ -1509,7 +1509,18 @@ func TestBaseRecipeBuildsForAllFivePackageManagers(t *testing.T) {
 	}
 }
 
-func TestLegacyDistroProfileCompatibilityAndMixedInclude(t *testing.T) {
+func TestLegacyDistroNamesRejectedAndSubprofileInclude(t *testing.T) {
+	for _, legacy := range []string{"debian", "archlinux", "fedora", "opensuse", "alpine"} {
+		r := Recipe{
+			Version:  1,
+			Name:     "legacy",
+			Profiles: map[string]Profile{legacy: {Packages: []string{"curl"}}},
+		}
+		if _, err := Build(r, legacy, "systemd"); err == nil {
+			t.Fatalf("expected legacy distro name %q to be rejected by Build", legacy)
+		}
+	}
+
 	dir := t.TempDir()
 	parentPath := filepath.Join(dir, "base.yaml")
 	parentYAML := `version: 1
@@ -1520,41 +1531,24 @@ profiles:
     files:
       - path: /etc/test.conf
         content: from-apt-base
-  apt:systemd:
+  apt/systemd:
     packages: [systemd-timesyncd]
-  pacman:
-    packages: [sudo]
-  dnf:
-    packages: [sudo]
-  zypper:
-    packages: [sudo]
-  apk:
-    packages: [sudo]
 `
 	if err := os.WriteFile(parentPath, []byte(parentYAML), 0644); err != nil {
 		t.Fatal(err)
 	}
 
-	// Child uses legacy ~/.chef distro profile keys ("debian", "archlinux", "fedora", "opensuse", "alpine")
-	childPath := filepath.Join(dir, "legacy-child.yaml")
+	childPath := filepath.Join(dir, "child.yaml")
 	childYAML := `version: 1
-name: legacy-child
+name: child
 include:
   - base.yaml
 profiles:
-  debian:
+  apt:
     packages: [git]
     files:
       - path: /etc/test.conf
-        content: overridden-by-legacy-child
-  archlinux:
-    packages: [git]
-  fedora:
-    packages: [git]
-  opensuse:
-    packages: [git]
-  alpine:
-    packages: [git]
+        content: overridden-by-child
 `
 	if err := os.WriteFile(childPath, []byte(childYAML), 0644); err != nil {
 		t.Fatal(err)
@@ -1571,35 +1565,19 @@ profiles:
 		t.Fatal(err)
 	}
 
-	for _, pkgMgr := range []string{"apt", "pacman", "dnf", "zypper", "apk"} {
-		initSys := "systemd"
-		if pkgMgr == "apk" {
-			initSys = "openrc"
-		}
-		plan, err := Build(recipe, pkgMgr, initSys)
-		if err != nil {
-			t.Fatalf("Build(%s) failed on mixed canonical/legacy include: %v", pkgMgr, err)
-		}
-		if plan.PkgManager != pkgMgr {
-			t.Fatalf("plan.PkgManager = %q, want %q", plan.PkgManager, pkgMgr)
-		}
-		hasGit := false
-		for _, s := range plan.Steps {
-			if s.ID == "packages:install" {
-				for _, p := range s.Packages {
-					if p == "git" {
-						hasGit = true
-					}
-				}
-			}
-			if pkgMgr == "apt" && s.File != nil && s.File.Path == "/etc/test.conf" {
-				if s.File.Content != "overridden-by-legacy-child" {
-					t.Fatalf("expected legacy child file override, got %q", s.File.Content)
-				}
+	plan, err := Build(recipe, "apt", "systemd")
+	if err != nil {
+		t.Fatalf("Build(apt, systemd) failed: %v", err)
+	}
+	for _, s := range plan.Steps {
+		if s.ID == "packages:install" {
+			want := []string{"sudo", "curl", "git", "systemd-timesyncd"}
+			if !reflect.DeepEqual(s.Packages, want) {
+				t.Fatalf("packages = %v, want %v", s.Packages, want)
 			}
 		}
-		if !hasGit {
-			t.Fatalf("expected merged legacy package 'git' in %s plan", pkgMgr)
+		if s.File != nil && s.File.Path == "/etc/test.conf" && s.File.Content != "overridden-by-child" {
+			t.Fatalf("expected child file override, got %q", s.File.Content)
 		}
 	}
 }

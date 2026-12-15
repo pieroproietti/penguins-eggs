@@ -182,8 +182,14 @@ func TestBashCompletionScriptExecution(t *testing.T) {
 	if got := runComplete("eggs", "produce", "--comp"); !strings.Contains(got, "--compression") {
 		t.Errorf("completion 'eggs produce --comp' does not contain --compression: %q", got)
 	}
-	if got := runComplete("eggs", "produce", "--cry"); !strings.Contains(got, "--crypted") {
-		t.Errorf("completion 'eggs produce --cry' does not contain --crypted: %q", got)
+	if got := runComplete("eggs", "produce", "--cry"); !strings.Contains(got, "--crypted") || strings.Contains(got, "--cryptedclone") {
+		t.Errorf("completion 'eggs produce --cry' expected only --crypted, got: %q", got)
+	}
+	if got := runComplete("eggs", "produce", "--pa"); strings.Contains(got, "--path") {
+		t.Errorf("completion 'eggs produce --pa' must no longer contain --path: %q", got)
+	}
+	if got := runComplete("eggs", "destroy", "--pa"); strings.Contains(got, "--path") {
+		t.Errorf("completion 'eggs destroy --pa' must no longer contain --path: %q", got)
 	}
 	if got := runComplete("eggs", "produce", "--wiz"); strings.Contains(got, "--wizard") {
 		t.Errorf("completion 'eggs produce --wiz' must no longer contain --wizard: %q", got)

@@ -27,7 +27,6 @@ func runDestroy(args []string) int {
 	}
 
 	workDir := fs.String("work-dir", defWork, "Working directory to unmount and remove")
-	pathAlias := fs.String("path", "", "Alias for --work-dir")
 
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -37,9 +36,6 @@ func runDestroy(args []string) int {
 	}
 
 	targetWork := *workDir
-	if *pathAlias != "" {
-		targetWork = *pathAlias
-	}
 	if fs.NArg() > 0 {
 		targetWork = fs.Arg(0)
 	}

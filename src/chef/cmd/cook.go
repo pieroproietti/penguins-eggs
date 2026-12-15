@@ -39,7 +39,7 @@ var (
 
 func cookCmd() *cobra.Command {
 	var dryRun, pull bool
-	var pkgFlag, legacyFamily, initSystem, sysroot string
+	var pkgFlag, initSystem, sysroot string
 	var repoURL, branch string
 
 	cmd := &cobra.Command{
@@ -48,11 +48,8 @@ func cookCmd() *cobra.Command {
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeCookRecipes,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !dryRun && (pkgFlag != "" || legacyFamily != "" || initSystem != "") {
-				return fmt.Errorf("--pkg/--family and --init are only allowed with --dry-run")
-			}
-			if pkgFlag != "" && legacyFamily != "" && provision.NormalizePkgManager(pkgFlag) != provision.NormalizePkgManager(legacyFamily) {
-				return fmt.Errorf("conflicting --pkg (%s) and --family (%s) values", pkgFlag, legacyFamily)
+			if !dryRun && (pkgFlag != "" || initSystem != "") {
+				return fmt.Errorf("--pkg and --init are only allowed with --dry-run")
 			}
 
 			pulled := false
@@ -115,14 +112,11 @@ func cookCmd() *cobra.Command {
 				return err
 			}
 
-			rawOverride := strings.ToLower(strings.TrimSpace(pkgFlag))
-			if rawOverride == "" {
-				rawOverride = strings.ToLower(strings.TrimSpace(legacyFamily))
-			}
+			pkgOverride := strings.ToLower(strings.TrimSpace(pkgFlag))
 
 			var targetPkg string
-			if rawOverride != "" {
-				targetPkg = provision.NormalizePkgManager(rawOverride)
+			if pkgOverride != "" {
+				targetPkg = pkgOverride
 			} else {
 				detected, err := detectPkgMgrFn()
 				if err != nil {
@@ -131,14 +125,12 @@ func cookCmd() *cobra.Command {
 				targetPkg = detected
 			}
 
-			targetInit := initSystem
+			targetInit := strings.ToLower(strings.TrimSpace(initSystem))
 			if targetInit == "" {
 				switch {
-				case rawOverride == "devuan":
-					targetInit = "sysvinit"
 				case dryRun && targetPkg == "apk":
 					targetInit = "openrc"
-				case dryRun && rawOverride != "":
+				case dryRun && pkgOverride != "":
 					targetInit = "systemd"
 				default:
 					targetInit = detectInit()
@@ -223,7 +215,6 @@ func cookCmd() *cobra.Command {
 
 	cmd.Flags().BoolVarP(&dryRun, "dry-run", "n", false, "Print the plan without executing commands or writing files")
 	cmd.Flags().StringVar(&pkgFlag, "pkg", "", "Preview a package manager: apt, pacman, dnf, zypper or apk (dry-run only)")
-	cmd.Flags().StringVar(&legacyFamily, "family", "", "Legacy alias for --pkg (dry-run only)")
 	cmd.Flags().StringVar(&initSystem, "init", "", "Preview an init system: systemd, openrc, sysvinit (optional preview override, dry-run only)")
 	cmd.Flags().StringVar(&sysroot, "sysroot", "", "Copy the contents of a local sysroot directory to /, preserving archive metadata, ACLs and xattrs")
 	cmd.Flags().BoolVarP(&pull, "pull", "p", false, "Clone or pull the chef repository in ~/.chef before cooking")
@@ -238,22 +229,6 @@ func cookCmd() *cobra.Command {
 			"dnf\tDNF (Fedora, RHEL, Rocky, AlmaLinux)",
 			"zypper\tZypper (openSUSE Tumbleweed / Leap)",
 			"apk\tAPK (Alpine Linux)",
-		}, cobra.ShellCompDirectiveNoFileComp
-	})
-	_ = cmd.RegisterFlagCompletionFunc("family", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-		return []string{
-			"apt\tAPT package manager",
-			"pacman\tpacman package manager",
-			"dnf\tDNF package manager",
-			"zypper\tZypper package manager",
-			"apk\tAPK package manager",
-			"debian\tLegacy alias for apt",
-			"devuan\tLegacy alias for apt (sysvinit)",
-			"openkylin\tLegacy alias for apt",
-			"archlinux\tLegacy alias for pacman",
-			"fedora\tLegacy alias for dnf",
-			"opensuse\tLegacy alias for zypper",
-			"alpine\tLegacy alias for apk",
 		}, cobra.ShellCompDirectiveNoFileComp
 	})
 	_ = cmd.RegisterFlagCompletionFunc("init", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {

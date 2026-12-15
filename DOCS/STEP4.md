@@ -63,7 +63,7 @@ To keep package boundaries strict and prevent circular imports, the suite builds
 | Binary | Entrypoint | Core Packages | Role and Dependency Boundary |
 | :--- | :--- | :--- | :--- |
 | **`eggs`** | `src/cmd/` | `sys`, `config`, `detect`, `census`, `tools`, `krill`, `ovary`, `mcp` | Core Live ISO remastering engine, `Krill`/Calamares system installer, `export`, `tools`, and `mcp` server. |
-| **`chef`** | `src/cmd/chef/` | `src/chef/{cmd,pkg,recipes}`, `src/detect`, `src/sys` | Declarative YAML system provisioning (`~/.chef` or embedded catalog, `sysroot` overlays, TUI picker). Detects the host `PackageManager` via `src/detect`; zero coupling to `ovary`/`krill`. |
+| **`chef`** | `src/cmd/chef/` | `src/chef/{cmd,pkg,recipes}`, `src/detect` | Declarative YAML system provisioning (`~/.chef` or embedded catalog, `sysroot` overlays, TUI picker). Detects the host `PackageManager` via `src/detect`; zero coupling to `ovary`/`krill`. |
 | **`wizard`** | `src/cmd/wizard/` | `src/wizard/` | Bubble Tea TUI dashboard with **zero internal package dependencies**: invokes `eggs` from `PATH` via `os/exec` with CLI preview, `sudo`/`pkexec` elevation, and live log streaming. |
 | **`eggs-setup`** | `src/cmd/eggs-setup/` | `src/cmd/eggs-setup/` | Self-contained universal installer (`go:embed` of `eggs`, `chef`, `wizard`): atomic install into `/usr/local/bin` (or `--usr-bin`), shell completions (`bash`, `zsh`, `fish`), and `--uninstall`. |
 

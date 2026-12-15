@@ -134,16 +134,15 @@ func TestChefDynamicCompletions(t *testing.T) {
 			t.Fatalf("__complete failed: %v", err)
 		}
 		got := out.String()
-		for _, want := range []string{"cook\t", "export\t", "version\t"} {
+		for _, want := range []string{"cook\t", "version\t"} {
 			if !strings.Contains(got, want) {
 				t.Fatalf("expected top-level completion to contain %q, got:\n%s", want, got)
 			}
 		}
-		if strings.Contains(got, "completion\t") {
-			t.Fatalf("did not expect hidden 'completion' command in completion, got:\n%s", got)
-		}
-		if strings.Contains(got, "tools\t") {
-			t.Fatalf("did not expect removed 'tools' command in completion, got:\n%s", got)
+		for _, forbidden := range []string{"completion\t", "tools\t", "export\t", "_gen_docs\t"} {
+			if strings.Contains(got, forbidden) {
+				t.Fatalf("did not expect %q command in completion, got:\n%s", forbidden, got)
+			}
 		}
 	})
 
@@ -198,19 +197,6 @@ func TestChefDynamicCompletions(t *testing.T) {
 		for _, mgr := range []string{"apt\t", "pacman\t", "dnf\t", "zypper\t", "apk\t"} {
 			if !strings.Contains(pkgOut.String(), mgr) {
 				t.Fatalf("expected --pkg completion %q, got:\n%s", mgr, pkgOut.String())
-			}
-		}
-
-		var famOut bytes.Buffer
-		rootCmd.SetOut(&famOut)
-		rootCmd.SetErr(&famOut)
-		rootCmd.SetArgs([]string{"__complete", "cook", "--family", ""})
-		if err := rootCmd.Execute(); err != nil {
-			t.Fatalf("__complete cook --family failed: %v", err)
-		}
-		for _, fam := range []string{"apt\t", "debian\t", "archlinux\t", "fedora\t", "opensuse\t", "alpine\t"} {
-			if !strings.Contains(famOut.String(), fam) {
-				t.Fatalf("expected --family completion %q, got:\n%s", fam, famOut.String())
 			}
 		}
 	})

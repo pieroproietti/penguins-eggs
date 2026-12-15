@@ -94,6 +94,15 @@ func TestDispatchSubcommands(t *testing.T) {
 	if code := dispatch([]string{"produce", "--wizard"}); code != 2 {
 		t.Fatalf("dispatch(produce --wizard) should have been removed (exit 2), got %d", code)
 	}
+	if code := dispatch([]string{"produce", "--cryptedclone"}); code != 2 {
+		t.Fatalf("dispatch(produce --cryptedclone) should have been removed (exit 2), got %d", code)
+	}
+	if code := dispatch([]string{"produce", "--path", "/tmp"}); code != 2 {
+		t.Fatalf("dispatch(produce --path) should have been removed (exit 2), got %d", code)
+	}
+	if code := dispatch([]string{"destroy", "--path", "/tmp"}); code != 2 {
+		t.Fatalf("dispatch(destroy --path) should have been removed (exit 2), got %d", code)
+	}
 	if code := dispatch([]string{"produce", "--clone", "--crypted"}); code != 2 {
 		t.Fatalf("dispatch(produce --clone --crypted) should fail due to mutual exclusion (exit 2), got %d", code)
 	}

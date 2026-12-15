@@ -14,8 +14,8 @@ import (
 )
 
 // Recipe profiles are complete, explicit definitions keyed by package manager
-// ("apt", "pacman", "dnf", "zypper", "apk"), with transparent fallback support
-// for legacy distribution family keys ("debian", "archlinux", "fedora", "opensuse", "alpine").
+// ("apt", "pacman", "dnf", "zypper", "apk"), with optional ":init" subprofiles
+// (e.g. "apt:systemd", "apk:openrc").
 type Recipe struct {
 	Version     int                `yaml:"version"`
 	Name        string             `yaml:"name"`
@@ -64,42 +64,28 @@ func Load(r io.Reader) (Recipe, error) {
 	return recipe, nil
 }
 
-// normalizeProfilesMap canonicalizes profile keys from legacy distro family names
-// (e.g., "debian", "debian:systemd") to canonical package manager names (e.g., "apt", "apt:systemd").
-// If both a legacy key and a canonical key exist in the same map, the canonical key overrides.
+// normalizeProfilesMap canonicalizes profile keys (e.g., trimming whitespace,
+// lowercasing, and normalizing "apt/systemd" or "apt:systemd" to "apt:systemd").
 func normalizeProfilesMap(in map[string]Profile) map[string]Profile {
 	out := make(map[string]Profile, len(in))
 	if len(in) == 0 {
 		return out
 	}
 
-	var legacyKeys, canonicalKeys []string
+	keys := make([]string, 0, len(in))
 	for k := range in {
-		_, _, wasLegacy := canonicalProfileKey(k)
-		if wasLegacy {
-			legacyKeys = append(legacyKeys, k)
-		} else {
-			canonicalKeys = append(canonicalKeys, k)
-		}
+		keys = append(keys, k)
 	}
-	sort.Strings(legacyKeys)
-	sort.Strings(canonicalKeys)
+	sort.Strings(keys)
 
-	applyKey := func(rawKey string) {
-		normPkg, initName, _ := canonicalProfileKey(rawKey)
-		targetKey := formatProfileKey(normPkg, initName)
+	for _, rawKey := range keys {
+		pkgMgr, initName := parseProfileKey(rawKey)
+		targetKey := formatProfileKey(pkgMgr, initName)
 		if existing, ok := out[targetKey]; ok {
 			out[targetKey] = mergeProfiles(existing, in[rawKey])
 		} else {
 			out[targetKey] = in[rawKey]
 		}
-	}
-
-	for _, k := range legacyKeys {
-		applyKey(k)
-	}
-	for _, k := range canonicalKeys {
-		applyKey(k)
 	}
 	return out
 }
@@ -290,10 +276,10 @@ func isCostume(r Recipe) bool {
 }
 
 // Build validates the whole selected profile before creating any operation.
-// pkgMgr accepts canonical package manager names ("apt", "pacman", "dnf", "zypper", "apk")
-// as well as legacy distribution family aliases ("debian", "archlinux", "fedora", "opensuse", "alpine").
+// pkgMgr must be a canonical package manager identifier ("apt", "pacman", "dnf", "zypper", "apk").
 func Build(recipe Recipe, pkgMgr, init string) (Plan, error) {
-	pkgMgr = NormalizePkgManager(pkgMgr)
+	pkgMgr = strings.ToLower(strings.TrimSpace(pkgMgr))
+	init = strings.ToLower(strings.TrimSpace(init))
 	resolved, err := recipe.Resolve()
 	if err != nil {
 		return Plan{Name: recipe.Name, PkgManager: pkgMgr, Init: init}, err

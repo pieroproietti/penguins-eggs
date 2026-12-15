@@ -132,12 +132,12 @@ Once `eggs-setup` completes, three standalone, complementary tools are available
     │   ├── wizard.go                # Single-screen Bubble Tea UI (detect header, produce form, CLI preview)
     │   └── runner.go                # os/exec runner with sudo/pkexec elevation and live log streaming
     ├── chef/                        # Declarative YAML recipe engine (penguins-chef, decoupled from ovary/krill)
-    │   ├── cmd/                     # Cobra CLI commands (`cook`, `export`, `completion`, `version`, `gen-docs`)
+    │   ├── cmd/                     # Cobra CLI commands (`cook`, `completion`, `version`)
     │   ├── pkg/
     │   │   ├── chef/                # Recipe catalog resolution and Git repo clone/pull (`~/.chef`)
     │   │   ├── provision/           # YAML model, step planner, package/init backends (`apt`, `pacman`, `dnf`, `zypper`, `apk`), and `sysroot` sync
     │   │   ├── tui/                 # Interactive Bubble Tea recipe selector
-    │   │   └── utils/               # Command runner and structured logging
+    │   │   └── utils/               # Command execution and terminal output helpers
     │   └── recipes/                 # YAML recipes and sysroot overlays (base, costumes, de, dm, development, ...)
     ├── ovary/                       # ISO remastering and build pipeline
     │   ├── ovary.go                 # Main 7-step workflow (Preflight, Produce, Destroy)

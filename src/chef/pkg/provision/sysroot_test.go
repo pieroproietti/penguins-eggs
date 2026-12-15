@@ -205,7 +205,7 @@ func TestRecipeSysrootResolvedRelativeToRecipe(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "recipe.yaml")
-	if err := os.WriteFile(path, []byte("version: 1\nname: test\nsysroot: assets\nprofiles: {fedora: {}}\n"), 0644); err != nil {
+	if err := os.WriteFile(path, []byte("version: 1\nname: test\nsysroot: assets\nprofiles: {dnf: {}}\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	f, err := os.Open(path)
@@ -218,7 +218,7 @@ func TestRecipeSysrootResolvedRelativeToRecipe(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(t.TempDir())
-	plan, err := Build(recipe, "fedora", "systemd")
+	plan, err := Build(recipe, "dnf", "systemd")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +228,7 @@ func TestRecipeSysrootResolvedRelativeToRecipe(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "assets")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Build(recipe, "fedora", "systemd"); err == nil {
+	if _, err := Build(recipe, "dnf", "systemd"); err == nil {
 		t.Fatal("accepted missing recipe sysroot")
 	}
 }

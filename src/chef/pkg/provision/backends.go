@@ -6,39 +6,21 @@ import (
 	"strings"
 )
 
-// NormalizePkgManager maps canonical package manager names and legacy distribution
-// family aliases to the canonical package manager identifier ("apt", "pacman", "dnf", "zypper", "apk").
-func NormalizePkgManager(name string) string {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "apt", "debian", "ubuntu", "devuan", "openkylin":
-		return "apt"
-	case "pacman", "arch", "archlinux", "manjaro":
-		return "pacman"
-	case "dnf", "fedora", "rhel", "openeuler":
-		return "dnf"
-	case "zypper", "opensuse", "suse":
-		return "zypper"
-	case "apk", "alpine":
-		return "apk"
-	default:
-		return strings.ToLower(strings.TrimSpace(name))
-	}
-}
-
-// canonicalProfileKey normalizes a recipe profile key (including optional ":init" or "/init"
-// subprofile suffixes) from legacy distro family names to canonical package manager names.
-func canonicalProfileKey(key string) (pkgMgr string, initName string, wasLegacy bool) {
-	trimmed := strings.TrimSpace(key)
+// parseProfileKey normalizes a recipe profile key (including optional ":init" or "/init"
+// subprofile suffixes) into canonical lowercase package manager and init identifiers.
+func parseProfileKey(key string) (pkgMgr string, initName string) {
+	trimmed := strings.ToLower(strings.TrimSpace(key))
 	base := trimmed
 	if idx := strings.IndexAny(trimmed, ":/"); idx != -1 {
-		base = trimmed[:idx]
+		base = strings.TrimSpace(trimmed[:idx])
 		initName = strings.TrimSpace(trimmed[idx+1:])
 	}
-	norm := NormalizePkgManager(base)
-	return norm, initName, norm != strings.ToLower(strings.TrimSpace(base))
+	return base, initName
 }
 
 func formatProfileKey(pkgMgr, initName string) string {
+	pkgMgr = strings.ToLower(strings.TrimSpace(pkgMgr))
+	initName = strings.ToLower(strings.TrimSpace(initName))
 	if initName == "" {
 		return pkgMgr
 	}
@@ -58,7 +40,7 @@ type packageBackend interface {
 }
 
 func packagesFor(pkgMgr string) (packageBackend, error) {
-	switch NormalizePkgManager(pkgMgr) {
+	switch strings.ToLower(strings.TrimSpace(pkgMgr)) {
 	case "apt":
 		return aptBackend{}, nil
 	case "pacman":
