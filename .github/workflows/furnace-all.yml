@@ -25,6 +25,7 @@ jobs:
           - devuan
           - fedora
           - manjaro
+          - openeuler
           - openkylin
           - opensuse
           - ubuntu

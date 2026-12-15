@@ -15,6 +15,7 @@ on:
           - devuan
           - fedora
           - manjaro
+          - openeuler
           - openkylin
           - opensuse
           - ubuntu
@@ -78,9 +79,10 @@ jobs:
               devuan)    VMID=304 ;;
               fedora)    VMID=305 ;;
               manjaro)   VMID=306 ;;
-              openkylin) VMID=307 ;;
-              opensuse)  VMID=308 ;;
-              ubuntu)    VMID=309 ;;
+              openeuler) VMID=307 ;;
+              openkylin) VMID=308 ;;
+              opensuse)  VMID=309 ;;
+              ubuntu)    VMID=310 ;;
               *)
                 echo "❌ Unrecognized distro '${{ inputs.os }}' and no vmid specified!" >&2
                 exit 1
