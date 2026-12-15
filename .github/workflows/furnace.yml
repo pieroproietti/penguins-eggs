@@ -19,11 +19,6 @@ on:
           - openkylin
           - opensuse
           - ubuntu
-      release_tag:
-        description: 'GitHub Release tag to install (default: latest, or local for /eggs on Proxmox)'
-        required: false
-        default: 'latest'
-        type: string
 
   workflow_call:
     inputs:
@@ -37,10 +32,6 @@ on:
         required: false
         type: string
         default: 'amd64'
-      release_tag:
-        required: false
-        type: string
-        default: 'latest'
       subnet:
         required: false
         type: string
@@ -98,100 +89,6 @@ jobs:
           echo "PVE_USER=${PROXMOX_USER:-root}" >> "$GITHUB_ENV"
           echo "PVE_PASS=$PROXMOX_PASSWD" >> "$GITHUB_ENV"
           echo "PVE_HOST=$PVE_HOST" >> "$GITHUB_ENV"
-
-      - name: 📥 Fetch eggs-setup (${{ inputs.os }}, ${{ inputs.release_tag || 'latest' }})
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          TARGET_ARCH: ${{ env.TARGET_ARCH }}
-          RELEASE_TAG: ${{ inputs.release_tag || 'latest' }}
-          PKG_DIR: .furnace-pkg-${{ inputs.os }}
-          SSHPASS: ${{ env.PVE_PASS }}
-          PVE_USER: ${{ env.PVE_USER }}
-          PVE_HOST: ${{ env.PVE_HOST }}
-        run: |
-          set -euo pipefail
-          rm -rf "$PKG_DIR"
-          mkdir -p "$PKG_DIR"
-
-          if [ "${RELEASE_TAG}" = "local" ]; then
-            echo "📥 Fetching local eggs-setup from ${PVE_HOST}:/eggs/..."
-            REMOTE_BIN=$(sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER}@${PVE_HOST}" \
-              "ls -1t /eggs/eggs-setup*-${TARGET_ARCH} /eggs/eggs-setup 2>/dev/null | head -n 1" || true)
-            if [ -z "$REMOTE_BIN" ]; then
-              echo "❌ No eggs-setup for '${TARGET_ARCH}' found in ${PVE_HOST}:/eggs/ (run 'eggs export pkg')." >&2
-              exit 1
-            fi
-            sshpass -e scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER}@${PVE_HOST}:${REMOTE_BIN}" "${PKG_DIR}/eggs-setup"
-          else
-            ASSET_INFO=$(python3 - << 'PY'
-          import json, os, re, sys, urllib.error, urllib.request
-          repo = os.environ.get("REPO") or "pieroproietti/penguins-eggs"
-          arch = (os.environ.get("TARGET_ARCH") or "amd64").strip()
-          tag = (os.environ.get("RELEASE_TAG") or "latest").strip()
-          token = (os.environ.get("GH_TOKEN") or "").strip()
-
-          def get(path):
-              req = urllib.request.Request(f"https://api.github.com/repos/{repo}{path}")
-              req.add_header("Accept", "application/vnd.github+json")
-              req.add_header("User-Agent", "penguins-eggs-furnace")
-              if token:
-                  req.add_header("Authorization", f"Bearer {token}")
-              with urllib.request.urlopen(req, timeout=30) as r:
-                  return json.loads(r.read().decode())
-
-          pat = re.compile(rf"^eggs-setup(?:-[A-Za-z0-9._-]+)?-{re.escape(arch)}(?:\.zip|\.tar\.gz|\.tgz)?$")
-          plain = re.compile(r"^eggs-setup(?:\.zip|\.tar\.gz|\.tgz)?$")
-          bad = (".sha256", ".sha512", ".md5", ".sig", ".asc", ".txt", "~")
-
-          def pick(rel):
-              assets = [a for a in (rel.get("assets") or []) if not (a.get("name") or "").endswith(bad)]
-              cands = [a for a in assets if pat.match(a.get("name") or "")]
-              if not cands and arch == "amd64":
-                  cands = [a for a in assets if plain.match(a.get("name") or "")]
-              return cands[-1] if cands else None
-
-          rels = []
-          if not tag or tag == "latest":
-              try:
-                  rels.append(get("/releases/latest"))
-              except urllib.error.HTTPError as e:
-                  if e.code != 404:
-                      raise
-              rels.extend(get("/releases?per_page=10") or [])
-          else:
-              for cand in ([tag] if tag.startswith("v") else [tag, "v" + tag]):
-                  try:
-                      rels.append(get(f"/releases/tags/{cand}"))
-                      break
-                  except urllib.error.HTTPError as e:
-                      if e.code != 404:
-                          raise
-
-          for r in rels:
-              a = pick(r)
-              if a:
-                  print(a["name"])
-                  print(a["browser_download_url"])
-                  sys.exit(0)
-          sys.exit(f"❌ No eggs-setup asset for '{arch}' found on {repo} (tag: {tag}).")
-          PY
-            )
-            ASSET_NAME=$(printf '%s\n' "$ASSET_INFO" | sed -n '1p')
-            ASSET_URL=$(printf '%s\n' "$ASSET_INFO" | sed -n '2p')
-            echo "📥 Downloading ${ASSET_NAME}..."
-            curl -fsSL --retry 3 -o "${PKG_DIR}/${ASSET_NAME}" "${ASSET_URL}"
-            case "$ASSET_NAME" in
-              *.zip)          unzip -qo "${PKG_DIR}/${ASSET_NAME}" -d "${PKG_DIR}/" && rm -f "${PKG_DIR}/${ASSET_NAME}" ;;
-              *.tar.gz|*.tgz) tar -xzf "${PKG_DIR}/${ASSET_NAME}" -C "${PKG_DIR}/" && rm -f "${PKG_DIR}/${ASSET_NAME}" ;;
-            esac
-            SETUP_FOUND=$(find "$PKG_DIR" -maxdepth 2 -type f -name "eggs-setup*" | head -n 1)
-            if [ "$SETUP_FOUND" != "${PKG_DIR}/eggs-setup" ]; then
-              mv -f "$SETUP_FOUND" "${PKG_DIR}/eggs-setup"
-            fi
-          fi
-          python3 -c 'import sys; assert open(sys.argv[1],"rb").read(4)==b"\x7fELF", "Invalid ELF binary"' "${PKG_DIR}/eggs-setup"
-          chmod 0755 "${PKG_DIR}/eggs-setup"
 
       - name: 🔄 Boot VM and Wait for SSH
         env:
@@ -265,20 +162,19 @@ jobs:
           done
           echo "✅ SSH ready!"
 
-      - name: 📦 Upgrade Packages, Install eggs-setup, and Reboot (${{ inputs.os }})
+      - name: 📦 Upgrade Packages, Download Latest eggs-setup from GitHub, and Reboot (${{ inputs.os }})
         env:
           SSHPASS: ${{ env.VM_PASS }}
           VM_PASS: ${{ env.VM_PASS }}
           VM_USER: ${{ env.VM_USER }}
           VM_IP: ${{ env.VM_IP }}
-          PKG_DIR: .furnace-pkg-${{ inputs.os }}
+          REPO: ${{ github.repository }}
+          TARGET_ARCH: ${{ env.TARGET_ARCH }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          sshpass -e scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PKG_DIR}/eggs-setup" "${VM_USER}@${VM_IP}:/tmp/eggs-setup"
-          rm -rf "$PKG_DIR"
-
           sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${VM_USER}@${VM_IP}" \
-            "VM_PASS='$VM_PASS' sh -s" << 'EOF'
+            "VM_PASS='$VM_PASS' REPO='$REPO' TARGET_ARCH='$TARGET_ARCH' GH_TOKEN='$GH_TOKEN' sh -s" << 'EOF'
           set -eu
           run_sudo() { printf '%s\n' "$VM_PASS" | sudo -S "$@"; }
 
@@ -286,9 +182,9 @@ jobs:
           run_sudo rm -f /etc/apt/sources.list.d/penguins-* /etc/yum.repos.d/penguins-* /etc/zypp/repos.d/penguins-*
 
           if command -v apk >/dev/null 2>&1; then
-            run_sudo sh -c 'apk update && apk upgrade && apk add sshpass'
+            run_sudo sh -c 'apk update && apk upgrade && apk add sshpass curl ca-certificates'
           elif command -v pacman >/dev/null 2>&1; then
-            run_sudo pacman -Syu --noconfirm --needed sshpass
+            run_sudo pacman -Syu --noconfirm --needed sshpass curl ca-certificates
           elif command -v apt-get >/dev/null 2>&1; then
             run_sudo sh -c '
               set -eu
@@ -305,18 +201,84 @@ jobs:
               dpkg --configure -a
               apt-get update
               apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade -y
-              apt-get install -y sshpass
+              apt-get install -y sshpass curl ca-certificates
             '
           elif command -v dnf >/dev/null 2>&1; then
-            run_sudo sh -c 'dnf upgrade -y && dnf install -y sshpass'
+            run_sudo sh -c 'dnf upgrade -y && dnf install -y sshpass ca-certificates && (command -v curl >/dev/null 2>&1 || dnf install -y curl)'
           elif command -v zypper >/dev/null 2>&1; then
-            run_sudo sh -c 'zypper -n refresh && zypper -n update -y && zypper -n install sshpass'
+            run_sudo sh -c 'zypper -n refresh && zypper -n update -y && zypper -n install sshpass curl ca-certificates'
           else
             echo "❌ No supported package manager found on the VM!" >&2
             exit 1
           fi
 
-          echo "⚙️ Updating penguins-eggs via eggs-setup..."
+          REPO="${REPO:-pieroproietti/penguins-eggs}"
+          if [ -z "${TARGET_ARCH:-}" ]; then
+            case "$(uname -m)" in
+              x86_64)  TARGET_ARCH="amd64" ;;
+              aarch64) TARGET_ARCH="arm64" ;;
+              riscv64) TARGET_ARCH="riscv64" ;;
+              *)       TARGET_ARCH="$(uname -m)" ;;
+            esac
+          fi
+
+          echo "📥 Resolving latest eggs-setup (${TARGET_ARCH}) from GitHub (${REPO})..."
+          gh_api() {
+            if [ -n "${GH_TOKEN:-}" ]; then
+              curl -fsSL \
+                -H "Accept: application/vnd.github+json" \
+                -H "User-Agent: penguins-eggs-furnace" \
+                -H "Authorization: Bearer ${GH_TOKEN}" \
+                "https://api.github.com/repos/${REPO}$1" 2>/dev/null && return 0
+            fi
+            curl -fsSL \
+              -H "Accept: application/vnd.github+json" \
+              -H "User-Agent: penguins-eggs-furnace" \
+              "https://api.github.com/repos/${REPO}$1" 2>/dev/null
+          }
+
+          pick_url() {
+            tr -d '\r' | tr '"' '\n' | awk -v arch="$TARGET_ARCH" '
+              !found && prev == "browser_download_url" && $0 ~ ("^https://.*/releases/download/.*/eggs-setup.*-" arch "$") {
+                print $0
+                found = 1
+              }
+              $0 !~ /^[[:space:]]*:[[:space:]]*$/ { prev = $0 }
+            '
+          }
+
+          ASSET_URL=""
+          for endpoint in "/releases/latest" "/releases?per_page=10"; do
+            ASSET_URL=$(gh_api "$endpoint" | pick_url || true)
+            [ -n "$ASSET_URL" ] && break
+          done
+
+          if [ -z "$ASSET_URL" ]; then
+            LATEST_URL=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)
+            LATEST_TAG="${LATEST_URL##*/}"
+            if [ -n "$LATEST_TAG" ] && [ "$LATEST_TAG" != "latest" ] && [ "$LATEST_TAG" != "releases" ]; then
+              ASSET_URL="https://github.com/${REPO}/releases/download/${LATEST_TAG}/eggs-setup-${LATEST_TAG#v}-${TARGET_ARCH}"
+            fi
+          fi
+
+          if [ -z "$ASSET_URL" ]; then
+            echo "❌ Failed to resolve latest eggs-setup asset for '${TARGET_ARCH}' on ${REPO}!" >&2
+            exit 1
+          fi
+
+          ASSET_NAME="${ASSET_URL##*/}"
+          echo "📥 Downloading ${ASSET_NAME} directly from GitHub..."
+          rm -f /tmp/eggs-setup
+          curl -fsSL --retry 3 -o /tmp/eggs-setup "$ASSET_URL"
+
+          ELF_MAGIC=$(od -An -tx1 -N4 /tmp/eggs-setup 2>/dev/null | tr -d ' \n' || true)
+          if [ "$ELF_MAGIC" != "7f454c46" ]; then
+            echo "❌ Downloaded /tmp/eggs-setup is not a valid ELF binary (magic: ${ELF_MAGIC:-empty})!" >&2
+            rm -f /tmp/eggs-setup
+            exit 1
+          fi
+
+          echo "⚙️ Updating penguins-eggs via ${ASSET_NAME} (--usr-bin)..."
           run_sudo rm -f /usr/local/bin/eggs /usr/local/bin/chef /usr/local/bin/wizard
           chmod 0755 /tmp/eggs-setup
           run_sudo /tmp/eggs-setup --usr-bin
@@ -381,9 +343,7 @@ jobs:
           PVE_USER: ${{ env.PVE_USER }}
           PVE_HOST: ${{ env.PVE_HOST }}
           VMID: ${{ env.VMID }}
-          PKG_DIR: .furnace-pkg-${{ inputs.os }}
         run: |
-          rm -rf "$PKG_DIR"
           if [ -n "${VMID:-}" ]; then
             sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER:-root}@${PVE_HOST:-192.168.1.2}" \
               "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH; qm shutdown ${VMID} --timeout 30 || qm stop ${VMID} || true"

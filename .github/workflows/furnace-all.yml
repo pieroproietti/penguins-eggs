@@ -2,12 +2,6 @@ name: "🏭 Furnace: ALL (Mass Production)"
 
 on:
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: 'GitHub Release tag to install (default: latest, or local for /eggs on Proxmox)'
-        required: false
-        default: 'latest'
-        type: string
 
 jobs:
   bake-all:
@@ -32,5 +26,4 @@ jobs:
     with:
       os: ${{ matrix.os }}
       arch: 'amd64'
-      release_tag: ${{ inputs.release_tag || 'latest' }}
       subnet: '192.168.1'
