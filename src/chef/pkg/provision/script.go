@@ -44,7 +44,7 @@ func (p Plan) Script(w io.Writer) error {
 	for _, s := range p.Steps {
 		// Repository availability probes are internal preflight checks for live execution;
 		// the generated installation script delegates resolution directly to the package manager.
-		if len(s.Availability) > 0 {
+		if len(s.Availability) > 0 || len(s.Alternatives) > 0 {
 			continue
 		}
 
@@ -74,8 +74,26 @@ func (p Plan) Script(w io.Writer) error {
 			if err != nil {
 				return err
 			}
+			var fixed []string
+			var altGroups [][]string
+			for _, pkgSpec := range s.Packages {
+				candidates, _, err := parsePackageSpec(pkgSpec)
+				if err != nil {
+					return err
+				}
+				if len(candidates) == 1 {
+					fixed = append(fixed, candidates[0])
+				} else {
+					altGroups = append(altGroups, candidates)
+				}
+			}
 			writePhaseHeader(s.Phase)
-			fmt.Fprintf(&sb, "%s\n", shellJoin(backend.install(s.Packages)))
+			if len(fixed) > 0 {
+				fmt.Fprintf(&sb, "%s\n", shellJoin(backend.install(fixed)))
+			}
+			for _, group := range altGroups {
+				fmt.Fprintf(&sb, "%s\n", scriptInstallAlternative(pkgMgr, backend, group))
+			}
 
 		case s.File != nil:
 			writePhaseHeader(s.Phase)
@@ -168,6 +186,35 @@ func shellJoin(args []string) string {
 		quoted = append(quoted, shellQuote(a))
 	}
 	return strings.Join(quoted, " ")
+}
+
+func scriptInstallAlternative(pkgMgr string, backend packageBackend, group []string) string {
+	clauses := make([]string, 0, len(group)*2)
+	for _, cand := range group {
+		if chk := scriptInstalledCheck(pkgMgr, cand); chk != "" {
+			clauses = append(clauses, chk)
+		}
+	}
+	for _, cand := range group {
+		clauses = append(clauses, shellJoin(backend.install([]string{cand})))
+	}
+	return strings.Join(clauses, " || ")
+}
+
+func scriptInstalledCheck(pkgMgr, pkg string) string {
+	q := shellQuote(pkg)
+	switch pkgMgr {
+	case "apt":
+		return "[ \"$(dpkg-query -W -f='${Status}' " + q + " 2>/dev/null || true)\" = 'install ok installed' ]"
+	case "pacman":
+		return "pacman -Q " + q + " >/dev/null 2>&1"
+	case "dnf", "zypper":
+		return "rpm -q " + q + " >/dev/null 2>&1"
+	case "apk":
+		return "apk info -e " + q + " >/dev/null 2>&1"
+	default:
+		return ""
+	}
 }
 
 func shellQuote(s string) string {

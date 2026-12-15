@@ -23,6 +23,7 @@ type Step struct {
 	Phase         string
 	Command       []string
 	Availability  []string
+	Alternatives  []string
 	Packages      []string
 	File          *File
 	Hostname      string
@@ -64,6 +65,9 @@ func (p Plan) Describe(w io.Writer) error {
 		detail := strings.Join(s.Command, " ")
 		if len(s.Availability) > 0 {
 			detail = "check " + strings.Join(s.Availability, " ")
+		}
+		if len(s.Alternatives) > 0 {
+			detail = "check alternative " + strings.Join(s.Alternatives, " | ")
 		}
 		if len(s.Packages) > 0 {
 			detail = "check/install/verify " + strings.Join(s.Packages, " ")
@@ -116,6 +120,7 @@ func (p Plan) Execute(ctx context.Context, r Runner, w io.Writer) error {
 			}
 		}
 	}
+	resolvedAlts := make(map[string]string)
 	for _, s := range p.Steps {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -123,7 +128,7 @@ func (p Plan) Execute(ctx context.Context, r Runner, w io.Writer) error {
 		if _, err := fmt.Fprintf(w, "[%s] %s\n", s.Phase, s.ID); err != nil {
 			return err
 		}
-		if err := p.executeStep(ctx, r, s); err != nil {
+		if err := p.executeStep(ctx, r, s, resolvedAlts); err != nil {
 			return fmt.Errorf("%s failed (completed operations remain applied): %w", s.ID, err)
 		}
 	}
@@ -147,7 +152,30 @@ func (p Plan) installed(ctx context.Context, r Runner, pkg string) (bool, error)
 	return backend.isInstalled(out), nil
 }
 
-func (p Plan) executeStep(ctx context.Context, r Runner, s Step) error {
+func (p Plan) firstAvailableAlternative(ctx context.Context, r Runner, backend packageBackend, candidates []string) (string, error) {
+	pkgMgr := strings.ToLower(strings.TrimSpace(p.PkgManager))
+	for _, cand := range candidates {
+		out, err := r.Output(ctx, backend.availability(cand))
+		if err != nil {
+			var exitErr interface{ ExitCode() int }
+			if errors.As(err, &exitErr) {
+				code := exitErr.ExitCode()
+				// Missing candidates exit with 1 (e.g. pacman -Si) or 104 (zypper search);
+				// missing binaries, permission errors, and signals abort immediately.
+				if code == 1 || (pkgMgr == "zypper" && code == 104) {
+					continue
+				}
+			}
+			return "", err
+		}
+		if backend.validateAvailability(out) == nil {
+			return cand, nil
+		}
+	}
+	return "", fmt.Errorf("no install candidate in configured repositories for %s", strings.Join(candidates, " | "))
+}
+
+func (p Plan) executeStep(ctx context.Context, r Runner, s Step, resolvedAlts map[string]string) error {
 	if s.Sysroot != "" {
 		return reconcileSysroot(ctx, r, s.Sysroot, "/")
 	}
@@ -165,15 +193,61 @@ func (p Plan) executeStep(ctx context.Context, r Runner, s Step) error {
 		}
 		return backend.validateAvailability(out)
 	}
+	if len(s.Alternatives) > 0 {
+		backend, err := packagesFor(p.PkgManager)
+		if err != nil {
+			return err
+		}
+		chosen, err := p.firstAvailableAlternative(ctx, r, backend, s.Alternatives)
+		if err != nil {
+			return err
+		}
+		if resolvedAlts != nil {
+			resolvedAlts[strings.Join(s.Alternatives, " | ")] = chosen
+		}
+		return nil
+	}
 	if len(s.Packages) > 0 {
 		var missing []string
-		for _, pkg := range s.Packages {
-			ok, err := p.installed(ctx, r, pkg)
+		seenMissing := make(map[string]bool)
+		for _, pkgSpec := range s.Packages {
+			candidates, canonical, err := parsePackageSpec(pkgSpec)
 			if err != nil {
 				return err
 			}
-			if !ok {
-				missing = append(missing, pkg)
+			anyInstalled := false
+			for _, cand := range candidates {
+				ok, err := p.installed(ctx, r, cand)
+				if err != nil {
+					return err
+				}
+				if ok {
+					anyInstalled = true
+					break
+				}
+			}
+			if anyInstalled {
+				continue
+			}
+			target := candidates[0]
+			if len(candidates) > 1 {
+				if chosen, ok := resolvedAlts[canonical]; ok && chosen != "" {
+					target = chosen
+				} else {
+					backend, err := packagesFor(p.PkgManager)
+					if err != nil {
+						return err
+					}
+					chosen, err = p.firstAvailableAlternative(ctx, r, backend, candidates)
+					if err != nil {
+						return err
+					}
+					target = chosen
+				}
+			}
+			if !seenMissing[target] {
+				seenMissing[target] = true
+				missing = append(missing, target)
 			}
 		}
 		if len(missing) == 0 {

@@ -69,7 +69,7 @@ profiles:
     packages:
       - sudo
       - curl
-      - wget2-wget
+      - wget2-wget | wget
       - git
       - ca-certificates
       - nano

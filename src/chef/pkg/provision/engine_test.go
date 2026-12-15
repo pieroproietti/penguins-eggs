@@ -1678,3 +1678,161 @@ func TestBuildManyCombinesLeavesAndDiamondIncludes(t *testing.T) {
 		t.Fatalf("expected missing profile error for alpine-only, got: %v", err)
 	}
 }
+
+func TestPackageAlternativesResolutionAndColibriOpenEuler(t *testing.T) {
+	// 1. Invalid alternative expressions must be rejected at Build time.
+	for _, bad := range []string{"", "|", "wget |", "| wget", "wget || curl", "wget | --bad", "--bad | wget"} {
+		r := Recipe{
+			Version:  1,
+			Name:     "invalid-alt",
+			Profiles: map[string]Profile{"dnf": {Packages: []string{bad}}},
+		}
+		if _, err := Build(r, "dnf", "systemd"); err == nil {
+			t.Fatalf("expected invalid package alternative %q to be rejected", bad)
+		}
+	}
+
+	// 2. Across all 5 backends: falls back when primary is unavailable, installs primary when available,
+	// stays idempotent when fallback is already installed, and aborts preflight if none is available.
+	for _, pkgMgr := range []string{"apt", "pacman", "dnf", "zypper", "apk"} {
+		t.Run(pkgMgr, func(t *testing.T) {
+			initSys := "systemd"
+			if pkgMgr == "apk" {
+				initSys = "openrc"
+			}
+			cfgPath := filepath.Join(t.TempDir(), "etc", "chef-alt.conf")
+			rec := Recipe{
+				Version: 1,
+				Name:    "alt-test",
+				Profiles: map[string]Profile{
+					pkgMgr: {
+						Packages: []string{"sudo", "wget2-wget | wget", "git"},
+						Files:    []File{{Path: cfgPath, Content: "ok\n"}},
+					},
+				},
+			}
+			plan, err := Build(rec, pkgMgr, initSys)
+			if err != nil {
+				t.Fatalf("Build failed: %v", err)
+			}
+
+			// Fallback case (openEuler-like: wget2-wget missing, wget available)
+			fallbackRunner := &fakeRunner{
+				pkgMgr:      pkgMgr,
+				installed:   map[string]bool{},
+				unavailable: "wget2-wget",
+			}
+			if err := plan.Execute(context.Background(), fallbackRunner, io.Discard); err != nil {
+				t.Fatalf("Execute fallback failed for %s: %v", pkgMgr, err)
+			}
+			if !fallbackRunner.installed["wget"] || fallbackRunner.installed["wget2-wget"] {
+				t.Fatalf("expected fallback 'wget' installed, got: %v", fallbackRunner.installed)
+			}
+
+			// Re-run when fallback 'wget' is already installed must perform no package install.
+			fallbackRunner.events = nil
+			if err := plan.Execute(context.Background(), fallbackRunner, io.Discard); err != nil {
+				t.Fatalf("re-run Execute failed for %s: %v", pkgMgr, err)
+			}
+			for _, ev := range fallbackRunner.events {
+				if strings.Contains(ev, " install ") || strings.Contains(ev, "apk add ") || strings.Contains(ev, " --needed ") {
+					t.Fatalf("unexpected reinstall when alternative already satisfied: %s", ev)
+				}
+			}
+
+			// Primary case (Fedora-like: wget2-wget available)
+			primaryRunner := &fakeRunner{
+				pkgMgr:    pkgMgr,
+				installed: map[string]bool{},
+			}
+			if err := plan.Execute(context.Background(), primaryRunner, io.Discard); err != nil {
+				t.Fatalf("Execute primary failed for %s: %v", pkgMgr, err)
+			}
+			if !primaryRunner.installed["wget2-wget"] || primaryRunner.installed["wget"] {
+				t.Fatalf("expected primary 'wget2-wget' installed, got: %v", primaryRunner.installed)
+			}
+
+			// Neither candidate available -> preflight fails before installing sudo/git or writing cfgPath.
+			noCandPath := filepath.Join(t.TempDir(), "etc", "never.conf")
+			noCandPlan, err := Build(Recipe{
+				Version: 1,
+				Name:    "none-avail",
+				Profiles: map[string]Profile{
+					pkgMgr: {
+						Packages: []string{"sudo", "missing-a | missing-b"},
+						Files:    []File{{Path: noCandPath, Content: "no\n"}},
+					},
+				},
+			}, pkgMgr, initSys)
+			if err != nil {
+				t.Fatal(err)
+			}
+			noCandRunner := &fakeRunner{
+				pkgMgr:      pkgMgr,
+				installed:   map[string]bool{"missing-a": false},
+				unavailable: "missing-b",
+			}
+			// Mark both missing-a and missing-b unavailable by wrapping fakeRunner.
+			bothUnavailable := &multiUnavailableRunner{
+				fakeRunner:  noCandRunner,
+				unavailable: map[string]bool{"missing-a": true, "missing-b": true},
+			}
+			if err := noCandPlan.Execute(context.Background(), bothUnavailable, io.Discard); err == nil {
+				t.Fatal("expected preflight failure when all alternatives are unavailable")
+			}
+			if noCandRunner.installed["sudo"] {
+				t.Fatal("installed packages before all alternative preflight checks passed")
+			}
+			if _, err := os.Stat(noCandPath); !os.IsNotExist(err) {
+				t.Fatal("wrote file after failed alternative preflight")
+			}
+		})
+	}
+
+	// 3. End-to-end colibri recipe on dnf when wget2-wget does not exist (openEuler).
+	f, err := os.Open("../../recipes/costumes/colibri/colibri.yaml")
+	if err != nil {
+		t.Fatalf("failed to open colibri.yaml: %v", err)
+	}
+	defer f.Close()
+	colibri, err := Load(f)
+	if err != nil {
+		t.Fatalf("failed to load colibri.yaml: %v", err)
+	}
+	colibriPlan, err := Build(colibri, "dnf", "systemd")
+	if err != nil {
+		t.Fatalf("Build(colibri, dnf, systemd) failed: %v", err)
+	}
+	foundAltStep := false
+	for _, s := range colibriPlan.Steps {
+		if s.ID == "available:wget2-wget|wget" && reflect.DeepEqual(s.Alternatives, []string{"wget2-wget", "wget"}) {
+			foundAltStep = true
+			break
+		}
+	}
+	if !foundAltStep {
+		t.Fatalf("expected available:wget2-wget|wget step in colibri dnf plan")
+	}
+}
+
+type multiUnavailableRunner struct {
+	*fakeRunner
+	unavailable map[string]bool
+}
+
+func (m *multiUnavailableRunner) Output(ctx context.Context, args []string) (string, error) {
+	last := args[len(args)-1]
+	prev := m.fakeRunner.unavailable
+	if m.unavailable[last] {
+		m.fakeRunner.unavailable = last
+		if args[0] == "zypper" {
+			// Exercise zypper exit status 104 (ZYPPER_EXIT_INF_CAP_NOT_FOUND) on missing candidates.
+			m.fakeRunner.events = append(m.fakeRunner.events, strings.Join(args, " "))
+			m.fakeRunner.unavailable = prev
+			return "<stream><search-result/></stream>", statusError(104)
+		}
+	}
+	out, err := m.fakeRunner.Output(ctx, args)
+	m.fakeRunner.unavailable = prev
+	return out, err
+}

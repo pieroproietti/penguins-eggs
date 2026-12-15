@@ -233,15 +233,17 @@ func mergeProfiles(base, override Profile) Profile {
 
 	seenPkg := make(map[string]bool)
 	for _, pkg := range base.Packages {
-		if !seenPkg[pkg] {
-			seenPkg[pkg] = true
-			res.Packages = append(res.Packages, pkg)
+		key := normalizePackageSpec(pkg)
+		if !seenPkg[key] {
+			seenPkg[key] = true
+			res.Packages = append(res.Packages, key)
 		}
 	}
 	for _, pkg := range override.Packages {
-		if !seenPkg[pkg] {
-			seenPkg[pkg] = true
-			res.Packages = append(res.Packages, pkg)
+		key := normalizePackageSpec(pkg)
+		if !seenPkg[key] {
+			seenPkg[key] = true
+			res.Packages = append(res.Packages, key)
 		}
 	}
 
@@ -413,7 +415,12 @@ func Build(recipe Recipe, pkgMgr, init string) (Plan, error) {
 			return plan, err
 		}
 	}
-	for _, name := range append(append([]string{}, profile.Packages...), profile.Services...) {
+	for _, rawPkg := range profile.Packages {
+		if _, _, err := parsePackageSpec(rawPkg); err != nil {
+			return plan, err
+		}
+	}
+	for _, name := range profile.Services {
 		if !identifier.MatchString(name) {
 			return plan, fmt.Errorf("invalid package or service name %q", name)
 		}
@@ -423,21 +430,39 @@ func Build(recipe Recipe, pkgMgr, init string) (Plan, error) {
 	}
 	seen := map[string]bool{}
 	var packages []string
-	for _, pkg := range profile.Packages {
-		if seen[pkg] {
+	var packageGroups [][]string
+	for _, rawPkg := range profile.Packages {
+		candidates, _, _ := parsePackageSpec(rawPkg)
+		if pkgMgr == "apt" && init != "systemd" {
+			var filtered []string
+			for _, c := range candidates {
+				if !isSystemdSpecificPackage(c) {
+					filtered = append(filtered, c)
+				}
+			}
+			if len(filtered) == 0 {
+				continue
+			}
+			candidates = filtered
+		}
+		canonical := strings.Join(candidates, " | ")
+		if seen[canonical] {
 			continue
 		}
-		if pkgMgr == "apt" && init != "systemd" && isSystemdSpecificPackage(pkg) {
-			continue
-		}
-		seen[pkg] = true
-		packages = append(packages, pkg)
+		seen[canonical] = true
+		packages = append(packages, canonical)
+		packageGroups = append(packageGroups, candidates)
 	}
 	if len(packages) > 0 || len(profile.Repositories) > 0 {
 		plan.Steps = append(plan.Steps, Step{ID: "repositories:prepare", Phase: "repositories", Command: backend.prepare()})
 	}
-	for _, pkg := range packages {
-		plan.Steps = append(plan.Steps, Step{ID: "available:" + pkg, Phase: "repositories", Availability: backend.availability(pkg)})
+	for _, group := range packageGroups {
+		if len(group) == 1 {
+			pkg := group[0]
+			plan.Steps = append(plan.Steps, Step{ID: "available:" + pkg, Phase: "repositories", Availability: backend.availability(pkg)})
+		} else {
+			plan.Steps = append(plan.Steps, Step{ID: "available:" + strings.Join(group, "|"), Phase: "repositories", Alternatives: group})
+		}
 	}
 	// Verify availability of ALL targets before installing any of them. Install
 	// one package transaction, but retain individual checks and verification.
@@ -497,4 +522,34 @@ func Build(recipe Recipe, pkgMgr, init string) (Plan, error) {
 
 func isSystemdSpecificPackage(pkg string) bool {
 	return pkg == "systemd" || strings.HasPrefix(pkg, "systemd-")
+}
+
+// parsePackageSpec parses a single package name or a pipe-separated ordered list
+// of alternative package names (e.g. "wget2-wget | wget"). Every candidate must
+// match the strict package identifier regex.
+func parsePackageSpec(raw string) ([]string, string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, "", fmt.Errorf("invalid package or service name %q", raw)
+	}
+	parts := strings.Split(raw, "|")
+	candidates := make([]string, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
+	for _, part := range parts {
+		cand := strings.TrimSpace(part)
+		if cand == "" || !identifier.MatchString(cand) {
+			return nil, "", fmt.Errorf("invalid package or service name %q", raw)
+		}
+		if !seen[cand] {
+			seen[cand] = true
+			candidates = append(candidates, cand)
+		}
+	}
+	return candidates, strings.Join(candidates, " | "), nil
+}
+
+func normalizePackageSpec(raw string) string {
+	if _, canonical, err := parsePackageSpec(raw); err == nil {
+		return canonical
+	}
+	return raw
 }

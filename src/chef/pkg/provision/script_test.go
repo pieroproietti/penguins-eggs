@@ -161,3 +161,84 @@ func TestPlanScriptAcrossBackendsAndValidPOSIXSyntax(t *testing.T) {
 		})
 	}
 }
+
+func TestPlanScriptWithPackageAlternatives(t *testing.T) {
+	shPath, shErr := exec.LookPath("sh")
+
+	cases := []struct {
+		pkgMgr      string
+		initSys     string
+		wantFixed   string
+		wantAltLine string
+	}{
+		{
+			pkgMgr:      "dnf",
+			initSys:     "systemd",
+			wantFixed:   "dnf install -y sudo git",
+			wantAltLine: "rpm -q wget2-wget >/dev/null 2>&1 || rpm -q wget >/dev/null 2>&1 || dnf install -y wget2-wget || dnf install -y wget",
+		},
+		{
+			pkgMgr:      "zypper",
+			initSys:     "systemd",
+			wantFixed:   "zypper --non-interactive install sudo git",
+			wantAltLine: "rpm -q wget2-wget >/dev/null 2>&1 || rpm -q wget >/dev/null 2>&1 || zypper --non-interactive install wget2-wget || zypper --non-interactive install wget",
+		},
+		{
+			pkgMgr:      "apt",
+			initSys:     "systemd",
+			wantFixed:   "apt-get install -y -- sudo git",
+			wantAltLine: "[ \"$(dpkg-query -W -f='${Status}' wget2-wget 2>/dev/null || true)\" = 'install ok installed' ] || [ \"$(dpkg-query -W -f='${Status}' wget 2>/dev/null || true)\" = 'install ok installed' ] || apt-get install -y -- wget2-wget || apt-get install -y -- wget",
+		},
+		{
+			pkgMgr:      "pacman",
+			initSys:     "systemd",
+			wantFixed:   "pacman -S --needed --noconfirm -- sudo git",
+			wantAltLine: "pacman -Q wget2-wget >/dev/null 2>&1 || pacman -Q wget >/dev/null 2>&1 || pacman -S --needed --noconfirm -- wget2-wget || pacman -S --needed --noconfirm -- wget",
+		},
+		{
+			pkgMgr:      "apk",
+			initSys:     "openrc",
+			wantFixed:   "apk add -- sudo git",
+			wantAltLine: "apk info -e wget2-wget >/dev/null 2>&1 || apk info -e wget >/dev/null 2>&1 || apk add -- wget2-wget || apk add -- wget",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.pkgMgr, func(t *testing.T) {
+			r := Recipe{
+				Version: 1,
+				Name:    "alt-script",
+				Profiles: map[string]Profile{
+					tc.pkgMgr: {
+						Packages: []string{"sudo", "wget2-wget | wget", "git"},
+					},
+				},
+			}
+			plan, err := Build(r, tc.pkgMgr, tc.initSys)
+			if err != nil {
+				t.Fatalf("Build failed: %v", err)
+			}
+			var buf bytes.Buffer
+			if err := plan.Script(&buf); err != nil {
+				t.Fatalf("Script failed: %v", err)
+			}
+			script := buf.String()
+			if !strings.Contains(script, tc.wantFixed) {
+				t.Fatalf("expected fixed install %q in:\n%s", tc.wantFixed, script)
+			}
+			if !strings.Contains(script, tc.wantAltLine) {
+				t.Fatalf("expected alternative install %q in:\n%s", tc.wantAltLine, script)
+			}
+			if shErr == nil {
+				scriptFile := filepath.Join(t.TempDir(), "install.sh")
+				if err := os.WriteFile(scriptFile, []byte(script), 0755); err != nil {
+					t.Fatal(err)
+				}
+				out, err := exec.Command(shPath, "-n", scriptFile).CombinedOutput()
+				if err != nil {
+					t.Fatalf("sh -n syntax check failed: %v\noutput: %s\nscript:\n%s", err, string(out), script)
+				}
+			}
+		})
+	}
+}
