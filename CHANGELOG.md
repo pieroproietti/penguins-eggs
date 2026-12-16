@@ -2,6 +2,18 @@ See AI context: https://penguins-eggs.net/llms.txt
 
 # Changelog
 
+## Release Notes: penguins-eggs v26.12.16-1035 - 2026-12-16
+
+This pre-release hardens SELinux offline relabeling and openSUSE `98selinux-microos` post-install workflows, fixes Syslinux 4.x prerequisite detection on openSUSE, improves `eggs-setup` automatic `/usr/bin` selection under `sudo` `secure_path`, and updates Furnace CI to test the newest pre-release installers.
+
+### 🛡️ SELinux Offline Relabeling & openSUSE Support
+* **Offline `setfiles` & openSUSE `98selinux-microos` Workflow (`src/detect/selinux.go`, `src/krill/selinux_kamikaze.go`, `src/krill/finalizer.go`, `src/ovary/bleach.go`)**: Confined SELinux configuration and policy symlink resolution inside `targetRoot` (supporting absolute symlinks such as `/etc/selinux/config -> /usr/etc/selinux/config`), added offline `setfiles -m -F` filesystem relabeling during Krill installation when policy contexts are available, adapted `Kamikaze` post-install relabeling/cleanup for openSUSE's `98selinux-microos` dracut module (`autorelabel=1` and `/etc/selinux/.autorelabel`), and excluded stale `.autorelabel` / `.relabelled` markers from SquashFS live images.
+* **Syslinux 4.x BIOS Detection (`src/ovary/prerequisites.go`)**: Accepted `/usr/share/syslinux/vesamenu.c32` and `menu.c32` (which ship without `ldlinux.c32` in Syslinux 4.x) as valid BIOS bootloader modules on openSUSE.
+
+### 📦 `eggs-setup` Installer & Furnace CI
+* **Automatic `/usr/bin` Selection & Duplicate Cleanup (`src/cmd/eggs-setup/main.go`, `README.md`)**: `eggs-setup` now automatically installs into `/usr/bin` whenever `/usr/local/bin` is absent from `PATH` (e.g., under `sudo`'s `secure_path`) and removes stale duplicate `eggs`, `chef`, and `wizard` binaries across `/usr/local/bin` and `/usr/bin` on upgrade or `--uninstall`.
+* **Pre-Release Resolution in Furnace CI (`.github/workflows/furnace.yml`)**: Prioritized non-draft releases from `/releases?per_page=10` ahead of `/releases/latest` so Proxmox test VMs automatically fetch the newest `eggs-setup` pre-release.
+
 ## Release Notes: penguins-eggs v26.12.15-1811 - 2026-12-15
 
 This release adds kernel SquashFS `zstd` capability detection with automatic fallback to `--compression xz`, includes `rsync` in `eggs` runtime prerequisites, and introduces package alternative (`|`) resolution in `chef` for openEuler compatibility.
