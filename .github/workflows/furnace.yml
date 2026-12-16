@@ -222,7 +222,7 @@ jobs:
             esac
           fi
 
-          echo "📥 Resolving latest eggs-setup (${TARGET_ARCH}) from GitHub (${REPO})..."
+          echo "📥 Resolving latest eggs-setup (including pre-releases, ${TARGET_ARCH}) from GitHub (${REPO})..."
           gh_api() {
             if [ -n "${GH_TOKEN:-}" ]; then
               curl -fsSL \
@@ -239,7 +239,8 @@ jobs:
 
           pick_url() {
             tr -d '\r' | tr '"' '\n' | awk -v arch="$TARGET_ARCH" '
-              !found && prev == "browser_download_url" && $0 ~ ("^https://.*/releases/download/.*/eggs-setup.*-" arch "$") {
+              prev == "draft" { is_draft = ($0 ~ /true/) ? 1 : 0 }
+              !found && !is_draft && prev == "browser_download_url" && $0 ~ ("^https://.*/releases/download/.*/eggs-setup.*-" arch "$") {
                 print $0
                 found = 1
               }
@@ -248,7 +249,7 @@ jobs:
           }
 
           ASSET_URL=""
-          for endpoint in "/releases/latest" "/releases?per_page=10"; do
+          for endpoint in "/releases?per_page=10" "/releases/latest"; do
             ASSET_URL=$(gh_api "$endpoint" | pick_url || true)
             [ -n "$ASSET_URL" ] && break
           done
