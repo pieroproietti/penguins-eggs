@@ -273,6 +273,7 @@ func CleanLiveArtifacts(targetRoot string, out io.Writer) error {
 		"usr/local/bin/krill-selinux-cleanup.sh",
 		"etc/systemd/system/krill-selinux-cleanup.service",
 		"etc/systemd/system/multi-user.target.wants/krill-selinux-cleanup.service",
+		"etc/selinux/.relabelled",
 	}
 	for _, rel := range removeFiles {
 		_ = os.Remove(tpath(rel))
@@ -815,6 +816,13 @@ func regenerateStandardDracut(prof *TargetProfile, out io.Writer) error {
 	machineID := ensureTargetMachineID(root, out)
 	kvers := listTargetKernelVersions(root)
 
+	// When the live ISO booted with `selinux=0`, openSUSE's `98selinux-microos` dracut module
+	// (`if ! selinuxenabled; then return 255; fi`) is omitted by default unless explicitly added.
+	var extraModules []string
+	if prof.SELinux.NeedsTargetRelabel() && hasDracutModule(root, "selinux-microos") {
+		extraModules = append(extraModules, "--add", "selinux-microos")
+	}
+
 	// If an ESP BLS layout (/boot/efi/loader/entries) exists on the target, pre-create
 	// /boot/efi/<machine-id>/<kver> so dracut can write to a freshly formatted ESP without failing.
 	if isTargetEFIBLSLayout(root) {
@@ -830,11 +838,12 @@ func regenerateStandardDracut(prof *TargetProfile, out io.Writer) error {
 				_ = os.MkdirAll(filepath.Join(root, "boot/efi", machineID), 0755)
 			}
 		}
+		baseArgs := append([]string{"-f", "--omit", "dmsquash-live"}, extraModules...)
 		if len(kvers) == 0 {
-			return chrootExec(root, out, "dracut", "-f", "--omit", "dmsquash-live", "--regenerate-all")
+			return chrootExec(root, out, "dracut", append(baseArgs, "--regenerate-all")...)
 		}
 		for _, kver := range kvers {
-			if err := chrootExec(root, out, "dracut", "-f", "--omit", "dmsquash-live", "--kver", kver); err != nil {
+			if err := chrootExec(root, out, "dracut", append(baseArgs, "--kver", kver)...); err != nil {
 				return err
 			}
 		}
@@ -846,12 +855,13 @@ func regenerateStandardDracut(prof *TargetProfile, out io.Writer) error {
 	if err := os.MkdirAll(filepath.Join(root, "boot"), 0755); err != nil {
 		return err
 	}
+	baseArgs := append([]string{"-f", "--no-uefi", "--omit", "dmsquash-live"}, extraModules...)
 	if len(kvers) == 0 {
-		return chrootExec(root, out, "dracut", "-f", "--no-uefi", "--omit", "dmsquash-live", "--regenerate-all")
+		return chrootExec(root, out, "dracut", append(baseArgs, "--regenerate-all")...)
 	}
 	for _, kver := range kvers {
 		outPath := resolveDracutBootImagePath(prof, kver)
-		if err := chrootExec(root, out, "dracut", "-f", "--no-uefi", "--omit", "dmsquash-live", outPath, kver); err != nil {
+		if err := chrootExec(root, out, "dracut", append(baseArgs, outPath, kver)...); err != nil {
 			return err
 		}
 	}
@@ -1209,22 +1219,37 @@ func installTargetBootloader(prof *TargetProfile, out io.Writer) error {
 	}
 
 	// Distro-agnostic post-install SELinux handling:
-	//  - if the target supports systemd autorelabel + GRUB, create /.autorelabel and arm the
-	//    Kamikaze service (Phase 1: first boot with enforcing=0 to complete relabeling;
-	//    Phase 2: krill-selinux-cleanup.service restores enforcing GRUB and reboots);
+	//  - if the target supports boot-time autorelabel + GRUB, prepare /.autorelabel (plus
+	//    /etc/selinux/.autorelabel + autorelabel=1 on openSUSE) and arm the Kamikaze service
+	//    (Phase 1: first boot with enforcing=0; Phase 2: krill-selinux-cleanup.service restores
+	//    enforcing GRUB and reboots), followed by an offline `setfiles` relabel pass in chroot
+	//    when available so `/sbin/init`, `/bin/bash`, `/bin/sh`, and units are labeled before Boot 1;
+	//  - if Kamikaze/autorelabel is unavailable but offline `setfiles` + `file_contexts` exist,
+	//    perform offline relabeling directly (falling back to disabling SELinux only on error);
 	//  - otherwise safely disable SELinux as a fallback to prevent boot hangs on unlabeled_t files.
 	armKamikaze := false
+	offlineOnlyRelabeled := false
 	origGrubTimeout := "5"
 	if prof.SELinux.NeedsTargetRelabel() {
-		if canArmSELinuxKamikaze(prof) {
-			fmt.Fprintln(out, "   [SELinux] Preparing /.autorelabel and injecting Kamikaze (Phase 1: enforcing=0)...")
-			if err := os.WriteFile(filepath.Join(root, ".autorelabel"), []byte("-F\n"), 0644); err != nil {
-				return fmt.Errorf("writing /.autorelabel: %w", err)
+		switch {
+		case canArmSELinuxKamikaze(prof):
+			openSUSERelabel := usesOpenSUSESELinuxAutorelabel(prof)
+			fmt.Fprintln(out, "   [SELinux] Preparing autorelabel markers and injecting Kamikaze (Phase 1: enforcing=0)...")
+			if err := prepareTargetSELinuxAutorelabelMarkers(prof); err != nil {
+				return err
 			}
-			origGrubTimeout = injectKamikazeGrubDefaults(filepath.Join(root, "etc/default/grub"))
+			origGrubTimeout = injectKamikazeGrubDefaultsForTarget(filepath.Join(root, "etc/default/grub"), openSUSERelabel)
 			armKamikaze = true
-		} else {
-			fmt.Fprintln(out, "   [SELinux] selinux-autorelabel/GRUB support unavailable: disabling SELinux on target...")
+		case canOfflineRelabelSELinux(prof):
+			fmt.Fprintln(out, "   [SELinux] Applying offline SELinux contexts in target chroot (setfiles)...")
+			if err := relabelTargetSELinuxOffline(prof, out); err != nil {
+				fmt.Fprintf(out, "   [SELinux] warning: offline setfiles failed (%v); disabling SELinux as safe fallback...\n", err)
+				disableTargetSELinuxFallback(root)
+			} else {
+				offlineOnlyRelabeled = true
+			}
+		default:
+			fmt.Fprintln(out, "   [SELinux] selinux-autorelabel/setfiles support unavailable: disabling SELinux on target...")
 			disableTargetSELinuxFallback(root)
 		}
 	}
@@ -1246,6 +1271,14 @@ func installTargetBootloader(prof *TargetProfile, out io.Writer) error {
 		if err := installKamikazeSELinuxService(prof, origGrubTimeout, out); err != nil {
 			return fmt.Errorf("installing SELinux Kamikaze service: %w", err)
 		}
+		if canOfflineRelabelSELinux(prof) {
+			fmt.Fprintln(out, "   [SELinux] Pre-labeling target filesystem offline via setfiles...")
+			if err := relabelTargetSELinuxOffline(prof, out); err != nil {
+				fmt.Fprintf(out, "   [SELinux] warning: offline setfiles pass reported: %v (boot-time autorelabel remains armed)\n", err)
+			}
+		}
+	} else if offlineOnlyRelabeled {
+		_ = relabelTargetSELinuxOffline(prof, out, "/boot", "/etc")
 	}
 	return nil
 }
@@ -1384,10 +1417,8 @@ func mirrorVendorESPGrubCfg(targetRoot, espIDDir, distroID string, arch efiArchS
 		}
 		vendorDir := filepath.Join(targetRoot, "boot/efi/EFI", vendor)
 		vendorCfg := filepath.Join(vendorDir, "grub.cfg")
-		if !pathExists(vendorCfg) {
-			if err := os.MkdirAll(vendorDir, 0755); err == nil {
-				_ = sys.CopyFileStreaming(stubCfg, vendorCfg)
-			}
+		if err := os.MkdirAll(vendorDir, 0755); err == nil {
+			_ = sys.CopyFileStreaming(stubCfg, vendorCfg)
 		}
 	}
 }

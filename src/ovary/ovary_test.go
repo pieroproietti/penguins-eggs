@@ -830,3 +830,24 @@ func TestCheckPrerequisitesAlpineRejectsBusyboxApplets(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteSquashfsExcludeFileOmitsStaleSELinuxRelabelMarkers(t *testing.T) {
+	workDir := filepath.Join(t.TempDir(), "eggs")
+	if err := os.MkdirAll(workDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	exPath, err := WriteSquashfsExcludeFile(workDir, sys.ModeStandard)
+	if err != nil {
+		t.Fatalf("WriteSquashfsExcludeFile: %v", err)
+	}
+	raw, err := os.ReadFile(exPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(raw), "\n")
+	for _, want := range []string{"etc/selinux/.relabelled", "etc/selinux/.autorelabel", ".autorelabel"} {
+		if !slices.Contains(lines, want) {
+			t.Errorf("excludes.list missing %q", want)
+		}
+	}
+}

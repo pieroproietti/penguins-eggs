@@ -1732,3 +1732,304 @@ func TestStepKeyboardAlpineNeverInvokesSetupKeymap(t *testing.T) {
 		t.Fatalf("parseAlpineLoadkmapConfig = (%q, %q), expected (it, winkeys)", l, v)
 	}
 }
+
+func TestOpenSUSESlowrollSELinuxPostInstallFlow(t *testing.T) {
+	origChroot := chrootExec
+	defer func() { chrootExec = origChroot }()
+
+	root := t.TempDir()
+	kver := "6.12.6-1-default"
+	files := map[string]string{
+		"etc/os-release":     "ID=\"opensuse-slowroll\"\nID_LIKE=\"opensuse suse\"\nPRETTY_NAME=\"openSUSE Slowroll\"\n",
+		"etc/machine-id":     "11223344556677889900aabbccddeeff\n",
+		"etc/fstab":          "UUID=aaaa-1111 / btrfs subvol=/@,defaults,compress=zstd:1 0 1\nUUID=bbbb-2222 /boot/efi vfat defaults 0 2\n",
+		"etc/selinux/config": "SELINUX=enforcing\nSELINUXTYPE=targeted\n",
+		// Stale .relabelled marker left behind by source openSUSE Slowroll VM before `eggs produce`
+		"etc/selinux/.relabelled":                           "",
+		"etc/selinux/targeted/contexts/files/file_contexts": "/.*\tsystem_u:object_r:default_t:s0\n",
+		"etc/selinux/targeted/policy/policy.33":             "SELINUX-POLICY",
+		// openSUSE /etc/default/grub with empty GRUB_CMDLINE_LINUX and trailing enforcing=1 in GRUB_CMDLINE_LINUX_DEFAULT
+		"etc/default/grub": "GRUB_DISTRIBUTOR=\nGRUB_TIMEOUT=8\nGRUB_CMDLINE_LINUX_DEFAULT=\"splash=silent quiet security=selinux selinux=1 enforcing=1\"\nGRUB_CMDLINE_LINUX=\"\"\n",
+		// openSUSE SELinux autorelabel components (98selinux-microos + generator, NO selinux-autorelabel.service)
+		"usr/lib/dracut/modules.d/98selinux-microos/module-setup.sh":            "#!/bin/bash\n",
+		"usr/lib/dracut/modules.d/98selinux-microos/selinux-microos-relabel.sh": "#!/bin/sh\n",
+		"usr/lib/systemd/system-generators/selinux-autorelabel-generator":       "#!/bin/sh\n",
+		// Binaries
+		"usr/bin/zypper":                             "#!/bin/sh\n",
+		"usr/bin/rpm":                                "#!/bin/sh\n",
+		"usr/bin/dracut":                             "#!/bin/sh\n",
+		"usr/bin/systemctl":                          "#!/bin/sh\n",
+		"usr/sbin/depmod":                            "#!/bin/sh\n",
+		"usr/sbin/setfiles":                          "#!/bin/sh\n",
+		"usr/sbin/grub2-install":                     "#!/bin/sh\n",
+		"usr/sbin/grub2-mkconfig":                    "#!/bin/sh\n",
+		"usr/lib/modules/" + kver + "/modules.order": "",
+		"boot/vmlinuz-" + kver:                       "VMLINUZ",
+		"boot/initrd-" + kver:                        "OLD-INITRD",
+		// Pre-existing stale vendor ESP grub.cfg (e.g. from replace-partition install) that must be overwritten
+		"boot/efi/EFI/opensuse/grub.cfg": "STALE-OPENSUSE-CFG\n",
+	}
+	for rel, body := range files {
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Simulate mounted virtual/subvolume directories present during krill finalization
+	for _, mdir := range []string{"proc", "sys", "dev", "run", "boot/efi", ".snapshots", "boot/grub2"} {
+		if err := os.MkdirAll(filepath.Join(root, mdir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. CleanLiveArtifacts must purge stale /etc/selinux/.relabelled
+	if err := CleanLiveArtifacts(root, io.Discard); err != nil {
+		t.Fatalf("CleanLiveArtifacts(opensuse): %v", err)
+	}
+	if pathExists(filepath.Join(root, "etc/selinux/.relabelled")) {
+		t.Fatal("stale /etc/selinux/.relabelled must be removed by CleanLiveArtifacts")
+	}
+
+	// 2. DetectInstalledTarget must detect enforcing/targeted SELinux, policy, and autorelabel support
+	prof, err := DetectInstalledTarget(root, "/dev/vda2", "")
+	if err != nil {
+		t.Fatalf("DetectInstalledTarget(opensuse-slowroll): %v", err)
+	}
+	if prof.PkgManagerName != "zypper" || prof.InitramfsDriverName != "dracut" {
+		t.Fatalf("unexpected openSUSE profile: pkg=%s init=%s", prof.PkgManagerName, prof.InitramfsDriverName)
+	}
+	if !prof.SELinux.NeedsTargetRelabel() || !prof.SELinux.HasAutorelabel || !prof.SELinux.HasPolicy {
+		t.Fatalf("unexpected openSUSE SELinux detection: %+v", prof.SELinux)
+	}
+	if !usesOpenSUSESELinuxAutorelabel(prof) || !canArmSELinuxKamikaze(prof) || !canOfflineRelabelSELinux(prof) {
+		t.Fatalf("expected openSUSE autorelabel + kamikaze + offline setfiles to all be enabled")
+	}
+
+	var calls []string
+	var grubSnapshotAtMkconfig string
+	chrootExec = func(rDir string, _ io.Writer, name string, args ...string) error {
+		call := name + " " + strings.Join(args, " ")
+		calls = append(calls, call)
+		switch name {
+		case "grub2-install":
+			arch := currentEFIArchSpec()
+			espDir := filepath.Join(rDir, "boot/efi/EFI", prof.DistroID)
+			_ = os.MkdirAll(espDir, 0755)
+			// Signed openSUSE GRUB binary embedding "/EFI/opensuse" vendor path
+			_ = os.WriteFile(filepath.Join(espDir, arch.GrubBin), []byte("PE32\x00/EFI/opensuse\x00sbat"), 0644)
+		case "grub2-mkconfig":
+			rawGrub, _ := os.ReadFile(filepath.Join(rDir, "etc/default/grub"))
+			grubSnapshotAtMkconfig = string(rawGrub)
+			if len(args) >= 2 && args[0] == "-o" {
+				dest := filepath.Join(rDir, strings.TrimPrefix(args[1], "/"))
+				_ = os.MkdirAll(filepath.Dir(dest), 0755)
+				_ = os.WriteFile(dest, []byte("# grub.cfg\n"+grubSnapshotAtMkconfig), 0644)
+			}
+		}
+		return nil
+	}
+
+	// 3. regenerateTargetInitramfs must explicitly include `--add selinux-microos` so dracut packs
+	//    98selinux-microos even when the live ISO booted with `selinux=0`.
+	if err := regenerateTargetInitramfs(prof, io.Discard); err != nil {
+		t.Fatalf("regenerateTargetInitramfs(opensuse): %v", err)
+	}
+	wantInitCalls := []string{
+		"depmod -a " + kver,
+		"dracut -f --no-uefi --omit dmsquash-live --add selinux-microos /boot/initrd-" + kver + " " + kver,
+	}
+	if strings.Join(calls, "\n") != strings.Join(wantInitCalls, "\n") {
+		t.Fatalf("unexpected openSUSE dracut calls:\ngot:  %v\nwant: %v", calls, wantInitCalls)
+	}
+
+	// 4. installTargetBootloader (UEFI) must prepare both /.autorelabel and /etc/selinux/.autorelabel,
+	//    inject `enforcing=0 autorelabel=1` into GRUB_CMDLINE_LINUX_DEFAULT (stripping enforcing=1)
+	//    BEFORE grub2-mkconfig, mirror updated grub.cfg to /boot/efi/EFI/opensuse/grub.cfg,
+	//    install Kamikaze Phase 2 service, and run offline `setfiles -m -F ... /`.
+	prof.IsUEFI = true
+	calls = nil
+	// Re-plant stale .relabelled to verify installTargetBootloader also clears it directly
+	_ = os.WriteFile(filepath.Join(root, "etc/selinux/.relabelled"), []byte{}, 0644)
+
+	if err := installTargetBootloader(prof, io.Discard); err != nil {
+		t.Fatalf("installTargetBootloader(opensuse uefi): %v", err)
+	}
+
+	if !pathExists(filepath.Join(root, ".autorelabel")) {
+		t.Fatal("/.autorelabel was not created")
+	}
+	if !pathExists(filepath.Join(root, "etc/selinux/.autorelabel")) {
+		t.Fatal("/etc/selinux/.autorelabel was not created for openSUSE")
+	}
+	if pathExists(filepath.Join(root, "etc/selinux/.relabelled")) {
+		t.Fatal("stale /etc/selinux/.relabelled was not removed before boot")
+	}
+
+	wantCmdlineP1 := `GRUB_CMDLINE_LINUX_DEFAULT="enforcing=0 autorelabel=1 splash=silent quiet security=selinux selinux=1"`
+	if !strings.Contains(grubSnapshotAtMkconfig, wantCmdlineP1) ||
+		strings.Contains(grubSnapshotAtMkconfig, "enforcing=1") ||
+		!strings.Contains(grubSnapshotAtMkconfig, "GRUB_TIMEOUT=1") ||
+		!strings.Contains(grubSnapshotAtMkconfig, "GRUB_ENABLE_BLSCFG=false") {
+		t.Fatalf("GRUB defaults at grub2-mkconfig time did not match expected Phase 1 config:\n%s", grubSnapshotAtMkconfig)
+	}
+
+	// Verify mirrored vendor /boot/efi/EFI/opensuse/grub.cfg was updated with Phase 1 parameters (not left stale)
+	vendorGrubCfg, err := os.ReadFile(filepath.Join(root, "boot/efi/EFI/opensuse/grub.cfg"))
+	if err != nil || !strings.Contains(string(vendorGrubCfg), "enforcing=0 autorelabel=1") {
+		t.Fatalf("/boot/efi/EFI/opensuse/grub.cfg was not updated with Phase 1 config:\n%s (%v)", string(vendorGrubCfg), err)
+	}
+
+	// Verify offline setfiles invocation was executed last (covering all installed files + existing exclude mounts only)
+	wantSetfiles := "setfiles -m -F -e /proc -e /sys -e /dev -e /run -e /boot/efi -e /.snapshots /etc/selinux/targeted/contexts/files/file_contexts /"
+	foundSetfiles := false
+	for _, c := range calls {
+		if c == wantSetfiles {
+			foundSetfiles = true
+		}
+	}
+	if !foundSetfiles {
+		t.Fatalf("expected offline setfiles call:\n  %s\nin chroot calls:\n  %s", wantSetfiles, strings.Join(calls, "\n"))
+	}
+
+	// Verify openSUSE Kamikaze unit does not deadlock on ConditionPathExists=!/.autorelabel
+	unitBytes, err := os.ReadFile(filepath.Join(root, kamikazeServiceRel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(unitBytes), "ConditionPathExists=!/.autorelabel") {
+		t.Fatalf("openSUSE Kamikaze service must not deadlock on ConditionPathExists=!/.autorelabel:\n%s", string(unitBytes))
+	}
+
+	// 5. Execute generated Phase 2 cleanup script in a sandboxed shell and verify it strips both
+	//    `enforcing=0` and `autorelabel=1`, restores GRUB_TIMEOUT=8, removes leftover .autorelabel markers,
+	//    and regenerates /boot/grub2/grub.cfg + all EFI grub.cfg files (including /EFI/opensuse/grub.cfg).
+	scriptBytes, err := os.ReadFile(filepath.Join(root, kamikazeScriptRel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mockBin := filepath.Join(root, "mockbin")
+	for _, dir := range []string{mockBin, filepath.Join(root, "var/log")} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkconfigLog := filepath.Join(root, "mkconfig-suse.calls")
+	_ = os.WriteFile(filepath.Join(mockBin, "grub2-mkconfig"), []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '"+mkconfigLog+"'\n"), 0755)
+	_ = os.WriteFile(filepath.Join(mockBin, "systemctl"), []byte("#!/bin/sh\nexit 0\n"), 0755)
+	_ = os.WriteFile(filepath.Join(mockBin, "wall"), []byte("#!/bin/sh\nexit 0\n"), 0755)
+	_ = os.WriteFile(filepath.Join(mockBin, "sleep"), []byte("#!/bin/sh\nexit 0\n"), 0755)
+
+	grubPath := filepath.Join(root, "etc/default/grub")
+	sandboxed := strings.NewReplacer(
+		"export PATH=", "export PATH="+mockBin+":",
+		"/var/log/krill-selinux-cleanup.log", filepath.Join(root, "var/log/krill-selinux-cleanup.log"),
+		"rm -f /.autorelabel /etc/selinux/.autorelabel",
+		"rm -f "+filepath.Join(root, ".autorelabel")+" "+filepath.Join(root, "etc/selinux/.autorelabel"),
+		"/etc/default/grub", grubPath,
+		"/boot/grub2", filepath.Join(root, "boot/grub2"),
+		"/boot/efi", filepath.Join(root, "boot/efi"),
+		"/etc/systemd/system", filepath.Join(root, "etc/systemd/system"),
+	).Replace(string(scriptBytes))
+	runnerPath := filepath.Join(root, "run-suse-kamikaze.sh")
+	if err := os.WriteFile(runnerPath, []byte(sandboxed), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("/bin/sh", runnerPath).CombinedOutput(); err != nil {
+		t.Fatalf("openSUSE Kamikaze script failed: %v (%s)", err, string(out))
+	}
+
+	grubPhase2, err := os.ReadFile(grubPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2 := string(grubPhase2)
+	if strings.Contains(p2, "enforcing=0") || strings.Contains(p2, "autorelabel=1") {
+		t.Fatalf("Phase 2 did not strip enforcing=0 / autorelabel=1 from /etc/default/grub:\n%s", p2)
+	}
+	if !strings.Contains(p2, `GRUB_CMDLINE_LINUX_DEFAULT="splash=silent quiet security=selinux selinux=1"`) ||
+		!strings.Contains(p2, "GRUB_TIMEOUT=8") {
+		t.Fatalf("Phase 2 /etc/default/grub did not restore expected openSUSE parameters:\n%s", p2)
+	}
+	if pathExists(filepath.Join(root, ".autorelabel")) || pathExists(filepath.Join(root, "etc/selinux/.autorelabel")) {
+		t.Fatal("Phase 2 script did not clean up .autorelabel markers")
+	}
+	mkCallsRaw, _ := os.ReadFile(mkconfigLog)
+	mkCalls := string(mkCallsRaw)
+	for _, wantDest := range []string{
+		"boot/grub2/grub.cfg",
+		"boot/efi/EFI/opensuse-slowroll/grub.cfg",
+		"boot/efi/EFI/BOOT/grub.cfg",
+		"boot/efi/EFI/opensuse/grub.cfg",
+	} {
+		if !strings.Contains(mkCalls, wantDest) {
+			t.Errorf("Phase 2 grub2-mkconfig did not update %s:\n%s", wantDest, mkCalls)
+		}
+	}
+}
+
+func TestOfflineSELinuxSetfilesWithoutAutorelabelService(t *testing.T) {
+	origChroot := chrootExec
+	defer func() { chrootExec = origChroot }()
+
+	// Target with SELINUX=enforcing, setfiles, and file_contexts, but WITHOUT selinux-autorelabel installed:
+	// must label offline via setfiles and keep SELINUX=enforcing (never disabling SELinux unless setfiles fails).
+	root := t.TempDir()
+	files := map[string]string{
+		"etc/os-release":     "ID=\"opensuse-tumbleweed\"\n",
+		"etc/selinux/config": "SELINUX=enforcing\nSELINUXTYPE=targeted\n",
+		"etc/selinux/targeted/contexts/files/file_contexts": "/.*\tsystem_u:object_r:default_t:s0\n",
+		"etc/default/grub":        "GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet security=selinux selinux=1\"\n",
+		"usr/bin/zypper":          "#!/bin/sh\n",
+		"usr/bin/rpm":             "#!/bin/sh\n",
+		"usr/bin/dracut":          "#!/bin/sh\n",
+		"usr/sbin/setfiles":       "#!/bin/sh\n",
+		"usr/sbin/grub2-install":  "#!/bin/sh\n",
+		"usr/sbin/grub2-mkconfig": "#!/bin/sh\n",
+		"boot/grub2/grub.cfg":     "",
+	}
+	for rel, body := range files {
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	prof, err := DetectInstalledTarget(root, "/dev/vda2", "")
+	if err != nil {
+		t.Fatalf("DetectInstalledTarget: %v", err)
+	}
+	prof.IsUEFI = false
+	if prof.SELinux.HasAutorelabel || canArmSELinuxKamikaze(prof) {
+		t.Fatalf("expected HasAutorelabel=false, got %+v", prof.SELinux)
+	}
+	if !canOfflineRelabelSELinux(prof) {
+		t.Fatal("expected canOfflineRelabelSELinux=true when setfiles + file_contexts exist")
+	}
+
+	var calls []string
+	chrootExec = func(_ string, _ io.Writer, name string, args ...string) error {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		return nil
+	}
+
+	if err := installTargetBootloader(prof, io.Discard); err != nil {
+		t.Fatalf("installTargetBootloader(offline setfiles): %v", err)
+	}
+
+	cfgRaw, _ := os.ReadFile(filepath.Join(root, "etc/selinux/config"))
+	if !strings.Contains(string(cfgRaw), "SELINUX=enforcing") {
+		t.Fatalf("SELINUX=enforcing must be preserved when offline setfiles succeeds:\n%s", string(cfgRaw))
+	}
+	wantFirst := "setfiles -m -F /etc/selinux/targeted/contexts/files/file_contexts /"
+	wantPost := "setfiles -m -F /etc/selinux/targeted/contexts/files/file_contexts /boot /etc"
+	joined := strings.Join(calls, "\n")
+	if !strings.Contains(joined, wantFirst) || !strings.Contains(joined, wantPost) {
+		t.Fatalf("expected offline setfiles passes missing from calls:\n%s", joined)
+	}
+}

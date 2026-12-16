@@ -345,6 +345,64 @@ func TestDetectSELinuxOrthogonalAcrossDistros(t *testing.T) {
 	if !stDis.Present || stDis.ConfiguredMode != SELinuxDisabled || stDis.NeedsLiveDisable() || stDis.NeedsTargetRelabel() {
 		t.Fatalf("incorrect disabled SELinux state: %+v", stDis)
 	}
+
+	// 4. openSUSE Tumbleweed/Slowroll target root (`SELINUX=enforcing` via absolute symlink
+	//    `/etc/selinux/config -> /usr/etc/selinux/config`, `98selinux-microos` dracut module,
+	//    and installed `targeted` policy/file_contexts) inspected offline while host lacks `/sys/fs/selinux`.
+	suseEnfRoot := t.TempDir()
+	for _, f := range []string{
+		"usr/etc/selinux/config",
+		"etc/selinux/targeted/contexts/files/file_contexts",
+		"etc/selinux/targeted/policy/policy.33",
+		"usr/lib/dracut/modules.d/98selinux-microos/selinux-microos-relabel.sh",
+	} {
+		full := filepath.Join(suseEnfRoot, f)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		body := "placeholder\n"
+		if f == "usr/etc/selinux/config" {
+			body = "SELINUX=enforcing\nSELINUXTYPE=targeted\n"
+		}
+		if err := os.WriteFile(full, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Create absolute symlink `/etc/selinux/config -> /usr/etc/selinux/config` inside targetRoot
+	if err := os.Symlink("/usr/etc/selinux/config", filepath.Join(suseEnfRoot, "etc/selinux/config")); err != nil {
+		t.Fatal(err)
+	}
+	stSuseEnf := DetectSELinux(suseEnfRoot)
+	if !stSuseEnf.Present ||
+		stSuseEnf.ConfiguredMode != SELinuxEnforcing ||
+		stSuseEnf.PolicyType != "targeted" ||
+		!stSuseEnf.HasAutorelabel ||
+		!stSuseEnf.HasPolicy ||
+		stSuseEnf.FileContextsRel != "etc/selinux/targeted/contexts/files/file_contexts" ||
+		!stSuseEnf.NeedsTargetRelabel() {
+		t.Fatalf("unexpected openSUSE enforcing SELinux target state: %+v", stSuseEnf)
+	}
+
+	// 5. GRUB cmdline ordering (`GRUB_CMDLINE_LINUX` followed by `GRUB_CMDLINE_LINUX_DEFAULT`)
+	//    + automatic PolicyType inference from `/etc/selinux/targeted/policy/policy.34`.
+	grubOrderRoot := t.TempDir()
+	for _, dir := range []string{"etc/default", "etc/selinux/targeted/policy"} {
+		if err := os.MkdirAll(filepath.Join(grubOrderRoot, dir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(grubOrderRoot, "etc/default/grub"), []byte(
+		"GRUB_CMDLINE_LINUX=\"enforcing=0\"\nGRUB_CMDLINE_LINUX_DEFAULT=\"splash=silent quiet security=selinux selinux=1 enforcing=1\"\n",
+	), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(grubOrderRoot, "etc/selinux/targeted/policy/policy.34"), []byte("POLICY"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	stGrubOrder := DetectSELinux(grubOrderRoot)
+	if stGrubOrder.ConfiguredMode != SELinuxEnforcing || stGrubOrder.PolicyType != "targeted" || !stGrubOrder.HasPolicy {
+		t.Fatalf("expected trailing enforcing=1 + policy.34 to detect enforcing/targeted, got: %+v", stGrubOrder)
+	}
 }
 
 func TestDracutPriorityOnGarudaAndDracutArchWithCoexistingMkinitcpio(t *testing.T) {

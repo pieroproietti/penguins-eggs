@@ -5,8 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"penguins-eggs/src/sys"
 )
 
 // SELinuxMode represents the configured or runtime SELinux mode.
@@ -21,11 +19,13 @@ const (
 
 // SELinuxStatus describes the SELinux state detected on a target filesystem or running host.
 type SELinuxStatus struct {
-	Present        bool        // SELinux configuration or runtime detected on the system
-	ConfiguredMode SELinuxMode // Mode in /etc/selinux/config, /usr/etc/selinux/config, or /etc/default/grub
-	PolicyType     string      // SELINUXTYPE (e.g., "targeted")
-	RuntimeMode    SELinuxMode // Kernel state in /sys/fs/selinux/enforce (populated when rootDir == "/")
-	HasAutorelabel bool        // Presence of selinux-autorelabel.service / generator to process /.autorelabel
+	Present         bool        // SELinux configuration, policy, or runtime detected on the system
+	ConfiguredMode  SELinuxMode // Mode in /etc/selinux/config, /usr/etc/selinux/config, or /etc/default/grub
+	PolicyType      string      // SELINUXTYPE (e.g., "targeted")
+	RuntimeMode     SELinuxMode // Kernel state in /sys/fs/selinux/enforce (populated when rootDir == "/")
+	HasAutorelabel  bool        // Presence of selinux-autorelabel service/generator/dracut module
+	HasPolicy       bool        // Presence of installed SELinux policy / file_contexts in rootDir
+	FileContextsRel string      // Relative path in rootDir to contexts/files/file_contexts (when present)
 }
 
 // NeedsLiveDisable reports whether the live ISO built from this system requires `selinux=0`
@@ -78,7 +78,8 @@ func (s SELinuxStatus) Summary() string {
 
 // DetectSELinux inspects SELinux configuration in `rootDir` in a distro-agnostic way
 // (`/etc/selinux/config`, `/usr/etc/selinux/config` fallback, `/etc/default/grub`,
-// systemd `selinux-autorelabel` support, and runtime state in `/sys/fs/selinux/enforce`).
+// `/etc/kernel/cmdline`, installed policy/`file_contexts`, systemd/dracut autorelabel support,
+// and runtime state in `/sys/fs/selinux/enforce` when inspecting `/`).
 func DetectSELinux(rootDir string) SELinuxStatus {
 	if strings.TrimSpace(rootDir) == "" {
 		rootDir = "/"
@@ -90,9 +91,10 @@ func DetectSELinux(rootDir string) SELinuxStatus {
 		RuntimeMode:    SELinuxNone,
 	}
 
-	// 1. Explicit configuration (/etc/selinux/config or /usr/etc/selinux/config on transactional/SUSE layouts)
+	// 1. Explicit configuration (/etc/selinux/config or /usr/etc/selinux/config on transactional/SUSE layouts),
+	//    resolving symlinks strictly within cleanRoot so target inspection never leaks to the live host.
 	for _, relCfg := range []string{"etc/selinux/config", "usr/etc/selinux/config"} {
-		raw, err := os.ReadFile(filepath.Join(cleanRoot, relCfg))
+		raw, err := readFileInRoot(cleanRoot, relCfg)
 		if err != nil {
 			continue
 		}
@@ -107,31 +109,56 @@ func DetectSELinux(rootDir string) SELinuxStatus {
 		break
 	}
 
-	// 2. Fallback from /etc/default/grub (e.g., distros enabling SELinux via `security=selinux` without /etc/selinux/config)
-	if rawGrub, err := os.ReadFile(filepath.Join(cleanRoot, "etc/default/grub")); err == nil {
-		if grubMode := detectSELinuxFromGrubDefaults(string(rawGrub)); grubMode != SELinuxNone {
-			st.Present = true
-			if st.ConfiguredMode == SELinuxNone || grubMode == SELinuxDisabled {
-				st.ConfiguredMode = grubMode
+	// 2. Fallback/override from bootloader command-line defaults (/etc/default/grub or /etc/kernel/cmdline)
+	for _, cmdlineCheck := range []struct {
+		rel   string
+		parse func(string) SELinuxMode
+	}{
+		{"etc/default/grub", detectSELinuxFromGrubDefaults},
+		{"etc/kernel/cmdline", detectSELinuxFromCmdlineTokens},
+	} {
+		if rawCmd, err := readFileInRoot(cleanRoot, cmdlineCheck.rel); err == nil {
+			if cmdMode := cmdlineCheck.parse(string(rawCmd)); cmdMode != SELinuxNone {
+				st.Present = true
+				if st.ConfiguredMode == SELinuxNone || cmdMode == SELinuxDisabled {
+					st.ConfiguredMode = cmdMode
+				}
+				break
 			}
 		}
 	}
 
-	// 3. Check availability of systemd boot-time autorelabel mechanism (`/.autorelabel`)
+	// 3. Inspect installed SELinux policy & file_contexts inside cleanRoot
+	//    (auto-populating PolicyType when omitted in config or enabled via kernel cmdline).
+	detectedPolicy, fileContextsRel, hasPolicy := detectSELinuxPolicyFiles(cleanRoot, st.PolicyType)
+	if st.PolicyType == "" && detectedPolicy != "" {
+		st.PolicyType = detectedPolicy
+	}
+	if hasPolicy {
+		st.HasPolicy = true
+		st.FileContextsRel = fileContextsRel
+		st.Present = true
+	}
+
+	// 4. Check availability of boot-time autorelabel mechanisms (systemd service/generator or openSUSE 98selinux-microos dracut module)
 	for _, relUnit := range []string{
 		"usr/lib/systemd/system/selinux-autorelabel.service",
 		"lib/systemd/system/selinux-autorelabel.service",
 		"etc/systemd/system/selinux-autorelabel.service",
 		"usr/lib/systemd/system-generators/selinux-autorelabel-generator",
 		"usr/lib/systemd/system-generators/selinux-autorelabel-generator.sh",
+		"lib/systemd/system-generators/selinux-autorelabel-generator",
+		"lib/systemd/system-generators/selinux-autorelabel-generator.sh",
+		"usr/lib/dracut/modules.d/98selinux-microos/selinux-microos-relabel.sh",
+		"lib/dracut/modules.d/98selinux-microos/selinux-microos-relabel.sh",
 	} {
-		if sys.FileExists(cleanRoot, relUnit) {
+		if fileExistsInRoot(cleanRoot, relUnit) {
 			st.HasAutorelabel = true
 			break
 		}
 	}
 
-	// 4. Kernel runtime state (only when inspecting the live host "/")
+	// 5. Kernel runtime state (only when inspecting the live host "/")
 	if cleanRoot == "/" {
 		if rawEnf, err := os.ReadFile("/sys/fs/selinux/enforce"); err == nil {
 			st.Present = true
@@ -196,7 +223,7 @@ func parseSELinuxConfig(content string) (SELinuxMode, string) {
 }
 
 func detectSELinuxFromGrubDefaults(content string) SELinuxMode {
-	var tokens []string
+	var linuxTokens, defaultTokens []string
 	for _, ln := range strings.Split(content, "\n") {
 		trimmed := strings.TrimSpace(ln)
 		if strings.HasPrefix(trimmed, "#") {
@@ -207,30 +234,188 @@ func detectSELinuxFromGrubDefaults(content string) SELinuxMode {
 			continue
 		}
 		k = strings.TrimSpace(k)
-		if k != "GRUB_CMDLINE_LINUX" && k != "GRUB_CMDLINE_LINUX_DEFAULT" {
+		v = strings.Trim(strings.TrimSpace(v), `"'`)
+		switch k {
+		case "GRUB_CMDLINE_LINUX":
+			linuxTokens = append(linuxTokens, strings.Fields(v)...)
+		case "GRUB_CMDLINE_LINUX_DEFAULT":
+			defaultTokens = append(defaultTokens, strings.Fields(v)...)
+		}
+	}
+	// Match /etc/grub.d/10_linux kernel command-line emission order:
+	// ${GRUB_CMDLINE_LINUX} followed by ${GRUB_CMDLINE_LINUX_DEFAULT}.
+	allTokens := append(linuxTokens, defaultTokens...)
+	return evaluateSELinuxCmdlineTokens(allTokens)
+}
+
+func detectSELinuxFromCmdlineTokens(content string) SELinuxMode {
+	var tokens []string
+	for _, ln := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(ln)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		v = strings.Trim(strings.TrimSpace(v), `"'`)
-		tokens = append(tokens, strings.Fields(v)...)
+		tokens = append(tokens, strings.Fields(trimmed)...)
 	}
+	return evaluateSELinuxCmdlineTokens(tokens)
+}
 
-	hasEnable := false
-	hasPermissive := false
+func evaluateSELinuxCmdlineTokens(tokens []string) SELinuxMode {
+	// Respect Linux kernel left-to-right parameter parsing (last parameter wins).
+	selinuxState := 0   // 0=unset, 1=enabled, -1=disabled
+	enforcingState := 0 // 0=unset, 1=enforcing, -1=permissive
 	for _, tok := range tokens {
 		switch tok {
 		case "selinux=0":
-			return SELinuxDisabled
+			selinuxState = -1
 		case "security=selinux", "selinux=1":
-			hasEnable = true
+			selinuxState = 1
 		case "enforcing=0":
-			hasPermissive = true
+			enforcingState = -1
+		case "enforcing=1":
+			enforcingState = 1
 		}
 	}
-	if hasEnable {
-		if hasPermissive {
+	switch selinuxState {
+	case -1:
+		return SELinuxDisabled
+	case 1:
+		if enforcingState == -1 {
 			return SELinuxPermissive
 		}
 		return SELinuxEnforcing
+	default:
+		return SELinuxNone
 	}
-	return SELinuxNone
+}
+
+func detectSELinuxPolicyFiles(cleanRoot, configuredPolicy string) (policyType string, fileContextsRel string, hasPolicy bool) {
+	var candidates []string
+	seen := make(map[string]bool)
+	addCand := func(p string) {
+		p = strings.TrimSpace(p)
+		if p != "" && !seen[p] {
+			seen[p] = true
+			candidates = append(candidates, p)
+		}
+	}
+
+	addCand(configuredPolicy)
+	for _, std := range []string{"targeted", "default", "mls", "minimum"} {
+		addCand(std)
+	}
+	for _, baseRel := range []string{"etc/selinux", "usr/etc/selinux"} {
+		if baseAbs, err := resolvePathInRoot(cleanRoot, baseRel); err == nil {
+			if entries, rErr := os.ReadDir(baseAbs); rErr == nil {
+				for _, e := range entries {
+					if e.IsDir() {
+						addCand(e.Name())
+					}
+				}
+			}
+		}
+	}
+
+	for _, pol := range candidates {
+		for _, baseRel := range []string{"etc/selinux", "usr/etc/selinux"} {
+			fcRel := filepath.ToSlash(filepath.Join(baseRel, pol, "contexts/files/file_contexts"))
+			hasFC := fileExistsInRoot(cleanRoot, fcRel)
+			hasBinPolicy := hasCompiledPolicyInRoot(cleanRoot, filepath.Join(baseRel, pol, "policy"))
+			if hasFC || hasBinPolicy {
+				if !hasFC {
+					fcRel = ""
+				}
+				return pol, fcRel, true
+			}
+		}
+	}
+	return configuredPolicy, "", false
+}
+
+func hasCompiledPolicyInRoot(cleanRoot, relPolicyDir string) bool {
+	absDir, err := resolvePathInRoot(cleanRoot, relPolicyDir)
+	if err != nil {
+		return false
+	}
+	entries, err := os.ReadDir(absDir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasPrefix(e.Name(), "policy.") {
+			return true
+		}
+	}
+	return false
+}
+
+// resolvePathInRoot resolves relPath inside cleanRoot while confining any absolute
+// or relative symlinks to cleanRoot (preventing target inspection from escaping to "/").
+func resolvePathInRoot(cleanRoot, relPath string) (string, error) {
+	rel := strings.TrimPrefix(filepath.Clean(relPath), "/")
+	if cleanRoot == "/" {
+		return filepath.Join("/", rel), nil
+	}
+
+	cur := cleanRoot
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	const maxHops = 16
+	hops := 0
+
+	for i := 0; i < len(parts); i++ {
+		seg := parts[i]
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			if cur != cleanRoot {
+				cur = filepath.Dir(cur)
+			}
+			continue
+		}
+		next := filepath.Join(cur, seg)
+		info, err := os.Lstat(next)
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			hops++
+			if hops > maxHops {
+				return "", fmt.Errorf("too many symlinks resolving %s in %s", relPath, cleanRoot)
+			}
+			target, lErr := os.Readlink(next)
+			if lErr != nil {
+				return "", lErr
+			}
+			var targetParts []string
+			if strings.HasPrefix(target, "/") {
+				cur = cleanRoot
+				targetParts = strings.Split(strings.TrimPrefix(filepath.ToSlash(target), "/"), "/")
+			} else {
+				targetParts = strings.Split(filepath.ToSlash(target), "/")
+			}
+			parts = append(targetParts, parts[i+1:]...)
+			i = -1
+			continue
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+func readFileInRoot(cleanRoot, relPath string) ([]byte, error) {
+	resolved, err := resolvePathInRoot(cleanRoot, relPath)
+	if err != nil {
+		return nil, err
+	}
+	return os.ReadFile(resolved)
+}
+
+func fileExistsInRoot(cleanRoot, relPath string) bool {
+	resolved, err := resolvePathInRoot(cleanRoot, relPath)
+	if err != nil {
+		return false
+	}
+	st, err := os.Stat(resolved)
+	return err == nil && !st.IsDir()
 }
