@@ -152,17 +152,17 @@ func TestCheckPrerequisitesVirginDistros(t *testing.T) {
 		{
 			name: "openkylin-satisfied-once-busybox-initramfs-installed",
 			files: map[string]string{
-				"etc/os-release":                                 "ID=openkylin\n",
-				"usr/bin/apt-get":                                "#!/bin/sh\n",
-				"usr/bin/mksquashfs":                             "#!/bin/sh\n",
-				"usr/bin/xorriso":                                "#!/bin/sh\n",
-				"usr/sbin/mkfs.vfat":                             "#!/bin/sh\n",
-				"usr/bin/mmd":                                    "#!/bin/sh\n",
-				"usr/bin/mcopy":                                  "#!/bin/sh\n",
-				"usr/bin/git":                                    "#!/bin/sh\n",
-				"usr/bin/rsync":                                  "#!/bin/sh\n",
-				"usr/lib/initramfs-tools/bin/busybox":            "#!/bin/sh\n",
-				"usr/share/initramfs-tools/scripts/live":         "# live-boot\n",
+				"etc/os-release":                         "ID=openkylin\n",
+				"usr/bin/apt-get":                        "#!/bin/sh\n",
+				"usr/bin/mksquashfs":                     "#!/bin/sh\n",
+				"usr/bin/xorriso":                        "#!/bin/sh\n",
+				"usr/sbin/mkfs.vfat":                     "#!/bin/sh\n",
+				"usr/bin/mmd":                            "#!/bin/sh\n",
+				"usr/bin/mcopy":                          "#!/bin/sh\n",
+				"usr/bin/git":                            "#!/bin/sh\n",
+				"usr/bin/rsync":                          "#!/bin/sh\n",
+				"usr/lib/initramfs-tools/bin/busybox":    "#!/bin/sh\n",
+				"usr/share/initramfs-tools/scripts/live": "# live-boot\n",
 				"usr/lib/grub/x86_64-efi/monolithic/grubx64.efi": "efi",
 				"usr/lib/ISOLINUX/isolinux.bin":                  "bios",
 				"usr/lib/ISOLINUX/isohdpfx.bin":                  "mbr",
@@ -280,6 +280,39 @@ func TestCheckPrerequisitesSatisfiedArch(t *testing.T) {
 	}
 	if len(plan.MissingPackages) != 0 {
 		t.Errorf("expected no missing packages on complete Arch setup, found: %v", plan.MissingPackages)
+	}
+}
+
+func TestCheckPrerequisitesSatisfiedOpenSUSE(t *testing.T) {
+	root := t.TempDir()
+	writeFakeFiles(t, root, map[string]string{
+		"etc/os-release":     "ID=opensuse-slowroll\nID_LIKE=\"opensuse suse\"\n",
+		"usr/bin/zypper":     "#!/bin/sh\n",
+		"usr/bin/mksquashfs": "#!/bin/sh\n",
+		"usr/bin/xorriso":    "#!/bin/sh\n",
+		"usr/sbin/mkfs.vfat": "#!/bin/sh\n",
+		"usr/bin/mmd":        "#!/bin/sh\n",
+		"usr/bin/mcopy":      "#!/bin/sh\n",
+		"usr/bin/git":        "#!/bin/sh\n",
+		"usr/bin/rsync":      "#!/bin/sh\n",
+		"usr/bin/dracut":     "#!/bin/sh\n",
+		"usr/lib/dracut/modules.d/90dmsquash-live/module-setup.sh": "#!/bin/sh\n",
+		"usr/bin/grub2-mkstandalone":                               "#!/bin/sh\n",
+		"usr/share/grub2/x86_64-efi/modinfo.sh":                    "# grub2\n",
+		"usr/share/syslinux/isolinux.bin":                          "bios",
+		"usr/share/syslinux/isohdpfx.bin":                          "mbr",
+		"usr/share/syslinux/vesamenu.c32":                          "c32",
+	})
+
+	plan, err := CheckPrerequisites(root, "amd64")
+	if err != nil {
+		t.Fatalf("CheckPrerequisites openSUSE failed: %v", err)
+	}
+	if plan.PkgManager.Name() != "zypper" {
+		t.Errorf("PkgManager = %q, expected %q", plan.PkgManager.Name(), "zypper")
+	}
+	if len(plan.MissingPackages) != 0 {
+		t.Errorf("expected no missing packages on complete openSUSE setup, found: %v", plan.MissingPackages)
 	}
 }
 

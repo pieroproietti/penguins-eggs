@@ -387,7 +387,9 @@ func hasUsableBIOS(rootDir string) bool {
 		fileExistsIn(filepath.Join(rootDir, "usr/share/syslinux/isohdpfx.bin"))
 	hasC32 := fileExistsIn(filepath.Join(rootDir, "usr/lib/syslinux/modules/bios/ldlinux.c32")) ||
 		fileExistsIn(filepath.Join(rootDir, "usr/lib/syslinux/bios/ldlinux.c32")) ||
-		fileExistsIn(filepath.Join(rootDir, "usr/share/syslinux/ldlinux.c32"))
+		fileExistsIn(filepath.Join(rootDir, "usr/share/syslinux/ldlinux.c32")) ||
+		fileExistsIn(filepath.Join(rootDir, "usr/share/syslinux/vesamenu.c32")) ||
+		fileExistsIn(filepath.Join(rootDir, "usr/share/syslinux/menu.c32"))
 	return hasBin && hasMbr && hasC32
 }
 
