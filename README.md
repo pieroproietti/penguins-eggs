@@ -74,13 +74,13 @@ chmod +x eggs-setup-*-amd64
 sudo ./eggs-setup-*-amd64
 ```
 
-By default, binaries are installed atomically into `/usr/local/bin` (falling back automatically to `/usr/bin`) along with completion files for `bash`, `zsh`, and `fish`:
+By default, binaries are installed atomically into `/usr/local/bin` (automatically selecting `/usr/bin` when `/usr/local/bin` is excluded from `sudo`'s `secure_path` or not writable, and removing any stale duplicates across `/usr/local/bin` and `/usr/bin`) along with completion files for `bash`, `zsh`, and `fish`:
 
-- **`sudo` PATH compatibility (`--usr-bin`)**: on distributions that exclude `/usr/local/bin` from `sudo`'s `secure_path` (e.g., Fedora, RHEL, or default Debian), install directly into `/usr/bin`:
+- **Force `/usr/bin` (`--usr-bin`)**: explicitly install into `/usr/bin` even when `/usr/local/bin` is in `PATH`:
   ```bash
   sudo ./eggs-setup-*-amd64 --usr-bin
   ```
-- **Upgrading and uninstalling**: re-run a newer `eggs-setup` to upgrade in place, or pass `--uninstall` to remove all binaries and shell completions cleanly:
+- **Upgrading and uninstalling**: re-run a newer `eggs-setup` to upgrade in place, or pass `--uninstall` to remove all binaries (from both `/usr/local/bin` and `/usr/bin`) and shell completions cleanly:
   ```bash
   sudo ./eggs-setup-*-amd64 --uninstall
   ```

@@ -88,8 +88,8 @@ func dispatch(args []string, env setupEnv, out io.Writer, errOut io.Writer) int 
 	fsFlags := flag.NewFlagSet("eggs-setup", flag.ContinueOnError)
 	fsFlags.SetOutput(errOut)
 
-	prefix := fsFlags.String("prefix", env.defaultPrefix, "Target directory for binaries (default: /usr/local/bin)")
-	usrBin := fsFlags.Bool("usr-bin", false, "Install directly into /usr/bin (always in sudo secure_path)")
+	prefix := fsFlags.String("prefix", env.defaultPrefix, "Target directory for binaries (default: /usr/local/bin, or /usr/bin if /usr/local/bin is not in PATH)")
+	usrBin := fsFlags.Bool("usr-bin", false, "Force installation directly into /usr/bin")
 	uninstall := fsFlags.Bool("uninstall", false, "Remove eggs, chef, wizard and their shell completions")
 	showVer := fsFlags.Bool("version", false, "Print version and embedded architecture")
 
@@ -168,6 +168,14 @@ func runInstall(targetPrefix string, prefixExplicit bool, env setupEnv, out io.W
 		return err
 	}
 
+	if !prefixExplicit && env.fallbackPrefix != "" && filepath.Clean(targetPrefix) != filepath.Clean(env.fallbackPrefix) {
+		if !isDirInPath(targetPrefix, env.getenv("PATH")) && isDirInPath(env.fallbackPrefix, env.getenv("PATH")) {
+			cleanFallback := filepath.Clean(env.fallbackPrefix)
+			fmt.Fprintf(out, "==> Directory %s is not in PATH (e.g. sudo secure_path): automatically selecting %s\n", targetPrefix, cleanFallback)
+			targetPrefix = cleanFallback
+		}
+	}
+
 	resolvedPrefix, usedFallback, err := prepareTargetDir(targetPrefix, prefixExplicit, env.fallbackPrefix)
 	if err != nil {
 		return err
@@ -184,6 +192,10 @@ func runInstall(targetPrefix string, prefixExplicit bool, env setupEnv, out io.W
 			return fmt.Errorf("failed to install %s: %w", destPath, err)
 		}
 		fmt.Fprintf(out, "  [OK] %s (%.2f MiB)\n", destPath, float64(sizes[name])/(1024*1024))
+	}
+
+	if err := cleanupDuplicateStandardPrefix(resolvedPrefix, env, out); err != nil {
+		return err
 	}
 
 	for _, name := range completionBinaries {
@@ -216,10 +228,42 @@ func runInstall(targetPrefix string, prefixExplicit bool, env setupEnv, out io.W
 	return nil
 }
 
+func cleanupDuplicateStandardPrefix(resolvedPrefix string, env setupEnv, out io.Writer) error {
+	cleanResolved := filepath.Clean(resolvedPrefix)
+	var cleanDefault, cleanFallback string
+	if env.defaultPrefix != "" {
+		cleanDefault = filepath.Clean(env.defaultPrefix)
+	}
+	if env.fallbackPrefix != "" {
+		cleanFallback = filepath.Clean(env.fallbackPrefix)
+	}
+	if cleanResolved != cleanDefault && cleanResolved != cleanFallback {
+		return nil
+	}
+
+	seen := map[string]bool{cleanResolved: true}
+	for _, alt := range []string{cleanDefault, cleanFallback} {
+		if alt == "" || seen[alt] {
+			continue
+		}
+		seen[alt] = true
+		for _, name := range payloadBinaries {
+			dupPath := filepath.Join(alt, name)
+			removed, err := removeIfExists(dupPath)
+			if err != nil {
+				return fmt.Errorf("failed to remove duplicate %s: %w", dupPath, err)
+			}
+			if removed {
+				fmt.Fprintf(out, "  [CLEANUP] Removed duplicate %s\n", dupPath)
+			}
+		}
+	}
+	return nil
+}
+
 func runUninstall(targetPrefix string, prefixExplicit bool, env setupEnv, out io.Writer) error {
 	fmt.Fprintf(out, "==> Uninstalling penguins-eggs from %s...\n", targetPrefix)
 
-	removedBins := 0
 	for _, name := range payloadBinaries {
 		p := filepath.Join(targetPrefix, name)
 		removed, err := removeIfExists(p)
@@ -227,10 +271,23 @@ func runUninstall(targetPrefix string, prefixExplicit bool, env setupEnv, out io
 			return fmt.Errorf("failed to remove %s: %w", p, err)
 		}
 		if removed {
-			removedBins++
 			fmt.Fprintf(out, "  [REMOVED] %s\n", p)
 		} else {
 			fmt.Fprintf(out, "  [ABSENT] %s\n", p)
+		}
+	}
+
+	if !prefixExplicit && env.fallbackPrefix != "" && filepath.Clean(targetPrefix) != filepath.Clean(env.fallbackPrefix) {
+		altDir := filepath.Clean(env.fallbackPrefix)
+		for _, name := range payloadBinaries {
+			alt := filepath.Join(altDir, name)
+			removed, err := removeIfExists(alt)
+			if err != nil {
+				return fmt.Errorf("failed to remove %s: %w", alt, err)
+			}
+			if removed {
+				fmt.Fprintf(out, "  [REMOVED] %s\n", alt)
+			}
 		}
 	}
 
@@ -246,17 +303,6 @@ func runUninstall(targetPrefix string, prefixExplicit bool, env setupEnv, out io
 		}
 		if removed {
 			fmt.Fprintf(out, "  [REMOVED] %s\n", full)
-		}
-	}
-
-	if !prefixExplicit && removedBins == 0 && env.fallbackPrefix != "" && filepath.Clean(targetPrefix) != filepath.Clean(env.fallbackPrefix) {
-		for _, name := range payloadBinaries {
-			alt := filepath.Join(env.fallbackPrefix, name)
-			if _, err := os.Stat(alt); err == nil {
-				fmt.Fprintf(out, "Note: binaries detected in %s. To remove them run: sudo ./eggs-setup --uninstall --prefix %s\n",
-					env.fallbackPrefix, env.fallbackPrefix)
-				break
-			}
 		}
 	}
 
@@ -386,8 +432,8 @@ func printUsage(out io.Writer) {
 	fmt.Fprintln(out, "\nUsage:")
 	fmt.Fprintln(out, "  sudo ./eggs-setup [options]")
 	fmt.Fprintln(out, "\nOptions:")
-	fmt.Fprintln(out, "  --prefix <dir>   Target installation directory (default: /usr/local/bin)")
-	fmt.Fprintln(out, "  --usr-bin        Install into /usr/bin (always in PATH even under sudo)")
+	fmt.Fprintln(out, "  --prefix <dir>   Target installation directory (default: /usr/local/bin, or /usr/bin if not in PATH)")
+	fmt.Fprintln(out, "  --usr-bin        Force installation into /usr/bin")
 	fmt.Fprintln(out, "  --uninstall      Remove eggs, chef, wizard, and their shell completions")
 	fmt.Fprintln(out, "  -v, --version    Print version and embedded architecture")
 	fmt.Fprintln(out, "  -h, --help       Show this help message")

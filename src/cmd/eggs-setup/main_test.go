@@ -178,3 +178,142 @@ func TestMissingPayloadFailsCleanlyOnCleanRepo(t *testing.T) {
 		t.Fatalf("expected clear incomplete payload error, got %q", errOut.String())
 	}
 }
+
+func TestSudoSecurePathAutoSelectsUsrBinAndCleansDuplicates(t *testing.T) {
+	tmpRoot := t.TempDir()
+	localBin := filepath.Join(tmpRoot, "usr/local/bin")
+	usrBin := filepath.Join(tmpRoot, "usr/bin")
+	for _, d := range []string{localBin, usrBin} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Simulate stale duplicate binaries previously left in /usr/local/bin.
+	for _, name := range []string{"eggs", "chef", "wizard"} {
+		if err := os.WriteFile(filepath.Join(localBin, name), []byte("stale-local"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Simulate openSUSE/Fedora sudo secure_path where /usr/local/bin is absent and /usr/bin is present.
+	sudoPath := strings.Join([]string{
+		filepath.Join(tmpRoot, "usr/sbin"),
+		usrBin,
+		filepath.Join(tmpRoot, "sbin"),
+		filepath.Join(tmpRoot, "bin"),
+	}, string(os.PathListSeparator))
+
+	env := setupEnv{
+		payloadFS:      fakePayloadFS(),
+		geteuid:        func() int { return 0 },
+		getenv:         func(k string) string { return sudoPath },
+		runCommand:     func(bin string, args ...string) (string, error) { return "", nil },
+		rootDir:        tmpRoot,
+		defaultPrefix:  localBin,
+		fallbackPrefix: usrBin,
+		goos:           "linux",
+		goarch:         "amd64",
+	}
+
+	var out, errOut bytes.Buffer
+	code := dispatch(nil, env, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("install failed with code %d: %s", code, errOut.String())
+	}
+
+	// Must have installed into usrBin and removed stale duplicates from localBin.
+	for _, name := range []string{"eggs", "chef", "wizard"} {
+		installed := filepath.Join(usrBin, name)
+		data, err := os.ReadFile(installed)
+		if err != nil {
+			t.Fatalf("expected %s in usrBin: %v", name, err)
+		}
+		if !strings.Contains(string(data), name+"-bin") {
+			t.Fatalf("unexpected content in %s: %q", installed, string(data))
+		}
+		stale := filepath.Join(localBin, name)
+		if _, err := os.Stat(stale); !os.IsNotExist(err) {
+			t.Fatalf("expected duplicate %s to be removed, stat err=%v", stale, err)
+		}
+	}
+
+	// Reverse direction: when PATH includes localBin, installing into localBin removes duplicates from usrBin.
+	env.getenv = func(k string) string { return localBin + string(os.PathListSeparator) + usrBin }
+	out.Reset()
+	errOut.Reset()
+	code = dispatch(nil, env, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("second install failed with code %d: %s", code, errOut.String())
+	}
+	for _, name := range []string{"eggs", "chef", "wizard"} {
+		if _, err := os.Stat(filepath.Join(localBin, name)); err != nil {
+			t.Fatalf("expected %s in localBin: %v", name, err)
+		}
+		if _, err := os.Stat(filepath.Join(usrBin, name)); !os.IsNotExist(err) {
+			t.Fatalf("expected duplicate %s in usrBin to be removed, stat err=%v", name, err)
+		}
+	}
+
+	// Re-create duplicates in both prefixes and verify --uninstall cleans both without --usr-bin.
+	for _, name := range []string{"eggs", "chef", "wizard"} {
+		if err := os.WriteFile(filepath.Join(usrBin, name), []byte("dup"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out.Reset()
+	errOut.Reset()
+	code = dispatch([]string{"--uninstall"}, env, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("uninstall failed with code %d: %s", code, errOut.String())
+	}
+	for _, dir := range []string{localBin, usrBin} {
+		for _, name := range []string{"eggs", "chef", "wizard"} {
+			if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+				t.Fatalf("expected %s removed from %s, stat err=%v", name, dir, err)
+			}
+		}
+	}
+}
+
+func TestCustomPrefixDoesNotTouchStandardPrefixes(t *testing.T) {
+	tmpRoot := t.TempDir()
+	localBin := filepath.Join(tmpRoot, "usr/local/bin")
+	usrBin := filepath.Join(tmpRoot, "usr/bin")
+	customBin := filepath.Join(tmpRoot, "opt/staging/bin")
+	for _, d := range []string{localBin, usrBin} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "eggs"), []byte("host-eggs"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	env := setupEnv{
+		payloadFS:      fakePayloadFS(),
+		geteuid:        func() int { return 0 },
+		getenv:         func(k string) string { return usrBin },
+		runCommand:     func(bin string, args ...string) (string, error) { return "", nil },
+		rootDir:        tmpRoot,
+		defaultPrefix:  localBin,
+		fallbackPrefix: usrBin,
+		goos:           "linux",
+		goarch:         "amd64",
+	}
+
+	var out, errOut bytes.Buffer
+	code := dispatch([]string{"--prefix", customBin}, env, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("custom prefix install failed with code %d: %s", code, errOut.String())
+	}
+
+	if _, err := os.Stat(filepath.Join(customBin, "eggs")); err != nil {
+		t.Fatalf("expected eggs in customBin: %v", err)
+	}
+	for _, d := range []string{localBin, usrBin} {
+		if _, err := os.Stat(filepath.Join(d, "eggs")); err != nil {
+			t.Fatalf("custom --prefix must not delete %s/eggs: %v", d, err)
+		}
+	}
+}
