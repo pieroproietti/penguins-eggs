@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"penguins-eggs/src/tools"
 )
 
 // AppVersion identifies the eggs-setup version (overridable via -ldflags "-X main.AppVersion=...").
@@ -21,22 +23,14 @@ var AppVersion = "devel"
 var embeddedPayload embed.FS
 
 const (
-	defaultPrefix  = "/usr/local/bin"
-	fallbackPrefix = "/usr/bin"
+	defaultPrefix  = tools.DefaultInstallPrefix
+	fallbackPrefix = tools.FallbackInstallPrefix
 )
 
 var (
-	payloadBinaries    = []string{"eggs", "chef", "wizard"}
-	completionBinaries = []string{"eggs", "chef"}
-
-	systemCompletionPaths = []string{
-		"/usr/share/bash-completion/completions/eggs",
-		"/usr/share/zsh/vendor-completions/_eggs",
-		"/usr/share/fish/vendor_completions.d/eggs.fish",
-		"/usr/share/bash-completion/completions/chef",
-		"/usr/share/zsh/vendor-completions/_chef",
-		"/usr/share/fish/vendor_completions.d/chef.fish",
-	}
+	payloadBinaries       = tools.SuiteBinaries
+	completionBinaries    = []string{"eggs", "chef"}
+	systemCompletionPaths = tools.SystemCompletionPaths
 )
 
 type setupEnv struct {
@@ -44,11 +38,20 @@ type setupEnv struct {
 	geteuid        func() int
 	getenv         func(string) string
 	runCommand     func(bin string, args ...string) (string, error)
+	runInteractive func(in io.Reader, out, errOut io.Writer, bin string, args ...string) error
+	stdin          io.Reader
 	rootDir        string
 	defaultPrefix  string
 	fallbackPrefix string
 	goos           string
 	goarch         string
+}
+
+type installOptions struct {
+	targetPrefix    string
+	prefixExplicit  bool
+	assumeYes       bool
+	noPrerequisites bool
 }
 
 func defaultSetupEnv() setupEnv {
@@ -61,6 +64,14 @@ func defaultSetupEnv() setupEnv {
 			out, err := cmd.CombinedOutput()
 			return string(out), err
 		},
+		runInteractive: func(in io.Reader, out, errOut io.Writer, bin string, args ...string) error {
+			cmd := exec.Command(bin, args...)
+			cmd.Stdin = in
+			cmd.Stdout = out
+			cmd.Stderr = errOut
+			return cmd.Run()
+		},
+		stdin:          os.Stdin,
 		rootDir:        "/",
 		defaultPrefix:  defaultPrefix,
 		fallbackPrefix: fallbackPrefix,
@@ -90,7 +101,12 @@ func dispatch(args []string, env setupEnv, out io.Writer, errOut io.Writer) int 
 
 	prefix := fsFlags.String("prefix", env.defaultPrefix, "Target directory for binaries (default: /usr/local/bin, or /usr/bin if /usr/local/bin is not in PATH)")
 	usrBin := fsFlags.Bool("usr-bin", false, "Force installation directly into /usr/bin")
-	uninstall := fsFlags.Bool("uninstall", false, "Remove eggs, chef, wizard and their shell completions")
+	var assumeYes bool
+	fsFlags.BoolVar(&assumeYes, "y", false, "Automatically install missing host prerequisites without [Y/n] prompt")
+	fsFlags.BoolVar(&assumeYes, "yes", false, "Alias for -y")
+	noPrereq := fsFlags.Bool("no-prerequisites", false, "Skip checking and installing host prerequisites")
+	uninstall := fsFlags.Bool("uninstall", false, "Remove eggs, chef, wizard, shell completions, and ~/.chef cache (keeps /etc/penguins-eggs.d)")
+	purge := fsFlags.Bool("purge", false, "Uninstall binaries, completions, ~/.chef cache, and remove /etc/penguins-eggs.d")
 	showVer := fsFlags.Bool("version", false, "Print version and embedded architecture")
 
 	fsFlags.Usage = func() {
@@ -122,21 +138,11 @@ func dispatch(args []string, env setupEnv, out io.Writer, errOut io.Writer) int 
 		}
 	})
 
-	targetPrefix := strings.TrimSpace(*prefix)
-	if *usrBin {
-		if prefixExplicit && filepath.Clean(targetPrefix) != filepath.Clean(env.fallbackPrefix) {
-			fmt.Fprintln(errOut, "Error: cannot use --prefix and --usr-bin together with conflicting values.")
-			return 2
-		}
-		targetPrefix = env.fallbackPrefix
-		prefixExplicit = true
-	}
-
-	if targetPrefix == "" {
-		fmt.Fprintln(errOut, "Error: --prefix cannot be empty.")
+	targetPrefix, prefixExplicit, err := tools.ResolvePrefixFlag(*prefix, prefixExplicit, *usrBin, env.fallbackPrefix)
+	if err != nil {
+		fmt.Fprintf(errOut, "Error: %v.\n", err)
 		return 2
 	}
-	targetPrefix = filepath.Clean(targetPrefix)
 
 	if env.geteuid() != 0 {
 		suggested := "sudo ./eggs-setup"
@@ -147,22 +153,31 @@ func dispatch(args []string, env setupEnv, out io.Writer, errOut io.Writer) int 
 		return 1
 	}
 
-	if *uninstall {
-		if err := runUninstall(targetPrefix, prefixExplicit, env, out); err != nil {
+	if *uninstall || *purge {
+		if err := runUninstall(targetPrefix, prefixExplicit, *purge, env, out); err != nil {
 			fmt.Fprintf(errOut, "Error during uninstallation: %v\n", err)
 			return 1
 		}
 		return 0
 	}
 
-	if err := runInstall(targetPrefix, prefixExplicit, env, out, errOut); err != nil {
+	opts := installOptions{
+		targetPrefix:    targetPrefix,
+		prefixExplicit:  prefixExplicit,
+		assumeYes:       assumeYes,
+		noPrerequisites: *noPrereq,
+	}
+	if err := runInstall(opts, env, out, errOut); err != nil {
 		fmt.Fprintf(errOut, "Error during installation: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
-func runInstall(targetPrefix string, prefixExplicit bool, env setupEnv, out io.Writer, errOut io.Writer) error {
+func runInstall(opts installOptions, env setupEnv, out io.Writer, errOut io.Writer) error {
+	targetPrefix := opts.targetPrefix
+	prefixExplicit := opts.prefixExplicit
+
 	sizes, err := validatePayload(env.payloadFS)
 	if err != nil {
 		return err
@@ -219,12 +234,50 @@ func runInstall(targetPrefix string, prefixExplicit bool, env setupEnv, out io.W
 		fmt.Fprintf(out, "  [OK] Shell completion for %s installed successfully.\n", name)
 	}
 
+	prereqWarn := false
+	if opts.noPrerequisites {
+		fmt.Fprintln(out, "==> Skipping host prerequisites check (--no-prerequisites).")
+	} else {
+		eggsPath := filepath.Join(resolvedPrefix, "eggs")
+		prereqArgs := []string{"prerequisites"}
+		if opts.assumeYes {
+			prereqArgs = append(prereqArgs, "-y")
+		}
+		if env.rootDir != "" && env.rootDir != "/" {
+			prereqArgs = append(prereqArgs, "--root", env.rootDir)
+		}
+		fmt.Fprintf(out, "==> Checking host prerequisites (%s %s)...\n", eggsPath, strings.Join(prereqArgs, " "))
+		var prereqErr error
+		if env.runInteractive != nil {
+			prereqErr = env.runInteractive(env.stdin, out, errOut, eggsPath, prereqArgs...)
+		} else if env.runCommand != nil {
+			cmdOut, err := env.runCommand(eggsPath, prereqArgs...)
+			if trimmed := strings.TrimSpace(cmdOut); trimmed != "" {
+				for _, line := range strings.Split(trimmed, "\n") {
+					fmt.Fprintf(out, "  %s\n", line)
+				}
+			}
+			prereqErr = err
+		}
+		if prereqErr != nil {
+			prereqWarn = true
+			fmt.Fprintf(errOut, "  [WARN] Host prerequisites check/install did not complete: %v\n", prereqErr)
+			fmt.Fprintf(errOut, "         Run 'sudo %s prerequisites' later to install any missing host packages.\n", eggsPath)
+		} else {
+			fmt.Fprintln(out, "  [OK] Host prerequisites check completed.")
+		}
+	}
+
 	if !isDirInPath(resolvedPrefix, env.getenv("PATH")) && env.fallbackPrefix != "" && filepath.Clean(resolvedPrefix) != filepath.Clean(env.fallbackPrefix) {
 		fmt.Fprintf(out, "Note: %s is not in the current PATH (e.g. sudo secure_path). To install into %s use: sudo ./eggs-setup --prefix %s\n",
 			resolvedPrefix, env.fallbackPrefix, env.fallbackPrefix)
 	}
 
-	fmt.Fprintln(out, "==> Installation completed successfully!")
+	if prereqWarn {
+		fmt.Fprintln(out, "==> Binaries and completions installed (with prerequisites warning).")
+	} else {
+		fmt.Fprintln(out, "==> Installation completed successfully!")
+	}
 	return nil
 }
 
@@ -249,7 +302,7 @@ func cleanupDuplicateStandardPrefix(resolvedPrefix string, env setupEnv, out io.
 		seen[alt] = true
 		for _, name := range payloadBinaries {
 			dupPath := filepath.Join(alt, name)
-			removed, err := removeIfExists(dupPath)
+			removed, err := tools.RemoveFileIfExists(dupPath)
 			if err != nil {
 				return fmt.Errorf("failed to remove duplicate %s: %w", dupPath, err)
 			}
@@ -261,53 +314,15 @@ func cleanupDuplicateStandardPrefix(resolvedPrefix string, env setupEnv, out io.
 	return nil
 }
 
-func runUninstall(targetPrefix string, prefixExplicit bool, env setupEnv, out io.Writer) error {
-	fmt.Fprintf(out, "==> Uninstalling penguins-eggs from %s...\n", targetPrefix)
-
-	for _, name := range payloadBinaries {
-		p := filepath.Join(targetPrefix, name)
-		removed, err := removeIfExists(p)
-		if err != nil {
-			return fmt.Errorf("failed to remove %s: %w", p, err)
-		}
-		if removed {
-			fmt.Fprintf(out, "  [REMOVED] %s\n", p)
-		} else {
-			fmt.Fprintf(out, "  [ABSENT] %s\n", p)
-		}
-	}
-
-	if !prefixExplicit && env.fallbackPrefix != "" && filepath.Clean(targetPrefix) != filepath.Clean(env.fallbackPrefix) {
-		altDir := filepath.Clean(env.fallbackPrefix)
-		for _, name := range payloadBinaries {
-			alt := filepath.Join(altDir, name)
-			removed, err := removeIfExists(alt)
-			if err != nil {
-				return fmt.Errorf("failed to remove %s: %w", alt, err)
-			}
-			if removed {
-				fmt.Fprintf(out, "  [REMOVED] %s\n", alt)
-			}
-		}
-	}
-
-	rootDir := env.rootDir
-	if rootDir == "" {
-		rootDir = "/"
-	}
-	for _, sysPath := range systemCompletionPaths {
-		full := filepath.Join(rootDir, strings.TrimPrefix(sysPath, "/"))
-		removed, err := removeIfExists(full)
-		if err != nil {
-			return fmt.Errorf("failed to remove completion %s: %w", full, err)
-		}
-		if removed {
-			fmt.Fprintf(out, "  [REMOVED] %s\n", full)
-		}
-	}
-
-	fmt.Fprintln(out, "==> Uninstallation complete.")
-	return nil
+func runUninstall(targetPrefix string, prefixExplicit bool, purge bool, env setupEnv, out io.Writer) error {
+	return tools.UninstallSuite(tools.UninstallOptions{
+		TargetPrefix:   targetPrefix,
+		PrefixExplicit: prefixExplicit,
+		FallbackPrefix: env.fallbackPrefix,
+		RootDir:        env.rootDir,
+		Purge:          purge,
+		Getenv:         env.getenv,
+	}, out)
 }
 
 func validatePayload(payloadFS fs.FS) (map[string]int64, error) {
@@ -396,17 +411,6 @@ func installBinaryAtomic(payloadFS fs.FS, embeddedPath string, destPath string) 
 	return os.Rename(tmpPath, destPath)
 }
 
-func removeIfExists(path string) (bool, error) {
-	err := os.Remove(path)
-	if err == nil {
-		return true, nil
-	}
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	return false, err
-}
-
 func isDirInPath(dir string, pathEnv string) bool {
 	cleanDir := filepath.Clean(dir)
 	for _, entry := range filepath.SplitList(pathEnv) {
@@ -428,17 +432,23 @@ func printVersion(out io.Writer, env setupEnv) {
 
 func printUsage(out io.Writer) {
 	fmt.Fprintf(out, "penguins-eggs setup (eggs-setup) %s (%s/%s)\n", AppVersion, runtime.GOOS, runtime.GOARCH)
-	fmt.Fprintln(out, "Self-contained static installer for eggs, chef, wizard, and shell completions.")
+	fmt.Fprintln(out, "Self-contained static installer for eggs, chef, wizard, shell completions, and host prerequisites.")
 	fmt.Fprintln(out, "\nUsage:")
 	fmt.Fprintln(out, "  sudo ./eggs-setup [options]")
 	fmt.Fprintln(out, "\nOptions:")
-	fmt.Fprintln(out, "  --prefix <dir>   Target installation directory (default: /usr/local/bin, or /usr/bin if not in PATH)")
-	fmt.Fprintln(out, "  --usr-bin        Force installation into /usr/bin")
-	fmt.Fprintln(out, "  --uninstall      Remove eggs, chef, wizard, and their shell completions")
-	fmt.Fprintln(out, "  -v, --version    Print version and embedded architecture")
-	fmt.Fprintln(out, "  -h, --help       Show this help message")
+	fmt.Fprintln(out, "  --prefix <dir>       Target installation directory (default: /usr/local/bin, or /usr/bin if not in PATH)")
+	fmt.Fprintln(out, "  --usr-bin            Force installation into /usr/bin")
+	fmt.Fprintln(out, "  -y, --yes            Automatically install missing host prerequisites without [Y/n] prompt")
+	fmt.Fprintln(out, "  --no-prerequisites   Skip checking/installing host prerequisites (eggs prerequisites)")
+	fmt.Fprintln(out, "  --uninstall          Remove eggs, chef, wizard, completions, and ~/.chef cache (keeps /etc/penguins-eggs.d)")
+	fmt.Fprintln(out, "  --purge              Uninstall binaries, completions, ~/.chef cache, and remove /etc/penguins-eggs.d")
+	fmt.Fprintln(out, "  -v, --version        Print version and embedded architecture")
+	fmt.Fprintln(out, "  -h, --help           Show this help message")
 	fmt.Fprintln(out, "\nExamples:")
 	fmt.Fprintln(out, "  sudo ./eggs-setup")
-	fmt.Fprintln(out, "  sudo ./eggs-setup --prefix /usr/bin")
+	fmt.Fprintln(out, "  sudo ./eggs-setup -y")
+	fmt.Fprintln(out, "  sudo ./eggs-setup --usr-bin -y")
+	fmt.Fprintln(out, "  sudo ./eggs-setup --no-prerequisites")
 	fmt.Fprintln(out, "  sudo ./eggs-setup --uninstall")
+	fmt.Fprintln(out, "  sudo ./eggs-setup --purge")
 }

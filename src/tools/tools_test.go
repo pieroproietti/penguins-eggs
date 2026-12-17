@@ -106,7 +106,7 @@ func TestBashCompletionScriptExecution(t *testing.T) {
 
 	// 1. Top-level commands (produce without remaster, wizard, or hidden commands prerequisites/completion/detect)
 	topOut := runComplete("eggs", "")
-	for _, must := range []string{"adapt", "config", "destroy", "export", "mcp", "produce", "sysinstall", "tools"} {
+	for _, must := range []string{"adapt", "config", "destroy", "export", "mcp", "produce", "sysinstall", "tools", "uninstall"} {
 		if !strings.Contains(topOut, must) {
 			t.Errorf("top-level completion is missing %q, got:\n%s", must, topOut)
 		}
@@ -176,6 +176,9 @@ func TestBashCompletionScriptExecution(t *testing.T) {
 	}
 	if got := runComplete("eggs", "completion", "--install", "--root", "/tmp", ""); !strings.Contains(got, "bash") || !strings.Contains(got, "fish") {
 		t.Errorf("completion 'eggs completion --install --root /tmp' does not suggest shells: %q", got)
+	}
+	if got := runComplete("eggs", "uninstall", "--"); !strings.Contains(got, "--purge") || !strings.Contains(got, "--prefix") || !strings.Contains(got, "--usr-bin") {
+		t.Errorf("completion 'eggs uninstall --' is missing uninstall flags: %q", got)
 	}
 
 	// 3. Flags and enum values (--compression, --crypted, --fstype)

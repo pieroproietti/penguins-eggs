@@ -62,6 +62,9 @@ func dispatch(args []string) int {
 	case "tools":
 		return runTools(rest)
 
+	case "uninstall":
+		return runUninstall(rest)
+
 	case "prerequisites", "deps":
 		return runPrerequisites(rest)
 
@@ -153,6 +156,7 @@ func printUsage() {
 	fmt.Println("  produce        Start a system remastering (ISO production)")
 	fmt.Println("  sysinstall     Launch the system installer (GUI or TUI)")
 	fmt.Println("  tools          Useful tools for maintenance and system management")
+	fmt.Println("  uninstall      Uninstall the penguins-eggs suite (eggs, chef, wizard)")
 	fmt.Println("  version        Print the version number of eggs")
 	fmt.Println("\nUse \"eggs [command] --help\" for more information about a command.")
 }

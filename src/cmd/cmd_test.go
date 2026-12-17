@@ -13,6 +13,7 @@ import (
 
 	"penguins-eggs/src/config"
 	"penguins-eggs/src/ovary"
+	"penguins-eggs/src/tools"
 )
 
 func TestDispatchSubcommands(t *testing.T) {
@@ -53,7 +54,7 @@ func TestDispatchSubcommands(t *testing.T) {
 	for _, sub := range []string{
 		"adapt", "completion", "config", "destroy", "detect", "export",
 		"mcp", "prerequisites", "produce", "sysinstall",
-		"tools", "cleanup",
+		"tools", "uninstall", "cleanup",
 	} {
 		if code := dispatch([]string{"help", sub}); code != 0 {
 			t.Fatalf("dispatch(help %s) = %d, expected 0", sub, code)
@@ -519,5 +520,104 @@ func TestExportISOSearchAndRemoteCleanScoping(t *testing.T) {
 	}
 	if rmCmd != "rm -f "+wantTarget {
 		t.Errorf("rmCmd = %q, expected %q", rmCmd, "rm -f "+wantTarget)
+	}
+}
+
+func TestEggsUninstallCommand(t *testing.T) {
+	// 1. Non-root against "/" requires sudo and suggests sudo eggs uninstall.
+	var out, errOut bytes.Buffer
+	code := runUninstallWithEnv([]string{"--purge"}, func() int { return 1000 }, os.Getenv, &out, &errOut)
+	if code != 1 {
+		t.Fatalf("expected exit code 1 when non-root on /, got %d", code)
+	}
+	if !strings.Contains(errOut.String(), "sudo eggs uninstall --purge") {
+		t.Fatalf("expected sudo eggs uninstall --purge hint, got %q", errOut.String())
+	}
+
+	// 2. Conflicting --prefix and --usr-bin returns exit code 2.
+	out.Reset()
+	errOut.Reset()
+	code = runUninstallWithEnv([]string{"--prefix", "/opt/custom", "--usr-bin"}, func() int { return 0 }, os.Getenv, &out, &errOut)
+	if code != 2 {
+		t.Fatalf("expected exit code 2 on conflicting --prefix and --usr-bin, got %d", code)
+	}
+
+	// 3. Populate a fake root with binaries in both /usr/local/bin and /usr/bin, completions, ~/.chef, and /etc/penguins-eggs.d.
+	tmpRoot := t.TempDir()
+	localBin := filepath.Join(tmpRoot, "usr/local/bin")
+	usrBin := filepath.Join(tmpRoot, "usr/bin")
+	etcConfig := filepath.Join(tmpRoot, "etc/penguins-eggs.d")
+	userChef := filepath.Join(tmpRoot, "home/artisan/.chef")
+
+	for _, dir := range []string{localBin, usrBin, etcConfig, userChef} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range tools.SuiteBinaries {
+		if err := os.WriteFile(filepath.Join(localBin, name), []byte("bin"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(usrBin, name), []byte("bin-dup"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, sysPath := range tools.SystemCompletionPaths {
+		full := filepath.Join(tmpRoot, strings.TrimPrefix(sysPath, "/"))
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("# completion"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(userChef, "recipe.yaml"), []byte("name: test\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	customYAML := filepath.Join(etcConfig, "custom.yaml")
+	if err := os.WriteFile(customYAML, []byte("anonymous: true\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. `eggs uninstall --root <tmpRoot>` removes binaries, completions, and ~/.chef, while keeping /etc/penguins-eggs.d.
+	out.Reset()
+	errOut.Reset()
+	if code := runUninstallWithEnv([]string{"--root", tmpRoot}, func() int { return 1000 }, os.Getenv, &out, &errOut); code != 0 {
+		t.Fatalf("eggs uninstall --root failed with code %d: %s", code, errOut.String())
+	}
+	for _, dir := range []string{localBin, usrBin} {
+		for _, name := range tools.SuiteBinaries {
+			if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+				t.Fatalf("expected %s removed from %s, stat err=%v", name, dir, err)
+			}
+		}
+	}
+	for _, sysPath := range tools.SystemCompletionPaths {
+		full := filepath.Join(tmpRoot, strings.TrimPrefix(sysPath, "/"))
+		if _, err := os.Stat(full); !os.IsNotExist(err) {
+			t.Fatalf("expected completion %s removed, stat err=%v", full, err)
+		}
+	}
+	if _, err := os.Stat(userChef); !os.IsNotExist(err) {
+		t.Fatalf("expected %s removed, stat err=%v", userChef, err)
+	}
+	if _, err := os.Stat(customYAML); err != nil {
+		t.Fatalf("expected %s preserved without --purge: %v", customYAML, err)
+	}
+	if !strings.Contains(out.String(), "[KEPT]") || !strings.Contains(out.String(), "--purge") {
+		t.Fatalf("expected [KEPT] --purge hint, got:\n%s", out.String())
+	}
+
+	// 5. `eggs uninstall --purge --root <tmpRoot>` also removes /etc/penguins-eggs.d.
+	out.Reset()
+	errOut.Reset()
+	if code := runUninstallWithEnv([]string{"--purge", "--root", tmpRoot}, func() int { return 1000 }, os.Getenv, &out, &errOut); code != 0 {
+		t.Fatalf("eggs uninstall --purge --root failed with code %d: %s", code, errOut.String())
+	}
+	if _, err := os.Stat(etcConfig); !os.IsNotExist(err) {
+		t.Fatalf("expected %s purged, stat err=%v", etcConfig, err)
+	}
+	if !strings.Contains(out.String(), "[PURGED]") {
+		t.Fatalf("expected [PURGED] in output, got:\n%s", out.String())
 	}
 }

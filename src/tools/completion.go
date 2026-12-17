@@ -58,7 +58,7 @@ _eggs_completions() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-    local top_cmds="adapt cleanup config destroy export help krill mcp produce sysinstall tools version"
+    local top_cmds="adapt cleanup config destroy export help krill mcp produce sysinstall tools uninstall version"
 
     # Identify primary command (cmd) and optional subcommand (subcmd)
     cmd=""
@@ -89,6 +89,12 @@ _eggs_completions() {
         --work-dir|--target-dir|-t|--root|--target-root|--dir|-d)
             _eggs_complete_dirs "${cur}"
             return 0
+            ;;
+        --prefix)
+            if [[ "${cmd}" == "uninstall" ]]; then
+                _eggs_complete_dirs "${cur}"
+                return 0
+            fi
             ;;
         --bin)
             type compopt &>/dev/null && compopt -o filenames 2>/dev/null
@@ -269,6 +275,11 @@ _eggs_completions() {
             esac
             return 0
             ;;
+
+        uninstall)
+            COMPREPLY=( $(compgen -W "--purge --prefix --usr-bin --root --help -h" -- "${cur}") )
+            return 0
+            ;;
     esac
 }
 
@@ -294,6 +305,7 @@ _eggs() {
         'produce:Start a system remastering (ISO production)'
         'sysinstall:Launch the system installer (GUI or TUI)'
         'tools:Useful tools for maintenance and system management'
+        'uninstall:Remove eggs, chef, wizard, completions, and ~/.chef cache'
         'version:Print the version number of eggs'
     )
 
@@ -383,6 +395,15 @@ _eggs() {
                 esac
             fi
             ;;
+        uninstall)
+            _arguments \
+                '--purge[Also remove /etc/penguins-eggs.d configuration directory]' \
+                '--prefix[Target installation directory]:dir:_files -/' \
+                '--usr-bin[Target /usr/bin explicitly]' \
+                '--root[Target root directory]:dir:_files -/' \
+                '--help[Show help]' \
+                '-h[Show help]'
+            ;;
     esac
 }
 
@@ -407,6 +428,7 @@ complete -c eggs -n "__fish_use_subcommand" -a "mcp" -d "MCP server management"
 complete -c eggs -n "__fish_use_subcommand" -a "produce" -d "Start a system remastering"
 complete -c eggs -n "__fish_use_subcommand" -a "sysinstall" -d "Launch the system installer"
 complete -c eggs -n "__fish_use_subcommand" -a "tools" -d "Useful tools for maintenance and system management"
+complete -c eggs -n "__fish_use_subcommand" -a "uninstall" -d "Remove eggs, chef, wizard, completions, and ~/.chef cache"
 complete -c eggs -n "__fish_use_subcommand" -a "version" -d "Print version"
 
 # Subcommands
@@ -442,6 +464,12 @@ complete -c eggs -n "__fish_seen_subcommand_from sysinstall krill" -l swap -xa "
 complete -c eggs -n "__fish_seen_subcommand_from sysinstall krill" -l unattended -s u -d "Non-interactive Krill install"
 complete -c eggs -n "__fish_seen_subcommand_from sysinstall krill" -l anonymous -d "Opt out of anonymous census telemetry"
 complete -c eggs -n "__fish_seen_subcommand_from sysinstall krill" -l dry-run -d "Validate plan without modifying disks"
+
+# Uninstall flags
+complete -c eggs -n "__fish_seen_subcommand_from uninstall" -l purge -d "Also remove /etc/penguins-eggs.d"
+complete -c eggs -n "__fish_seen_subcommand_from uninstall" -l prefix -r -a "(__fish_complete_directories)" -d "Target installation directory"
+complete -c eggs -n "__fish_seen_subcommand_from uninstall" -l usr-bin -d "Target /usr/bin explicitly"
+complete -c eggs -n "__fish_seen_subcommand_from uninstall" -l root -r -a "(__fish_complete_directories)" -d "Target root directory"
 `
 }
 

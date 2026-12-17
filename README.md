@@ -56,7 +56,7 @@ In earlier generations, shipping **penguins-eggs** meant building and maintainin
 The pure-Go rewrite (`CGO_ENABLED=0`) removes that entire layer:
 
 1. **Universal static binaries (`glibc` and `musl`)** — `eggs`, `chef`, and `wizard` compile with no C dependencies or external runtimes. The exact same binary for a given architecture (`amd64`, `arm64`, `riscv64`) runs across Debian, Fedora, Arch, openSUSE, and Alpine Linux without recompilation or shared-library mismatches.
-2. **Single self-contained installer (`eggs-setup`)** — Using `go:embed`, one static binary (`eggs-setup-<version>-<arch>`) bundles the full suite (`eggs`, `chef`, `wizard`). Copy it to any Linux machine and run `sudo ./eggs-setup-<version>-<arch>` to atomically install the binaries, configure shell completions (`bash`, `zsh`, `fish`), or uninstall cleanly (`--uninstall`) without touching the host package manager.
+2. **Single self-contained installer (`eggs-setup`)** — Using `go:embed`, one static binary (`eggs-setup-<version>-<arch>`) bundles the full suite (`eggs`, `chef`, `wizard`). Copy it to any Linux machine and run `sudo ./eggs-setup-<version>-<arch>` to atomically install the binaries, configure shell completions (`bash`, `zsh`, `fish`), check and offer to install host ISO prerequisites (`eggs prerequisites`, or unattended with `-y`), or uninstall/purge cleanly (`--uninstall` / `--purge`).
 3. **Host dependencies resolved at runtime** — Native `.deb` and `.rpm` packages previously existed mainly to pull in external ISO build tools (`squashfs-tools` vs. `squashfs`, `xorriso` vs. `libisoburn`, `live-boot` vs. `casper`/`archiso`/`dracut`, BIOS/UEFI bootloaders). Now `eggs` (`src/ovary/prerequisites.go`) checks on disk at runtime and, only when tools are missing, maps them to the host distro's native packages and offers to install them via the detected `PackageManager` (`[Y/n]` or `-y`).
 
 ---
@@ -80,9 +80,14 @@ By default, binaries are installed atomically into `/usr/local/bin` (automatical
   ```bash
   sudo ./eggs-setup-*-amd64 --usr-bin
   ```
-- **Upgrading and uninstalling**: re-run a newer `eggs-setup` to upgrade in place, or pass `--uninstall` to remove all binaries (from both `/usr/local/bin` and `/usr/bin`) and shell completions cleanly:
+- **Unattended or offline setup (`-y` / `--no-prerequisites`)**: after installing the binaries and completions, `eggs-setup` runs `eggs prerequisites` interactively (`[Y/n]`); pass `-y` (`--yes`) to install missing host packages automatically, or `--no-prerequisites` to skip the check on offline/air-gapped hosts:
   ```bash
-  sudo ./eggs-setup-*-amd64 --uninstall
+  sudo ./eggs-setup-*-amd64 -y
+  ```
+- **Upgrading, uninstalling, and purging**: re-run a newer `eggs-setup` to upgrade in place. To remove all binaries (from both `/usr/local/bin` and `/usr/bin`), shell completions, and local `~/.chef` recipe caches — even after deleting `eggs-setup` — run `sudo eggs uninstall` (keeps `/etc/penguins-eggs.d`) or `sudo eggs uninstall --purge` (also removes `/etc/penguins-eggs.d`):
+  ```bash
+  sudo eggs uninstall           # or: sudo ./eggs-setup-*-amd64 --uninstall (keeps /etc/penguins-eggs.d)
+  sudo eggs uninstall --purge   # or: sudo ./eggs-setup-*-amd64 --purge     (also removes /etc/penguins-eggs.d)
   ```
 
 ### 2. From Source
