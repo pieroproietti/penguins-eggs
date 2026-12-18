@@ -258,7 +258,9 @@ jobs:
             LATEST_URL=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)
             LATEST_TAG="${LATEST_URL##*/}"
             if [ -n "$LATEST_TAG" ] && [ "$LATEST_TAG" != "latest" ] && [ "$LATEST_TAG" != "releases" ]; then
-              ASSET_URL="https://github.com/${REPO}/releases/download/${LATEST_TAG}/eggs-setup-${LATEST_TAG#v}-${TARGET_ARCH}"
+              LATEST_VER="${LATEST_TAG#setup-}"
+              LATEST_VER="${LATEST_VER#v}"
+              ASSET_URL="https://github.com/${REPO}/releases/download/${LATEST_TAG}/eggs-setup-${LATEST_VER}-${TARGET_ARCH}"
             fi
           fi
 
@@ -279,10 +281,10 @@ jobs:
             exit 1
           fi
 
-          echo "⚙️ Updating penguins-eggs via ${ASSET_NAME} (--usr-bin)..."
+          echo "⚙️ Updating penguins-eggs via ${ASSET_NAME} (--usr-bin -y)..."
           run_sudo rm -f /usr/local/bin/eggs /usr/local/bin/chef /usr/local/bin/wizard
           chmod 0755 /tmp/eggs-setup
-          run_sudo /tmp/eggs-setup --usr-bin
+          run_sudo /tmp/eggs-setup --usr-bin -y
           rm -f /tmp/eggs-setup
           eggs --version
           EOF

@@ -2,6 +2,17 @@ See AI context: https://penguins-eggs.net/llms.txt
 
 # Changelog
 
+## Release Notes: penguins-eggs setup-26.12.18-0959 (v26.12.18-0959) - 2026-12-18
+
+This release integrates automatic host prerequisites checking into `eggs-setup`, adds a built-in `eggs uninstall` (`--purge`) command for clean suite removal without retaining the installer binary, refreshes the repository layout documentation, and introduces the `setup-*` release tag convention alongside `naked-*` ISO releases.
+
+### 📦 `eggs-setup` Prerequisites & Built-in `eggs uninstall`
+* **Automatic Host Prerequisites Check (`src/cmd/eggs-setup/main.go`)**: After installing binaries and shell completions, `eggs-setup` now invokes `eggs prerequisites` interactively (`[Y/n]`), with `-y` / `--yes` for unattended host package installation and `--no-prerequisites` for offline or air-gapped environments.
+* **Built-in `eggs uninstall` & `--purge` (`src/cmd/uninstall.go`, `src/tools/uninstall.go`, `src/cmd/eggs-setup/main.go`)**: Added `sudo eggs uninstall` (and shared `eggs-setup --uninstall` / `--purge` logic) to remove `eggs`, `chef`, and `wizard` across `/usr/local/bin` and `/usr/bin`, all six `bash`/`zsh`/`fish` system completions, and local `~/.chef` recipe caches, while preserving `/etc/penguins-eggs.d` unless `--purge` is specified.
+
+### 📚 Documentation & Furnace CI
+* **Repository Layout & Setup Tag Compatibility (`README.md`, `.github/workflows/furnace.yml`)**: Refreshed the `src/` repository layout in `README.md` and updated Furnace CI to support `setup-*` release tags and unattended `eggs-setup --usr-bin -y` execution.
+
 ## Release Notes: penguins-eggs v26.12.16-1035 - 2026-12-16
 
 This pre-release hardens SELinux offline relabeling and openSUSE `98selinux-microos` post-install workflows, fixes Syslinux 4.x prerequisite detection on openSUSE, improves `eggs-setup` automatic `/usr/bin` selection under `sudo` `secure_path`, and updates Furnace CI to test the newest pre-release installers.
