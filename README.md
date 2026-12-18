@@ -67,7 +67,7 @@ No dedicated repositories or `.deb`, `.rpm`, AUR, or `.apk` packages are needed.
 
 ### 1. Universal Binary (`eggs-setup`)
 
-Download the latest universal installer for your architecture from **[GitHub Releases (Latest)](https://github.com/pieroproietti/penguins-eggs/releases/latest)** (see also [DOCS/deploy/sourceforge/Packages/README.md](./DOCS/deploy/sourceforge/Packages/README.md)), make it executable, and run it with `sudo`:
+Download the latest universal installer for your architecture from **[GitHub Releases (Latest)](https://github.com/pieroproietti/penguins-eggs/releases/latest)**, make it executable, and run it with `sudo`:
 
 ```bash
 chmod +x eggs-setup-*-amd64
@@ -92,7 +92,7 @@ By default, binaries are installed atomically into `/usr/local/bin` (automatical
 
 ### 2. From Source
 
-Requires only Go (`>= 1.24`), with no `gcc` or C libraries:
+Requires only Go (`>= 1.24`):
 
 ```bash
 make setup
@@ -130,26 +130,29 @@ Once `eggs-setup` completes, three standalone, complementary tools are available
 ├── testdata/
 │   └── roots/                       # 10 simulated rootfs profiles (alpine, arch, debian, devuan, fedora, garuda, manjaro, openkylin, opensuse, ubuntu)
 └── src/
-    ├── cmd/                         # eggs CLI commands (main, detect, produce, sysinstall, config, export, tools, ...)
-    │   ├── chef/                    # Standalone CLI entrypoint for `chef`
-    │   ├── wizard/                  # Standalone CLI entrypoint for the `wizard` TUI frontend
-    │   └── eggs-setup/              # Self-contained static installer (go:embed of eggs, chef, wizard + completions)
+    ├── cmd/                         # eggs CLI commands and standalone binary entrypoints
+    │   ├── main.go                  # Root CLI dispatcher (prerequisites/deps, cleanup, version, help)
+    │   ├── {detect,produce,sysinstall,config,export,tools,uninstall,destroy,adapt,completion,mcp}.go
+    │   ├── {tui,luks_prompt}.go     # Interactive Bubble Tea prompts and LUKS2 passphrase input
+    │   ├── chef/                    # Standalone CLI entrypoint for `chef` (`main.go`)
+    │   ├── wizard/                  # Standalone CLI entrypoint for the `wizard` TUI frontend (`main.go`)
+    │   └── eggs-setup/              # Self-contained static installer (`main.go`, `payload/` via go:embed, completions, prerequisites, --uninstall/--purge)
     ├── wizard/                      # Pure-Go TUI dashboard for `eggs produce` (via os/exec, zero internal dependencies)
     │   ├── wizard.go                # Single-screen Bubble Tea UI (detect header, produce form, CLI preview)
     │   └── runner.go                # os/exec runner with sudo/pkexec elevation and live log streaming
     ├── chef/                        # Declarative YAML recipe engine (penguins-chef, decoupled from ovary/krill)
-    │   ├── cmd/                     # Cobra root CLI command (`chef [recipe]...`, completions, version)
+    │   ├── cmd/                     # Cobra CLI (`root.go`, `cook.go`, `completion.go`, `version.go`)
     │   ├── pkg/
-    │   │   ├── chef/                # Recipe catalog resolution and Git repo clone/pull (`~/.chef`)
-    │   │   ├── provision/           # YAML model, step planner, package/init backends (`apt`, `pacman`, `dnf`, `zypper`, `apk`), and `sysroot` sync
-    │   │   ├── tui/                 # Interactive Bubble Tea recipe selector
-    │   │   └── utils/               # Command execution and terminal output helpers
-    │   └── recipes/                 # YAML recipes and sysroot overlays (base, costumes, de, dm, development, ...)
+    │   │   ├── chef/                # Recipe catalog resolution and sparse-checkout Git sync (`get.go`, `get-chef-root.go`)
+    │   │   ├── provision/           # YAML model, planner, `--script` generator, backends, and `sysroot` sync (`recipe.go`, `engine.go`, `backends.go`, `sysroot.go`, `script.go`)
+    │   │   ├── tui/                 # Interactive Bubble Tea multi-recipe selector (`picker.go`, `recipe.go`)
+    │   │   └── utils/               # Command execution and stderr log helpers (`exec.go`, `logs.go`)
+    │   └── recipes/                 # YAML recipes and sysroot overlays (base, costumes, de, development, dm, education, game, graphics, multimedia, network, office, settings, system, utility)
     ├── ovary/                       # ISO remastering and build pipeline
     │   ├── ovary.go                 # Main 7-step workflow (Preflight, Produce, Destroy)
     │   ├── naming.go                # Deterministic ISO naming, dynamic VolID, and search patterns
     │   ├── prerequisites.go         # Prerequisite checks and guided auto-install ([Y/n] or -y)
-    │   ├── squashfs.go              # filesystem.squashfs builder (zstd/xz/gzip)
+    │   ├── squashfs.go              # filesystem.squashfs builder (zstd/xz/gzip, virtual mountpoints, kernel zstd fallback)
     │   ├── bootloader.go            # GRUB / EFI / ISOLINUX staging, .disk/id UUID, and FAT efi.img
     │   ├── xorriso.go               # Final hybrid BIOS/UEFI ISO assembly
     │   ├── bleach.go                # System sanitization, excludes.list, live user, and autologin
@@ -162,20 +165,20 @@ Once `eggs-setup` completes, three standalone, complementary tools are available
     │   ├── calamares.go             # Dynamic Calamares 3.2/3.3 configuration and branding generator
     │   ├── live.go                  # Live environment detection, source SquashFS, and live.conf metadata
     │   ├── live_provision.go        # Staging of eggs binary and desktop launcher inside liveroot
-    │   └── selinux_kamikaze.go      # Post-install SELinux restoration and relabeling
+    │   └── selinux_kamikaze.go      # Post-install SELinux restoration (offline `setfiles` and first-boot relabeling)
     ├── detect/                      # System detection (PackageManager, InitramfsDriver, SELinux)
     │   ├── profile.go               # Core interfaces and DetectProfile
     │   ├── pkg_{apt,pacman,dnf,zypper,apk}.go
     │   ├── init_{liveboot,casper,openkylin,archiso,miso,mkinitcpio,alpine,dracut}.go
-    │   └── selinux.go               # Universal SELinux detection
+    │   └── selinux.go               # Universal SELinux policy, config, and relabel-hook detection
     ├── sys/                         # Low-level pure-Go system utilities
     │   ├── mounts.go                # OverlayFS liveroot bootstrap and Eternit mount guard
-    │   ├── exec.go                  # Host/chroot command execution, file copy, kernel lookup, and $6$ crypt
+    │   ├── exec.go                  # Host/chroot execution, file copy, kernel/SquashFS probes, and $6$ crypt
     │   ├── os_release.go            # Centralized /etc/os-release parser and distro family mapping
     │   └── live_medium.go           # Dynamic live medium and SquashFS mountpoint detection
     ├── config/                      # /etc/penguins-eggs.d configuration management (`config.go`)
-    ├── census/                      # Anonymous telemetry (remaster/sysinstall), parent_id lineage, --anonymous opt-out
-    ├── tools/                       # Maintenance and completion helpers (`clean.go`, `skel.go`, `grub40.go`, `completion.go`)
+    ├── census/                      # Anonymous telemetry, parent_id lineage, and --anonymous opt-out (`census.go`, `detect.go`, `identity.go`, `storage.go`, `types.go`)
+    ├── tools/                       # Maintenance, completions, and suite uninstall/purge (`clean.go`, `skel.go`, `grub40.go`, `completion.go`, `uninstall.go`)
     └── mcp/                         # Built-in Model Context Protocol JSON-RPC server (`server.go`, `manager.go`, `types.go`)
 ```
 
