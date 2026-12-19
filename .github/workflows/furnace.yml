@@ -12,6 +12,7 @@ on:
           - alpine
           - arch
           - debian
+          - deepin
           - devuan
           - fedora
           - manjaro
@@ -67,13 +68,14 @@ jobs:
               alpine)    VMID=301 ;;
               arch)      VMID=302 ;;
               debian)    VMID=303 ;;
-              devuan)    VMID=304 ;;
-              fedora)    VMID=305 ;;
-              manjaro)   VMID=306 ;;
-              openeuler) VMID=307 ;;
-              openkylin) VMID=308 ;;
-              opensuse)  VMID=309 ;;
-              ubuntu)    VMID=310 ;;
+              deepin)    VMID=304 ;;
+              devuan)    VMID=305 ;;
+              fedora)    VMID=306 ;;
+              manjaro)   VMID=307 ;;
+              openeuler) VMID=308 ;;
+              openkylin) VMID=309 ;;
+              opensuse)  VMID=310 ;;
+              ubuntu)    VMID=311 ;;
               *)
                 echo "❌ Unrecognized distro '${{ inputs.os }}' and no vmid specified!" >&2
                 exit 1

@@ -16,6 +16,7 @@ jobs:
           - alpine
           - arch
           - debian
+          - deepin
           - devuan
           - fedora
           - manjaro
