@@ -837,6 +837,30 @@ func TestCheckPrerequisitesRISCV64UEFI(t *testing.T) {
 	if !slices.Contains(susePlan.MissingPackages, "grub2-riscv64-efi") {
 		t.Errorf("opensuse riscv64 missing grub2-riscv64-efi in %v", susePlan.MissingPackages)
 	}
+
+	// 4. Monolithic UEFI binary (/usr/lib/grub/riscv64-efi/monolithic/grubriscv64.efi) satisfies UEFI staging check
+	monolithRoot := t.TempDir()
+	writeFakeFiles(t, monolithRoot, map[string]string{
+		"etc/os-release":                                 "ID=debian\n",
+		"usr/bin/apt-get":                                "#!/bin/sh\n",
+		"usr/bin/mksquashfs":                             "#!/bin/sh\n",
+		"usr/bin/xorriso":                                "#!/bin/sh\n",
+		"usr/sbin/mkfs.vfat":                             "#!/bin/sh\n",
+		"usr/bin/mmd":                                    "#!/bin/sh\n",
+		"usr/bin/mcopy":                                  "#!/bin/sh\n",
+		"usr/bin/git":                                    "#!/bin/sh\n",
+		"usr/bin/rsync":                                  "#!/bin/sh\n",
+		"usr/sbin/grub-install":                          "#!/bin/sh\n",
+		"usr/share/initramfs-tools/scripts/live":         "# live\n",
+		"usr/lib/grub/riscv64-efi/monolithic/grubriscv64.efi": "EFI",
+	})
+	monolithPlan, err := CheckPrerequisites(monolithRoot, "riscv64")
+	if err != nil {
+		t.Fatalf("CheckPrerequisites(debian monolith riscv64): %v", err)
+	}
+	if len(monolithPlan.MissingPackages) != 0 {
+		t.Errorf("expected no missing packages with riscv64 EFI monolith, got %v", monolithPlan.MissingPackages)
+	}
 }
 
 func TestConfigureStandardLiveUserAlpineBusyboxAutologin(t *testing.T) {

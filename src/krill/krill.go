@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"unicode"
@@ -92,6 +93,11 @@ type engineCtx struct {
 
 // ValidatePlan runs safety checks before modifying any disk.
 func ValidatePlan(plan *InstallPlan) error {
+	return ValidatePlanForArch(plan, runtime.GOARCH, IsUEFI())
+}
+
+// ValidatePlanForArch validates plan invariants for a given architecture and firmware state.
+func ValidatePlanForArch(plan *InstallPlan, goarch string, isUEFI bool) error {
 	if plan == nil {
 		return fmt.Errorf("nil installation plan")
 	}
@@ -110,7 +116,7 @@ func ValidatePlan(plan *InstallPlan) error {
 		if strings.TrimSpace(plan.TargetPartition) == "" {
 			return fmt.Errorf("no root partition selected for replace mode")
 		}
-		if IsUEFI() && strings.TrimSpace(plan.EspPartition) == "" {
+		if (isUEFI || RequiresUEFIArch(goarch)) && strings.TrimSpace(plan.EspPartition) == "" {
 			return fmt.Errorf("no EFI (ESP) partition selected for UEFI boot")
 		}
 	default:
@@ -205,6 +211,9 @@ func RunInstall(plan *InstallPlan, onProgress func(ProgressEvent)) error {
 	}
 
 	if err := ValidatePlan(plan); err != nil {
+		return err
+	}
+	if err := ValidateFirmwareForArch(runtime.GOARCH, IsUEFI()); err != nil {
 		return err
 	}
 

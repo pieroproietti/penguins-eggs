@@ -336,3 +336,82 @@ func TestDetectLiveMediumSequentialMountpoints(t *testing.T) {
 		})
 	}
 }
+
+func TestParseRISCVCPUInfoAndDetectRISCVPlatform(t *testing.T) {
+	// 1. RVA23U64 + BRS UEFI (ACPI + efivars), e.g. QEMU -cpu rva23s64 or RVA23 hardware
+	rva23Root := t.TempDir()
+	for _, dir := range []string{"proc", "sys/firmware/efi/efivars", "sys/firmware/acpi/tables"} {
+		if err := os.MkdirAll(filepath.Join(rva23Root, dir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rva23CPUInfo := strings.Join([]string{
+		"processor\t: 0",
+		"hart\t\t: 0",
+		"isa\t\t: rv64imafdcv_zicbom_zicboz_zicntr_zicond_zicsr_zifencei_zihintntl_zihintpause_zihpm_zimop_zfa_zfhmin_zca_zcb_zcd_zcmop_zba_zbb_zbc_zbs_zkt_zvbb_zvfhmin_zvkt_sscofpmf_sstc_svinval_svnapot_svpbmt_zawrs_supm",
+		"mmu\t\t: sv48",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(rva23Root, "proc/cpuinfo"), []byte(rva23CPUInfo), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	got23 := DetectRISCVPlatform(rva23Root)
+	if got23.ISAProfile != RISCVProfileRVA23U64 || !got23.RVA23Ready || len(got23.MissingRVA23) != 0 {
+		t.Fatalf("expected RVA23U64 ready with no missing extensions, got %+v", got23)
+	}
+	if !got23.UEFI || !got23.EFIVars || !got23.BRSReady || got23.HWDesc != "acpi" || got23.MMU != "sv48" {
+		t.Fatalf("unexpected RVA23 BRS/UEFI info: %+v", got23)
+	}
+	if !strings.Contains(got23.ISASummary(), "RVA23U64") || !strings.Contains(got23.FirmwareSummary(), "ACPI") {
+		t.Fatalf("unexpected summaries: isa=%q fw=%q", got23.ISASummary(), got23.FirmwareSummary())
+	}
+
+	// 2. SpacemiT K1 / X60 (RVA22U64 + Vector, non-UEFI DeviceTree boot)
+	k1Root := t.TempDir()
+	for _, dir := range []string{"proc", "sys/firmware/devicetree/base"} {
+		if err := os.MkdirAll(filepath.Join(k1Root, dir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k1CPUInfo := strings.Join([]string{
+		"processor\t: 0",
+		"hart\t\t: 0",
+		"isa\t\t: rv64imafdcv_zicbom_zicboz_zicntr_zicsr_zifencei_zihintpause_zihpm_zfh_zca_zcd_zba_zbb_zbc_zbs_zkt_zvbb_zvfh_zvkt_sscofpmf_sstc_svinval_svnapot_svpbmt",
+		"mmu\t\t: sv39",
+		"uarch\t\t: spacemit,x60",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(k1Root, "proc/cpuinfo"), []byte(k1CPUInfo), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	gotK1 := DetectRISCVPlatform(k1Root)
+	if gotK1.ISAProfile != RISCVProfileRVA22U64 || gotK1.RVA23Ready {
+		t.Fatalf("expected SpacemiT K1 classified as RVA22U64 (RVA23Ready=false), got %+v", gotK1)
+	}
+	wantMissingK1 := []string{"zawrs", "zcb", "zcmop", "zfa", "zicond", "zihintntl", "zimop"}
+	if !reflect.DeepEqual(gotK1.MissingRVA23, wantMissingK1) {
+		t.Fatalf("K1 MissingRVA23 = %v, want %v", gotK1.MissingRVA23, wantMissingK1)
+	}
+	if gotK1.UEFI || gotK1.BRSReady || gotK1.HWDesc != "devicetree" || gotK1.Uarch != "spacemit,x60" {
+		t.Fatalf("unexpected K1 platform metadata: %+v", gotK1)
+	}
+
+	// 3. StarFive JH7110 / SiFive U74 (RVA20U64) + versioned ISA token handling
+	u74 := ParseRISCVCPUInfo("processor : 0\nisa : rv64i2p1m2p0a2p1f2p2d2p2c2p0_zicsr2p0_zifencei2p0_zba1p0_zbb1p0\nmmu : sv39\n")
+	if u74.ISAProfile != RISCVProfileRVA20U64 || u74.RVA23Ready {
+		t.Fatalf("expected SiFive U74 classified as RVA20U64, got %+v", u74)
+	}
+
+	// 4. Heterogeneous multi-hart intersection must report only extensions common to all harts
+	hetero := ParseRISCVCPUInfo(strings.Join([]string{
+		"processor : 0",
+		"hart isa : rv64gc_v_zba_zbb_zbs_zicbom_zicboz_zihintpause_zihintntl_zfhmin_zfa_zcb_zicond_zimop_zcmop_zawrs_zvfhmin_zvbb_zvkt",
+		"processor : 1",
+		"hart isa : rv64gc_v_zba_zbb_zbs_zicbom_zicboz_zihintpause_zfhmin",
+	}, "\n"))
+	if hetero.ISAProfile != RISCVProfileRVA22U64 || hetero.RVA23Ready {
+		t.Fatalf("expected heterogeneous cluster intersection to fall back to RVA22U64, got %+v", hetero)
+	}
+}

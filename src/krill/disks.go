@@ -97,10 +97,45 @@ func IsUEFI() bool {
 	return err == nil && st.IsDir()
 }
 
+// RequiresUEFIArch returns true on non-x86 architectures (such as arm64 and riscv64)
+// where Legacy x86 BIOS does not exist and UEFI/BRS boot with an ESP is mandatory.
+func RequiresUEFIArch(goarch string) bool {
+	return goarch != "amd64" && goarch != "386"
+}
+
+// FirmwareLabel returns the human-readable firmware mode for the current host ("UEFI", "Non-UEFI", or "BIOS Legacy").
+func FirmwareLabel() string {
+	return FirmwareLabelForArch(runtime.GOARCH, IsUEFI())
+}
+
+// FirmwareLabelForArch returns "UEFI" when isUEFI is true, "Non-UEFI" on non-x86 architectures
+// lacking /sys/firmware/efi, and "BIOS Legacy" on x86 Legacy BIOS hosts.
+func FirmwareLabelForArch(goarch string, isUEFI bool) string {
+	if isUEFI {
+		return "UEFI"
+	}
+	if RequiresUEFIArch(goarch) {
+		return "Non-UEFI"
+	}
+	return "BIOS Legacy"
+}
+
+// ValidateFirmwareForArch checks that UEFI firmware (/sys/firmware/efi) is active on
+// architectures that cannot boot via x86 BIOS (e.g. riscv64 BRS / arm64).
+func ValidateFirmwareForArch(goarch string, isUEFI bool) error {
+	if isUEFI || !RequiresUEFIArch(goarch) {
+		return nil
+	}
+	if goarch == "riscv64" {
+		return fmt.Errorf("UEFI/BRS firmware (/sys/firmware/efi) is required to install and boot on riscv64")
+	}
+	return fmt.Errorf("UEFI firmware (/sys/firmware/efi) is required to install and boot on %s", goarch)
+}
+
 // DefaultTableType returns "gpt" on UEFI (and non-x86 architectures such as arm64/riscv64)
 // and "msdos" on x86 Legacy BIOS.
 func DefaultTableType() string {
-	if IsUEFI() || (runtime.GOARCH != "amd64" && runtime.GOARCH != "386") {
+	if IsUEFI() || RequiresUEFIArch(runtime.GOARCH) {
 		return "gpt"
 	}
 	return "msdos"

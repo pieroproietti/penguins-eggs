@@ -231,8 +231,15 @@ func RunKrillUnattended(opts KrillOptions) error {
 	fmt.Println("==================================================")
 
 	if opts.DryRun {
+		if fwErr := ValidateFirmwareForArch(runtime.GOARCH, IsUEFI()); fwErr != nil {
+			fmt.Printf("[dry-run] Firmware warning: %v\n", fwErr)
+		}
 		fmt.Println("[dry-run] Krill plan validated successfully. No changes made to disks.")
 		return nil
+	}
+
+	if err := ValidateFirmwareForArch(runtime.GOARCH, IsUEFI()); err != nil {
+		return err
 	}
 
 	if !opts.NoCountdown {
@@ -399,9 +406,16 @@ func RunKrillTUI(opts KrillOptions) error {
 		if pErr != nil {
 			return pErr
 		}
+		if fwErr := ValidateFirmwareForArch(runtime.GOARCH, IsUEFI()); fwErr != nil {
+			fmt.Printf("[dry-run] Firmware warning: %v\n", fwErr)
+		}
 		fmt.Printf("[dry-run] Krill TUI ready: target=%s fs=%s live_mode=%s squashfs=%s\n",
 			plan.Device, plan.FsType, plan.LiveMeta.Mode, plan.UnpackSource)
 		return nil
+	}
+
+	if err := ValidateFirmwareForArch(runtime.GOARCH, IsUEFI()); err != nil {
+		return err
 	}
 
 	if !isatty.IsTerminal(os.Stdin.Fd()) && !isatty.IsCygwinTerminal(os.Stdin.Fd()) {
@@ -1670,10 +1684,7 @@ func printConsoleProgress(ev ProgressEvent) {
 }
 
 func firmwareLabel() string {
-	if IsUEFI() {
-		return "UEFI"
-	}
-	return "BIOS Legacy"
+	return FirmwareLabel()
 }
 
 func maskPassword(s string) string {

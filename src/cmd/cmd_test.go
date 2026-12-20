@@ -621,3 +621,63 @@ func TestEggsUninstallCommand(t *testing.T) {
 		t.Fatalf("expected [PURGED] in output, got:\n%s", out.String())
 	}
 }
+
+func TestDispatchDetectRISCV64Diagnostics(t *testing.T) {
+	riscvRoot := t.TempDir()
+	for rel, content := range map[string]string{
+		"etc/os-release":                         "ID=debian\nPRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\nVERSION_CODENAME=trixie\n",
+		"usr/bin/apt-get":                        "#!/bin/sh\n",
+		"usr/share/initramfs-tools/scripts/live": "#!/bin/sh\n",
+		"proc/cpuinfo":                           "processor\t: 0\nisa\t\t: rv64imafdcv_zicbom_zicboz_zicond_zihintntl_zihintpause_zimop_zfa_zfhmin_zcb_zcmop_zba_zbb_zbs_zvbb_zvfhmin_zvkt_zawrs\nmmu\t\t: sv48\n",
+	} {
+		full := filepath.Join(riscvRoot, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dir := range []string{"sys/firmware/efi/efivars", "sys/firmware/acpi/tables"} {
+		if err := os.MkdirAll(filepath.Join(riscvRoot, dir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	captureDetect := func(args ...string) (int, string) {
+		t.Helper()
+		origStdout := os.Stdout
+		rPipe, wPipe, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stdout = wPipe
+		code := dispatch(args)
+		_ = wPipe.Close()
+		os.Stdout = origStdout
+		var buf bytes.Buffer
+		_, _ = io.Copy(&buf, rPipe)
+		_ = rPipe.Close()
+		return code, buf.String()
+	}
+
+	code, jsonOut := captureDetect("detect", "--json", "--root", riscvRoot)
+	if code != 0 {
+		t.Fatalf("detect --json on simulated riscv64 root returned %d:\n%s", code, jsonOut)
+	}
+	var rep DetectReportJSON
+	if err := json.Unmarshal([]byte(jsonOut), &rep); err != nil {
+		t.Fatalf("unmarshal detect JSON failed: %v\n%s", err, jsonOut)
+	}
+	if rep.RISCV == nil || !rep.RISCV.RVA23Ready || rep.RISCV.ISAProfile != "RVA23U64" || !rep.RISCV.UEFI || !rep.RISCV.BRSReady || rep.RISCV.HWDesc != "acpi" {
+		t.Fatalf("unexpected RISC-V JSON report: %+v", rep.RISCV)
+	}
+
+	codeText, textOut := captureDetect("detect", "--root", riscvRoot)
+	if codeText != 0 {
+		t.Fatalf("detect text on simulated riscv64 root returned %d", codeText)
+	}
+	if !strings.Contains(textOut, "RISC-V ISA:") || !strings.Contains(textOut, "RVA23U64") || !strings.Contains(textOut, "UEFI / BRS") {
+		t.Fatalf("expected RISC-V ISA and UEFI/BRS lines in detect output, got:\n%s", textOut)
+	}
+}

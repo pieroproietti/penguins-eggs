@@ -1257,7 +1257,7 @@ func installTargetBootloader(prof *TargetProfile, out io.Writer) error {
 	var bootErr error
 	if prof.IsUEFI {
 		bootErr = installUEFIBootloader(prof, out)
-	} else if runtime.GOARCH != "amd64" && runtime.GOARCH != "386" {
+	} else if RequiresUEFIArch(runtime.GOARCH) {
 		bootErr = fmt.Errorf("UEFI boot with an ESP mounted at /boot/efi is required on %s", runtime.GOARCH)
 	} else {
 		bootErr = installBIOSBootloader(prof, out)

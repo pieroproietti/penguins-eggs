@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -103,6 +104,9 @@ func SetupCalamaresConfig(opts CalamaresOptions) error {
 
 // RunCalamares prepares the configuration in /etc/penguins-eggs.d/installer.d and launches the Calamares GUI.
 func RunCalamares(opts CalamaresOptions) error {
+	if err := ValidateFirmwareForArch(runtime.GOARCH, IsUEFI()); err != nil {
+		return err
+	}
 	if opts.ConfigDir == "" {
 		opts.ConfigDir = DefaultCalamaresConfigDir
 	}

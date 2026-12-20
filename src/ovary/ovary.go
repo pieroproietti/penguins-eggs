@@ -44,6 +44,7 @@ type PreflightReport struct {
 	Profile     *detect.SystemProfile
 	Boot        detect.BootParams
 	Kernel      *sys.KernelInfo
+	RISCV       *sys.RISCVPlatformInfo
 	WorkDir     string
 	IsoDir      string
 	OutputISO   string
@@ -120,10 +121,17 @@ func Preflight(opts ProduceOptions) (*PreflightReport, error) {
 		bootCfg.KernelArgs = strings.TrimSpace(bootCfg.KernelArgs) + " live-media=/dev/mapper/live-root"
 	}
 
+	var riscvInfo *sys.RISCVPlatformInfo
+	if runtime.GOARCH == "riscv64" {
+		info := sys.DetectRISCVPlatform("/")
+		riscvInfo = &info
+	}
+
 	return &PreflightReport{
 		Profile:     profile,
 		Boot:        bootCfg,
 		Kernel:      kernel,
+		RISCV:       riscvInfo,
 		WorkDir:     cleanWork,
 		IsoDir:      filepath.Join(snapshotDir, "isodir"),
 		OutputISO:   outISO,
@@ -520,6 +528,13 @@ func printPreflightSummary(r *PreflightReport, opts ProduceOptions) {
 		zstdNote = "squashfs zstd: no -> xz"
 	}
 	fmt.Printf("Kernel:           %s (%s) [%s]\n", r.Kernel.Version, r.Kernel.VmlinuzPath, zstdNote)
+	if r.RISCV != nil {
+		fmt.Printf("RISC-V ISA:       %s\n", r.RISCV.ISASummary())
+		fmt.Printf("RISC-V Firmware:  %s\n", r.RISCV.FirmwareSummary())
+		if !r.RISCV.UEFI {
+			fmt.Println("RISC-V Warning:   Host /sys/firmware/efi is absent; generated Pure-UEFI ISO (BOOTRISCV64.EFI) requires UEFI/BRS firmware to boot and install")
+		}
+	}
 	fmt.Printf("Bootloader src:   %s\n", bootSrc)
 	fmt.Printf("Mode:             %s (compression: %s)\n", opts.Mode, opts.Compression)
 	if opts.Mode == sys.ModeStandard {

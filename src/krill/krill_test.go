@@ -2137,3 +2137,47 @@ func TestUnifiedGPTLayoutAndUEFIGrubRemovableFallback(t *testing.T) {
 		t.Fatalf("removable EFI binary %s missing or invalid: %q (%v)", arch.BootBin, string(raw), err)
 	}
 }
+
+func TestRISCV64FirmwareAndPlanValidation(t *testing.T) {
+	if got := FirmwareLabelForArch("riscv64", false); got != "Non-UEFI" {
+		t.Errorf("FirmwareLabelForArch(riscv64, false) = %q, want Non-UEFI", got)
+	}
+	if got := FirmwareLabelForArch("riscv64", true); got != "UEFI" {
+		t.Errorf("FirmwareLabelForArch(riscv64, true) = %q, want UEFI", got)
+	}
+	if got := FirmwareLabelForArch("amd64", false); got != "BIOS Legacy" {
+		t.Errorf("FirmwareLabelForArch(amd64, false) = %q, want BIOS Legacy", got)
+	}
+
+	if err := ValidateFirmwareForArch("riscv64", false); err == nil || !strings.Contains(err.Error(), "UEFI/BRS") {
+		t.Errorf("expected UEFI/BRS error on non-UEFI riscv64, got %v", err)
+	}
+	if err := ValidateFirmwareForArch("arm64", false); err == nil {
+		t.Errorf("expected UEFI error on non-UEFI arm64, got nil")
+	}
+	if err := ValidateFirmwareForArch("riscv64", true); err != nil {
+		t.Errorf("unexpected error on UEFI riscv64: %v", err)
+	}
+	if err := ValidateFirmwareForArch("amd64", false); err != nil {
+		t.Errorf("unexpected error on Legacy BIOS amd64: %v", err)
+	}
+
+	squash := filepath.Join(t.TempDir(), "filesystem.squashfs")
+	if err := os.WriteFile(squash, []byte("fake"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	replaceNoESP := &InstallPlan{
+		Mode:            "replace",
+		TargetPartition: "/dev/vda2",
+		UnpackSource:    squash,
+		LiveMeta:        LiveMetadata{Mode: sys.ModeClone},
+	}
+	if err := ValidatePlanForArch(replaceNoESP, "riscv64", false); err == nil {
+		t.Errorf("ValidatePlanForArch(replace without ESP on riscv64) must fail even when isUEFI=false")
+	}
+	replaceWithESP := *replaceNoESP
+	replaceWithESP.EspPartition = "/dev/vda1"
+	if err := ValidatePlanForArch(&replaceWithESP, "riscv64", true); err != nil {
+		t.Errorf("ValidatePlanForArch(replace with ESP on riscv64) failed: %v", err)
+	}
+}

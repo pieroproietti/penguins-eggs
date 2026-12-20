@@ -40,12 +40,13 @@ type DetectReportJSON struct {
 	RecommendedInstaller string   `json:"recommended_installer,omitempty"`
 	HasCalamares         bool     `json:"has_calamares"`
 	HasDisplay           bool     `json:"has_display"`
-	Firmware             string   `json:"firmware,omitempty"`
-	TableType            string   `json:"table_type,omitempty"`
-	Hostname             string   `json:"hostname,omitempty"`
-	AutoISOPrefix        string   `json:"auto_iso_prefix,omitempty"`
-	Filesystems          []string `json:"filesystems,omitempty"`
-	Disks                []string `json:"disks,omitempty"`
+	Firmware             string                 `json:"firmware,omitempty"`
+	TableType            string                 `json:"table_type,omitempty"`
+	RISCV                *sys.RISCVPlatformInfo `json:"riscv,omitempty"`
+	Hostname             string                 `json:"hostname,omitempty"`
+	AutoISOPrefix        string                 `json:"auto_iso_prefix,omitempty"`
+	Filesystems          []string               `json:"filesystems,omitempty"`
+	Disks                []string               `json:"disks,omitempty"`
 }
 
 func runDetect(args []string) int {
@@ -126,6 +127,13 @@ func runDetect(args []string) int {
 	if plan, err := ovary.CheckPrerequisites(targetRoot, runtime.GOARCH); err == nil && len(plan.MissingPackages) > 0 {
 		fmt.Printf("Prerequisites:    missing [%s]\n", strings.Join(plan.MissingPackages, ", "))
 	}
+	if riscv := detectRISCVIfApplicable(targetRoot); riscv != nil {
+		fmt.Printf("RISC-V ISA:       %s\n", riscv.ISASummary())
+		fmt.Printf("RISC-V Firmware:  %s\n", riscv.FirmwareSummary())
+		if !riscv.UEFI {
+			fmt.Println("RISC-V Boot Warn: /sys/firmware/efi absent; ISO booting and 'eggs sysinstall' require UEFI/BRS firmware")
+		}
+	}
 
 	if initErr == nil {
 		resolvedVolID := strings.TrimSpace(*volLabel)
@@ -173,10 +181,7 @@ func runDetect(args []string) int {
 
 	// 3. Network & System Defaults
 	defs := krill.DetectSystemDefaults("")
-	fw := "BIOS Legacy"
-	if krill.IsUEFI() {
-		fw = "UEFI"
-	}
+	fw := krill.FirmwareLabel()
 	fmt.Println("--- Network & System ---")
 	fmt.Printf("Firmware:         %s (default table: %s)\n", fw, krill.DefaultTableType())
 	fmt.Printf("Hostname:         %s\n", defs.Hostname)
@@ -236,6 +241,14 @@ func orDash(s string) string {
 	return s
 }
 
+func detectRISCVIfApplicable(targetRoot string) *sys.RISCVPlatformInfo {
+	info := sys.DetectRISCVPlatform(targetRoot)
+	if runtime.GOARCH == "riscv64" || info.ISAProfile != sys.RISCVProfileUnknown || strings.HasPrefix(strings.ToLower(info.RawISA), "rv64") {
+		return &info
+	}
+	return nil
+}
+
 func buildDetectReportJSON(targetRoot, cleanRoot, volLabel string, pkgMgr detect.PackageManager, initDrv detect.InitramfsDriver, initErr error) DetectReportJSON {
 	selinux := detect.DetectSELinux(targetRoot)
 	hostID := ovary.DetectHostIdentity(targetRoot)
@@ -263,6 +276,7 @@ func buildDetectReportJSON(targetRoot, cleanRoot, volLabel string, pkgMgr detect
 	if plan, err := ovary.CheckPrerequisites(targetRoot, runtime.GOARCH); err == nil && len(plan.MissingPackages) > 0 {
 		rep.MissingPrerequisites = plan.MissingPackages
 	}
+	rep.RISCV = detectRISCVIfApplicable(targetRoot)
 	if initErr == nil && initDrv != nil {
 		rep.InitramfsDriver = initDrv.Name()
 		resolvedVolID := volLabel
@@ -289,11 +303,7 @@ func buildDetectReportJSON(targetRoot, cleanRoot, volLabel string, pkgMgr detect
 		rep.HasDisplay = krill.HasActiveDisplay()
 		recEngine, _ := krill.SelectEngine(krill.EngineAuto, false, rep.HasCalamares, rep.HasDisplay)
 		rep.RecommendedInstaller = string(recEngine)
-		if krill.IsUEFI() {
-			rep.Firmware = "UEFI"
-		} else {
-			rep.Firmware = "BIOS Legacy"
-		}
+		rep.Firmware = krill.FirmwareLabel()
 		rep.TableType = krill.DefaultTableType()
 		defs := krill.DetectSystemDefaults("")
 		rep.Hostname = defs.Hostname
