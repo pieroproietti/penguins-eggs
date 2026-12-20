@@ -185,7 +185,9 @@ func StageBootloaders(p BootMenuParams) (*StagedBootloaders, error) {
 			bundledCandidate: joinIfBase(bootDir, "grub/riscv64-efi/monolithic/grubriscv64.efi"),
 			fallbackMonoliths: []string{
 				"/usr/lib/grub/riscv64-efi/monolithic/gcdriscv64.efi",
+				"/usr/lib/grub/riscv64-efi-signed/gcdriscv64.efi.signed",
 				"/usr/lib/grub/riscv64-efi/monolithic/grubriscv64.efi",
+				"/usr/lib/grub/riscv64-efi-signed/grubriscv64.efi.signed",
 			},
 			grubFormat: "riscv64-efi",
 		},

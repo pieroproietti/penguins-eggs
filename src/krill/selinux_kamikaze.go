@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 
@@ -174,9 +173,6 @@ func canArmSELinuxKamikaze(prof *TargetProfile) bool {
 		return false
 	}
 	root := prof.TargetRoot
-	if !prof.IsUEFI && runtime.GOARCH == "riscv64" {
-		return false
-	}
 	// Exclude Arch/Pacman targets configured with systemd-boot instead of GRUB
 	if prof.IsUEFI && prof.PkgManagerName == "pacman" && (pathExists(filepath.Join(root, "boot/loader/loader.conf")) ||
 		pathExists(filepath.Join(root, "boot/efi/loader/loader.conf")) ||

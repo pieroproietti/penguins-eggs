@@ -2,12 +2,14 @@ package krill
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -2004,7 +2006,7 @@ func TestOfflineSELinuxSetfilesWithoutAutorelabelService(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DetectInstalledTarget: %v", err)
 	}
-	prof.IsUEFI = false
+	prof.IsUEFI = true
 	if prof.SELinux.HasAutorelabel || canArmSELinuxKamikaze(prof) {
 		t.Fatalf("expected HasAutorelabel=false, got %+v", prof.SELinux)
 	}
@@ -2013,8 +2015,14 @@ func TestOfflineSELinuxSetfilesWithoutAutorelabelService(t *testing.T) {
 	}
 
 	var calls []string
-	chrootExec = func(_ string, _ io.Writer, name string, args ...string) error {
+	chrootExec = func(rDir string, _ io.Writer, name string, args ...string) error {
 		calls = append(calls, name+" "+strings.Join(args, " "))
+		if name == "grub2-install" {
+			arch := currentEFIArchSpec()
+			espDir := filepath.Join(rDir, "boot/efi/EFI/opensuse-tumbleweed")
+			_ = os.MkdirAll(espDir, 0755)
+			_ = os.WriteFile(filepath.Join(espDir, arch.GrubBin), []byte("FAKE-EFI"), 0644)
+		}
 		return nil
 	}
 
@@ -2027,9 +2035,105 @@ func TestOfflineSELinuxSetfilesWithoutAutorelabelService(t *testing.T) {
 		t.Fatalf("SELINUX=enforcing must be preserved when offline setfiles succeeds:\n%s", string(cfgRaw))
 	}
 	wantFirst := "setfiles -m -F /etc/selinux/targeted/contexts/files/file_contexts /"
-	wantPost := "setfiles -m -F /etc/selinux/targeted/contexts/files/file_contexts /boot /etc"
+	wantPost := "setfiles -m -F -e /boot/efi /etc/selinux/targeted/contexts/files/file_contexts /boot /etc"
 	joined := strings.Join(calls, "\n")
 	if !strings.Contains(joined, wantFirst) || !strings.Contains(joined, wantPost) {
 		t.Fatalf("expected offline setfiles passes missing from calls:\n%s", joined)
+	}
+}
+
+func TestUnifiedGPTLayoutAndUEFIGrubRemovableFallback(t *testing.T) {
+	origChroot := chrootExec
+	defer func() { chrootExec = origChroot }()
+
+	// 1. Unified GPT erase layout: p1 = ESP, p2 = swap (when enabled), p3 = root (same across amd64, arm64, riscv64)
+	erasePlan := &InstallPlan{
+		Mode:      "erase",
+		Device:    "/dev/vda",
+		TableType: "gpt",
+		Swap:      "small",
+	}
+	layout := computeLayout(erasePlan)
+	if layout.Esp != "/dev/vda1" || layout.Swap != "/dev/vda2" || layout.Root != "/dev/vda3" {
+		t.Fatalf("unexpected GPT layout: %+v", layout)
+	}
+
+	// 2. Verify BOOTRISCV64.EFI fallback population from /EFI/debian/grubriscv64.efi
+	riscvSpec := efiArchSpec{"riscv64-efi", "grubriscv64.efi", "BOOTRISCV64.EFI", "shimriscv64.efi"}
+	tmpESP := t.TempDir()
+	espDebian := filepath.Join(tmpESP, "EFI/debian")
+	espBoot := filepath.Join(tmpESP, "EFI/BOOT")
+	if err := os.MkdirAll(espDebian, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(espBoot, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(espDebian, "grubriscv64.efi"), []byte("RISCV64-EFI-CORE"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	populateFallbackESPBoot(espDebian, espBoot, riscvSpec)
+	gotBoot, err := os.ReadFile(filepath.Join(espBoot, "BOOTRISCV64.EFI"))
+	if err != nil || string(gotBoot) != "RISCV64-EFI-CORE" {
+		t.Fatalf("BOOTRISCV64.EFI not populated properly: %q (%v)", string(gotBoot), err)
+	}
+
+	// 3. Verify installUEFIBootloader retry chain when NVRAM registration fails upfront (e.g. QEMU RISCV_VIRT_CODE.fd without VARS):
+	//    standard call fails without writing EFI -> --no-nvram fails -> --removable --no-nvram succeeds and writes BOOT<ARCH>.EFI.
+	root := t.TempDir()
+	for _, rel := range []string{"usr/sbin/grub-install", "usr/sbin/update-grub"} {
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("#!/bin/sh\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	arch := currentEFIArchSpec()
+	prof := &TargetProfile{
+		TargetRoot:     root,
+		TargetDisk:     "/dev/vda",
+		DistroID:       "debian",
+		PkgManagerName: "apt",
+		IsUEFI:         true,
+		RootFsType:     "ext4",
+	}
+
+	var calls []string
+	chrootExec = func(rDir string, _ io.Writer, name string, args ...string) error {
+		joined := name + " " + strings.Join(args, " ")
+		calls = append(calls, joined)
+		if name == "grub-install" {
+			if slices.Contains(args, "--removable") && slices.Contains(args, "--no-nvram") {
+				bootDir := filepath.Join(rDir, "boot/efi/EFI/BOOT")
+				_ = os.MkdirAll(bootDir, 0755)
+				_ = os.WriteFile(filepath.Join(bootDir, arch.BootBin), []byte("REMOVABLE-EFI"), 0644)
+				return nil
+			}
+			return fmt.Errorf("EFI variables are not supported on this system")
+		}
+		return nil
+	}
+
+	if err := installUEFIBootloader(prof, io.Discard); err != nil {
+		t.Fatalf("installUEFIBootloader removable fallback failed: %v", err)
+	}
+
+	if len(calls) != 4 {
+		t.Fatalf("expected 4 chroot calls (standard, --no-nvram, --removable --no-nvram, update-grub), got %d:\n%s", len(calls), strings.Join(calls, "\n"))
+	}
+	if !strings.Contains(calls[1], "--no-nvram") || strings.Contains(calls[1], "--removable") {
+		t.Errorf("second call should retry with --no-nvram: %s", calls[1])
+	}
+	if !strings.Contains(calls[2], "--removable --no-nvram") {
+		t.Errorf("third call should fallback to --removable --no-nvram: %s", calls[2])
+	}
+	if calls[3] != "update-grub " {
+		t.Errorf("fourth call should run update-grub, got %q", calls[3])
+	}
+	if raw, err := os.ReadFile(filepath.Join(root, "boot/efi/EFI/BOOT", arch.BootBin)); err != nil || string(raw) != "REMOVABLE-EFI" {
+		t.Fatalf("removable EFI binary %s missing or invalid: %q (%v)", arch.BootBin, string(raw), err)
 	}
 }

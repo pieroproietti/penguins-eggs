@@ -68,17 +68,6 @@ func (id HostIdentity) normalized() HostIdentity {
 	return out
 }
 
-func (id HostIdentity) imageExt() string {
-	arch := id.Arch
-	if arch == "" {
-		arch = runtime.GOARCH
-	}
-	if arch == "riscv64" {
-		return ".img"
-	}
-	return ".iso"
-}
-
 // FormatISOPrefix returns the full ISO file prefix (including the trailing hyphen before the timestamp).
 // If customPrefix is empty, it generates the canonical historical form:
 //
@@ -109,7 +98,7 @@ func FormatISOPrefix(id HostIdentity, customPrefix string, mode sys.RemasterMode
 func FormatISOName(id HostIdentity, customPrefix string, mode sys.RemasterMode, now time.Time) string {
 	norm := id.normalized()
 	stamp := now.Format("2006-01-02_1504")
-	return FormatISOPrefix(norm, customPrefix, mode) + stamp + norm.imageExt()
+	return FormatISOPrefix(norm, customPrefix, mode) + stamp + ".iso"
 }
 
 // FormatISOSearchPattern generates the glob pattern to locate the latest local ISO
@@ -117,16 +106,15 @@ func FormatISOName(id HostIdentity, customPrefix string, mode sys.RemasterMode, 
 // distro/codename/host/arch combination (including -clone or -crypted variants).
 func FormatISOSearchPattern(id HostIdentity, customPrefix string) string {
 	norm := id.normalized()
-	ext := norm.imageExt()
 
 	if cp := sanitizeNamePart(customPrefix); cp != "" {
-		return fmt.Sprintf("%s-*%s", cp, ext)
+		return fmt.Sprintf("%s-*.iso", cp)
 	}
 
 	if norm.Codename == "" {
-		return fmt.Sprintf("egg-of-%s-%s*-%s-*%s", norm.Distro, norm.Hostname, norm.Arch, ext)
+		return fmt.Sprintf("egg-of-%s-%s*-%s-*.iso", norm.Distro, norm.Hostname, norm.Arch)
 	}
-	return fmt.Sprintf("egg-of-%s-%s-%s*-%s-*%s", norm.Distro, norm.Codename, norm.Hostname, norm.Arch, ext)
+	return fmt.Sprintf("egg-of-%s-%s-%s*-%s-*.iso", norm.Distro, norm.Codename, norm.Hostname, norm.Arch)
 }
 
 // GenerateIsoUUID generates a unique RFC 4122 UUID v4 identifier for a single ISO build,

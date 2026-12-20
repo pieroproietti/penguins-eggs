@@ -1,6 +1,7 @@
 package ovary
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -40,7 +41,7 @@ func TestCheckPrerequisitesVirginDistros(t *testing.T) {
 				"usr/bin/apt-get": "#!/bin/sh\n",
 			},
 			wantMgr:  "apt",
-			mustHave: []string{"squashfs-tools", "xorriso", "dosfstools", "mtools", "git", "rsync", "live-boot", "live-boot-initramfs-tools", "grub-efi-amd64-bin"},
+			mustHave: []string{"squashfs-tools", "xorriso", "dosfstools", "mtools", "git", "rsync", "live-boot", "live-boot-initramfs-tools", "grub-efi-amd64-bin", "grub2-common"},
 			mustNot:  []string{"casper"},
 		},
 		{
@@ -163,6 +164,7 @@ func TestCheckPrerequisitesVirginDistros(t *testing.T) {
 				"usr/bin/rsync":                          "#!/bin/sh\n",
 				"usr/lib/initramfs-tools/bin/busybox":    "#!/bin/sh\n",
 				"usr/share/initramfs-tools/scripts/live": "# live-boot\n",
+				"usr/sbin/grub-install":                  "#!/bin/sh\n",
 				"usr/lib/grub/x86_64-efi/monolithic/grubx64.efi": "efi",
 				"usr/lib/ISOLINUX/isolinux.bin":                  "bios",
 				"usr/lib/ISOLINUX/isohdpfx.bin":                  "mbr",
@@ -238,6 +240,7 @@ func TestCheckPrerequisitesSatisfied(t *testing.T) {
 		"usr/bin/git":                            "#!/bin/sh\n",
 		"usr/bin/rsync":                          "#!/bin/sh\n",
 		"usr/share/initramfs-tools/scripts/live": "# live\n",
+		"usr/sbin/grub-install":                  "#!/bin/sh\n",
 		"usr/lib/grub/x86_64-efi/monolithic/grubx64.efi": "efi",
 		"usr/lib/ISOLINUX/isolinux.bin":                  "bios",
 		"usr/lib/ISOLINUX/isohdpfx.bin":                  "mbr",
@@ -740,6 +743,99 @@ func TestCanonicalISONamingAndSearchPattern(t *testing.T) {
 	}
 	if gotPat := FormatISOSearchPattern(debID, "my-custom"); gotPat != "my-custom-*.iso" {
 		t.Errorf("custom search pattern = %q", gotPat)
+	}
+
+	// 5. UEFI architectures arm64 and riscv64 use standard .iso naming (RVA23 / BRS alignment)
+	for _, arch := range []string{"arm64", "riscv64"} {
+		archID := debID
+		archID.Hostname = "naked"
+		archID.Arch = arch
+		wantISO := fmt.Sprintf("egg-of-debian-trixie-naked-%s-2026-12-11_0853.iso", arch)
+		if got := FormatISOName(archID, "", sys.ModeStandard, stamp); got != wantISO {
+			t.Errorf("%s ISO name = %q, expected %q", arch, got, wantISO)
+		}
+		wantPat := fmt.Sprintf("egg-of-debian-trixie-naked*-%s-*.iso", arch)
+		if gotPat := FormatISOSearchPattern(archID, ""); gotPat != wantPat {
+			t.Errorf("%s search pattern = %q, expected %q", arch, gotPat, wantPat)
+		}
+	}
+}
+
+func TestCheckPrerequisitesRISCV64UEFI(t *testing.T) {
+	// 1. Debian riscv64: requires grub-efi-riscv64-bin, grub-common, grub2-common, and NO BIOS isolinux/syslinux
+	debRoot := t.TempDir()
+	writeFakeFiles(t, debRoot, map[string]string{
+		"etc/os-release":  "ID=debian\nVERSION_CODENAME=trixie\n",
+		"usr/bin/apt-get": "#!/bin/sh\n",
+	})
+	debPlan, err := CheckPrerequisites(debRoot, "riscv64")
+	if err != nil {
+		t.Fatalf("CheckPrerequisites(debian riscv64): %v", err)
+	}
+	for _, want := range []string{"grub-efi-riscv64-bin", "grub-common", "grub2-common"} {
+		if !slices.Contains(debPlan.MissingPackages, want) {
+			t.Errorf("debian riscv64 missing expected package %q in %v", want, debPlan.MissingPackages)
+		}
+	}
+	for _, unwanted := range []string{"isolinux", "syslinux-common", "grub-efi-amd64-bin"} {
+		if slices.Contains(debPlan.MissingPackages, unwanted) {
+			t.Errorf("debian riscv64 must not require %q in %v", unwanted, debPlan.MissingPackages)
+		}
+	}
+
+	// 2. Debian riscv64 with grub-efi-riscv64-bin + grub-common installed but missing grub2-common (/usr/sbin/grub-install)
+	debPartial := t.TempDir()
+	writeFakeFiles(t, debPartial, map[string]string{
+		"etc/os-release":                         "ID=debian\nVERSION_CODENAME=trixie\n",
+		"usr/bin/apt-get":                        "#!/bin/sh\n",
+		"usr/bin/mksquashfs":                     "#!/bin/sh\n",
+		"usr/bin/xorriso":                        "#!/bin/sh\n",
+		"usr/sbin/mkfs.vfat":                     "#!/bin/sh\n",
+		"usr/bin/mmd":                            "#!/bin/sh\n",
+		"usr/bin/mcopy":                          "#!/bin/sh\n",
+		"usr/bin/git":                            "#!/bin/sh\n",
+		"usr/bin/rsync":                          "#!/bin/sh\n",
+		"usr/share/initramfs-tools/scripts/live": "# live\n",
+		"usr/bin/grub-mkstandalone":              "#!/bin/sh\n",
+		"usr/lib/grub/riscv64-efi/modinfo.sh":    "# grub riscv64\n",
+	})
+	partialPlan, err := CheckPrerequisites(debPartial, "riscv64")
+	if err != nil {
+		t.Fatalf("CheckPrerequisites(debian partial riscv64): %v", err)
+	}
+	if !slices.Equal(partialPlan.MissingPackages, []string{"grub2-common"}) {
+		t.Errorf("expected [grub2-common] when grub-install is absent, got %v", partialPlan.MissingPackages)
+	}
+
+	// 3. Fedora & openSUSE riscv64 UEFI package mapping
+	fedRoot := t.TempDir()
+	writeFakeFiles(t, fedRoot, map[string]string{
+		"etc/os-release": "ID=fedora\n",
+		"usr/bin/dnf":    "#!/bin/sh\n",
+		"usr/bin/dracut": "#!/bin/sh\n",
+	})
+	fedPlan, err := CheckPrerequisites(fedRoot, "riscv64")
+	if err != nil {
+		t.Fatalf("CheckPrerequisites(fedora riscv64): %v", err)
+	}
+	for _, want := range []string{"grub2-efi-riscv64", "grub2-efi-riscv64-modules", "grub2-tools-extra"} {
+		if !slices.Contains(fedPlan.MissingPackages, want) {
+			t.Errorf("fedora riscv64 missing %q in %v", want, fedPlan.MissingPackages)
+		}
+	}
+
+	suseRoot := t.TempDir()
+	writeFakeFiles(t, suseRoot, map[string]string{
+		"etc/os-release": "ID=opensuse-tumbleweed\n",
+		"usr/bin/zypper": "#!/bin/sh\n",
+		"usr/bin/dracut": "#!/bin/sh\n",
+	})
+	susePlan, err := CheckPrerequisites(suseRoot, "riscv64")
+	if err != nil {
+		t.Fatalf("CheckPrerequisites(opensuse riscv64): %v", err)
+	}
+	if !slices.Contains(susePlan.MissingPackages, "grub2-riscv64-efi") {
+		t.Errorf("opensuse riscv64 missing grub2-riscv64-efi in %v", susePlan.MissingPackages)
 	}
 }
 

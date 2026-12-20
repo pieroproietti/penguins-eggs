@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"unicode"
@@ -80,7 +79,6 @@ type ProgressEvent struct {
 }
 
 type partitionLayout struct {
-	Boot string
 	Esp  string
 	Swap string
 	Root string
@@ -112,7 +110,7 @@ func ValidatePlan(plan *InstallPlan) error {
 		if strings.TrimSpace(plan.TargetPartition) == "" {
 			return fmt.Errorf("no root partition selected for replace mode")
 		}
-		if IsUEFI() && runtime.GOARCH != "riscv64" && strings.TrimSpace(plan.EspPartition) == "" {
+		if IsUEFI() && strings.TrimSpace(plan.EspPartition) == "" {
 			return fmt.Errorf("no EFI (ESP) partition selected for UEFI boot")
 		}
 	default:
@@ -330,12 +328,6 @@ func (c *engineCtx) chrootInput(stdin string, args ...string) error {
 }
 
 func computeLayout(plan *InstallPlan) partitionLayout {
-	if runtime.GOARCH == "riscv64" {
-		if plan.Mode == "replace" {
-			return partitionLayout{Boot: MakePartPath(plan.Device, 5), Root: plan.TargetPartition, Home: plan.HomePartition}
-		}
-		return partitionLayout{Boot: MakePartPath(plan.Device, 5), Root: MakePartPath(plan.Device, 6)}
-	}
 	if plan.Mode == "replace" {
 		return partitionLayout{
 			Esp:  plan.EspPartition,
@@ -417,10 +409,6 @@ func stepPartition(c *engineCtx) error {
 		return err
 	}
 
-	if runtime.GOARCH == "riscv64" {
-		return partitionSpacemitRISCV(c)
-	}
-
 	var lines []string
 	if p.TableType == "gpt" {
 		lines = append(lines, "label: gpt", ",512MiB,U")
@@ -471,55 +459,6 @@ func (c *engineCtx) settleDevices() {
 	if _, err := lookupSystemBin("mdev"); err == nil {
 		_ = c.run("mdev", "-s")
 	}
-}
-
-func partitionSpacemitRISCV(c *engineCtx) error {
-	dev := c.plan.Device
-	_ = c.run("wipefs", "-a", dev)
-	script := `label: gpt
-unit: sectors
-first-lba: 256
-
-start=256, size=512, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="fsbl"
-start=768, size=128, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="env"
-start=2048, size=2048, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="opensbi"
-start=4096, size=4096, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="uboot"
-start=8192, size=524288, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="bootfs"
-start=532480, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="rootfs"
-`
-	if err := c.runInput(script, "sfdisk", "--wipe", "always", dev); err != nil {
-		return err
-	}
-	_ = c.run("udevadm", "settle")
-
-	spacemitDir := "/usr/share/penguins-eggs/spacemit"
-	if !pathExists(spacemitDir) {
-		spacemitDir = "/etc/penguins-eggs.d/spacemit"
-	}
-	for _, item := range []struct {
-		src  string
-		dest string
-		args []string
-	}{
-		{filepath.Join(spacemitDir, "factory/bootinfo_emmc.bin"), dev, []string{"bs=512", "count=1", "conv=notrunc"}},
-		{filepath.Join(spacemitDir, "factory/FSBL.bin"), MakePartPath(dev, 1), []string{"conv=fsync"}},
-		{filepath.Join(spacemitDir, "env.bin"), MakePartPath(dev, 2), []string{"conv=fsync"}},
-		{filepath.Join(spacemitDir, "fw_dynamic.itb"), MakePartPath(dev, 3), []string{"conv=fsync"}},
-		{filepath.Join(spacemitDir, "u-boot.itb"), MakePartPath(dev, 4), []string{"conv=fsync"}},
-	} {
-		if pathExists(item.src) {
-			ddArgs := append([]string{"if=" + item.src, "of=" + item.dest}, item.args...)
-			_ = c.run("dd", ddArgs...)
-		}
-	}
-
-	l := computeLayout(c.plan)
-	_ = c.run("wipefs", "-a", l.Boot)
-	if err := c.run("mkfs.ext4", "-F", "-L", "bootfs", l.Boot); err != nil {
-		return err
-	}
-	_ = c.run("wipefs", "-a", l.Root)
-	return c.formatFs(l.Root, c.plan.FsType)
 }
 
 func (c *engineCtx) formatFs(device, fs string) error {
@@ -634,16 +573,6 @@ func stepMount(c *engineCtx) error {
 			return err
 		}
 		if err := c.run("mount", l.Home, homeDir); err != nil {
-			return err
-		}
-	}
-
-	if l.Boot != "" {
-		bootDir := c.tpath("boot")
-		if err := os.MkdirAll(bootDir, 0755); err != nil {
-			return err
-		}
-		if err := c.run("mount", "-t", "ext4", l.Boot, bootDir); err != nil {
 			return err
 		}
 	}
@@ -800,14 +729,6 @@ func stepFstab(c *engineCtx) error {
 			homeFs = "ext4"
 		}
 		lines = append(lines, fmt.Sprintf("%s /home %s defaults 0 2", homeSpec, homeFs))
-	}
-
-	if l.Boot != "" {
-		bootSpec := l.Boot
-		if u := c.blkidValue(l.Boot, "UUID"); u != "" {
-			bootSpec = "UUID=" + u
-		}
-		lines = append(lines, fmt.Sprintf("%s /boot ext4 defaults 0 2", bootSpec))
 	}
 
 	if l.Esp != "" {

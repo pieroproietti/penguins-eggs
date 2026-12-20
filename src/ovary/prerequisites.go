@@ -96,6 +96,12 @@ func CheckPrerequisites(rootDir string, goarch string) (*PrerequisitesPlan, erro
 			addPkg(missingBIOSPackages(pkgMgr.Name())...)
 		}
 	}
+	// On Debian/Ubuntu/Devuan families, grub-efi-*-bin + grub-common provide modules and grub-mkstandalone
+	// for ISO staging, whereas /usr/sbin/grub-install and update-grub (needed by krill on disk installation)
+	// live in grub2-common (which may be absent on minimal/cloud arm64 and riscv64 images).
+	if pkgMgr.Name() == "apt" && !hasSystemBinary(rootDir, "grub-install") {
+		addPkg("grub2-common")
+	}
 
 	// 4. On Alpine Linux (apk / BusyBox), partitioning, formatting, user management tools,
 	// and GRUB modules for subsequent disk installation (krill) are not part of base
@@ -331,24 +337,32 @@ func missingUEFIPackages(pkgMgrName, goarch string) []string {
 	case "apt":
 		switch goarch {
 		case "amd64", "386":
-			return []string{"grub-efi-amd64-bin", "grub-common"}
+			return []string{"grub-efi-amd64-bin", "grub-common", "grub2-common"}
 		case "arm64":
-			return []string{"grub-efi-arm64-bin", "grub-common"}
+			return []string{"grub-efi-arm64-bin", "grub-common", "grub2-common"}
 		case "riscv64":
-			return []string{"grub-efi-riscv64-bin", "grub-common"}
+			return []string{"grub-efi-riscv64-bin", "grub-common", "grub2-common"}
 		}
 	case "pacman":
 		return []string{"grub"}
 	case "dnf":
-		if goarch == "arm64" {
+		switch goarch {
+		case "arm64":
 			return []string{"grub2-efi-aa64", "grub2-efi-aa64-modules", "grub2-tools-extra"}
+		case "riscv64":
+			return []string{"grub2-efi-riscv64", "grub2-efi-riscv64-modules", "grub2-tools-extra"}
+		default:
+			return []string{"grub2-efi-x64", "grub2-efi-x64-modules", "grub2-tools-extra"}
 		}
-		return []string{"grub2-efi-x64", "grub2-efi-x64-modules", "grub2-tools-extra"}
 	case "zypper":
-		if goarch == "arm64" {
+		switch goarch {
+		case "arm64":
 			return []string{"grub2-arm64-efi"}
+		case "riscv64":
+			return []string{"grub2-riscv64-efi"}
+		default:
+			return []string{"grub2-x86_64-efi"}
 		}
-		return []string{"grub2-x86_64-efi"}
 	case "apk":
 		return []string{"grub", "grub-efi", "efibootmgr"}
 	}

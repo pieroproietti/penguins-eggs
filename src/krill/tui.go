@@ -463,7 +463,7 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 	if len(disks) > 0 {
 		storageModes = append(storageModes, "Erase disk")
 	}
-	if len(rootParts) > 0 && (!IsUEFI() || runtime.GOARCH == "riscv64" || len(efiParts) > 0) {
+	if len(rootParts) > 0 && (!IsUEFI() || len(efiParts) > 0) {
 		storageModes = append(storageModes, "Replace partition (pre-partitioned)")
 	}
 	if len(storageModes) == 0 {
@@ -919,7 +919,7 @@ func (m krillModel) diskFieldCount() int {
 	if m.isEraseMode() {
 		return 4 // Mode, Device, Filesystem, Swap
 	}
-	if IsUEFI() && runtime.GOARCH != "riscv64" {
+	if IsUEFI() {
 		return 6 // Mode, RootPart, EFI, Home, Filesystem, Swap
 	}
 	return 5 // Mode, RootPart, Home, Filesystem, Swap
@@ -964,7 +964,7 @@ func (m *krillModel) cycleDiskValue(delta int) {
 		return
 	}
 
-	if IsUEFI() && runtime.GOARCH != "riscv64" {
+	if IsUEFI() {
 		switch m.diskFocus {
 		case 1:
 			m.rootPartIdx = wrapIdx(m.rootPartIdx+delta, len(m.rootParts))
@@ -1188,7 +1188,7 @@ func (m krillModel) buildPlan() (*InstallPlan, error) {
 		rp := m.rootParts[m.rootPartIdx]
 		plan.TargetPartition = rp.Path
 		plan.Device = rp.Disk
-		if IsUEFI() && runtime.GOARCH != "riscv64" && len(m.efiParts) > 0 {
+		if IsUEFI() && len(m.efiParts) > 0 {
 			plan.EspPartition = m.efiParts[m.efiPartIdx].Path
 		}
 		if m.homeIdx > 0 && m.homeIdx < len(m.homeChoices) {
@@ -1474,7 +1474,7 @@ func (m krillModel) viewDisk() string {
 		rp := m.rootParts[m.rootPartIdx]
 		rows = append(rows, m.selectorRow(m.diskFocus == 1, len(m.rootParts), 22, "Target partition (/)", rp.DisplayString()))
 		nextIdx := 2
-		if IsUEFI() && runtime.GOARCH != "riscv64" {
+		if IsUEFI() {
 			ep := m.efiParts[m.efiPartIdx]
 			rows = append(rows, m.selectorRow(m.diskFocus == nextIdx, len(m.efiParts), 22, "ESP (/boot/efi)", ep.DisplayString()))
 			nextIdx++

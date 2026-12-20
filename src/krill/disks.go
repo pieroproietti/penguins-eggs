@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -96,9 +97,10 @@ func IsUEFI() bool {
 	return err == nil && st.IsDir()
 }
 
-// DefaultTableType returns "gpt" on UEFI and "msdos" on Legacy BIOS.
+// DefaultTableType returns "gpt" on UEFI (and non-x86 architectures such as arm64/riscv64)
+// and "msdos" on x86 Legacy BIOS.
 func DefaultTableType() string {
-	if IsUEFI() {
+	if IsUEFI() || (runtime.GOARCH != "amd64" && runtime.GOARCH != "386") {
 		return "gpt"
 	}
 	return "msdos"

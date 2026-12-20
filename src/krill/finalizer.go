@@ -202,7 +202,7 @@ func detectInstalledTarget(targetRoot string, explicitDevice string, explicitDis
 //  1. clean live artifacts and restore any OEM diversions;
 //  2. generate SSH host keys and enable networking services;
 //  3. regenerate the native initramfs for the distro detected on the target;
-//  4. install and configure the bootloader (GRUB UEFI/BIOS, systemd-boot, or RISC-V U-Boot).
+//  4. install and configure the bootloader (GRUB UEFI/BIOS or systemd-boot).
 func FinalizeInstalledSystem(opts FinalizeOptions) error {
 	out := opts.Output
 	if out == nil {
@@ -1257,8 +1257,8 @@ func installTargetBootloader(prof *TargetProfile, out io.Writer) error {
 	var bootErr error
 	if prof.IsUEFI {
 		bootErr = installUEFIBootloader(prof, out)
-	} else if runtime.GOARCH == "riscv64" {
-		bootErr = installSpacemitRISCVBootloader(prof, out)
+	} else if runtime.GOARCH != "amd64" && runtime.GOARCH != "386" {
+		bootErr = fmt.Errorf("UEFI boot with an ESP mounted at /boot/efi is required on %s", runtime.GOARCH)
 	} else {
 		bootErr = installBIOSBootloader(prof, out)
 	}
@@ -1331,13 +1331,43 @@ func installUEFIBootloader(prof *TargetProfile, out io.Writer) error {
 		}
 	}
 
-	if err := chrootExec(root, out, grubInstall, installArgs...); err != nil {
-		// Tolerate efibootmgr NVRAM write errors in VMs/QEMU if the .efi binary was written to the ESP
-		hasEFI := pathExists(filepath.Join(espIDDir, arch.GrubBin)) ||
+	hasVendorEFI := func() bool {
+		return pathExists(filepath.Join(espIDDir, arch.GrubBin)) ||
 			pathExists(filepath.Join(espIDDir, arch.ShimBin)) ||
 			pathExists(filepath.Join(espIDDir, "grub.efi"))
-		if !hasEFI {
-			return fmt.Errorf("%s UEFI failed without generating %s: %w", grubInstall, arch.GrubBin, err)
+	}
+	hasFallbackEFI := func() bool {
+		return pathExists(filepath.Join(espBootDir, arch.BootBin))
+	}
+
+	if err := chrootExec(root, out, grubInstall, installArgs...); err != nil {
+		// In QEMU (e.g. RISCV_VIRT_CODE.fd / AAVMF / OVMF without writable VARS pflash)
+		// or U-Boot UEFI without runtime SetVariable, NVRAM registration can fail before
+		// or after writing the EFI binary. Retry with --no-nvram and then --removable --no-nvram.
+		if !hasVendorEFI() && prof.PkgManagerName != "apk" {
+			noNvramArgs := append(append([]string(nil), installArgs...), "--no-nvram")
+			_ = chrootExec(root, out, grubInstall, noNvramArgs...)
+		}
+		if !hasVendorEFI() && !hasFallbackEFI() {
+			remArgs := []string{
+				"--target=" + arch.GrubTarget,
+				"--efi-directory=/boot/efi",
+				"--removable",
+				"--no-nvram",
+				"--recheck",
+			}
+			if prof.PkgManagerName == "dnf" || prof.PkgManagerName == "zypper" {
+				remArgs = append(remArgs, "--force")
+			}
+			if prof.PkgManagerName == "apk" && prof.RootFsType == "btrfs" {
+				remArgs = append(remArgs, "--modules=btrfs zstd")
+			}
+			if remErr := chrootExec(root, out, grubInstall, remArgs...); remErr != nil && !hasVendorEFI() && !hasFallbackEFI() {
+				return fmt.Errorf("%s UEFI (%s) failed (standard: %v; removable fallback: %w)", grubInstall, arch.GrubTarget, err, remErr)
+			}
+		}
+		if !hasVendorEFI() && !hasFallbackEFI() {
+			return fmt.Errorf("%s UEFI (%s) failed without generating %s or %s: %w", grubInstall, arch.GrubTarget, arch.GrubBin, arch.BootBin, err)
 		}
 	}
 
@@ -1402,6 +1432,9 @@ func populateFallbackESPBoot(espIDDir, espBootDir string, arch efiArchSpec) {
 
 func mirrorVendorESPGrubCfg(targetRoot, espIDDir, distroID string, arch efiArchSpec) {
 	stubCfg := filepath.Join(espIDDir, "grub.cfg")
+	if !pathExists(stubCfg) {
+		stubCfg = filepath.Join(targetRoot, "boot/efi/EFI/BOOT/grub.cfg")
+	}
 	if !pathExists(stubCfg) {
 		return
 	}
@@ -1505,33 +1538,6 @@ func installBIOSBootloader(prof *TargetProfile, out io.Writer) error {
 		return chrootExec(root, out, "update-grub")
 	}
 	return chrootExec(root, out, grubMkconfig, "-o", grubCfgDest)
-}
-
-func installSpacemitRISCVBootloader(prof *TargetProfile, out io.Writer) error {
-	if prof.TargetDisk == "" {
-		return nil
-	}
-	assetsDir := filepath.Join(prof.TargetRoot, "usr/share/penguins-eggs/spacemit")
-	if !pathExists(assetsDir) {
-		assetsDir = filepath.Join(prof.TargetRoot, "etc/penguins-eggs.d/spacemit")
-	}
-	if !pathExists(assetsDir) {
-		return nil
-	}
-	for _, item := range []struct {
-		rel  string
-		part int
-	}{
-		{"factory/FSBL.bin", 1},
-		{"fw_dynamic.itb", 3},
-		{"u-boot.itb", 4},
-	} {
-		src := filepath.Join(assetsDir, item.rel)
-		if pathExists(src) {
-			_ = hostRun(out, "dd", "if="+src, "of="+MakePartPath(prof.TargetDisk, item.part), "conv=fsync", "status=none")
-		}
-	}
-	return nil
 }
 
 // --- CHROOT, MOUNT, AND DISK DETECTION HELPERS ---
