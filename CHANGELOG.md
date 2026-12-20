@@ -2,6 +2,18 @@ See AI context: https://penguins-eggs.net/llms.txt
 
 # Changelog
 
+## Release Notes: penguins-eggs v26.12.20-1843 - 2026-12-20
+
+This release completes first-class **`riscv64` Pure-UEFI / GPT / RVA23 (BRS)** support across ISO production (`ovary`), system diagnostics (`eggs detect`), and disk installation (`krill` / `calamares`), while expanding the automated Proxmox Furnace CI matrix to 11 distributions with Deepin.
+
+### 🖥️ `riscv64` Pure-UEFI, GPT & RVA23 / BRS Support
+* **Unified `riscv64` UEFI/GPT Pipeline & ISO Naming (`src/ovary/`, `src/krill/`)**: Unified `riscv64` with `amd64` and `arm64` around standard `.iso` naming and GPT + ESP disk layouts, removing legacy raw U-Boot/SBC partition schemes. Added `riscv64` UEFI GRUB package mappings (`grub-efi-riscv64-bin`, `grub-common`, and `grub2-common` on `apt`; `grub2-efi-riscv64` + `grub2-efi-riscv64-modules` + `grub2-tools-extra` on `dnf`; `grub2-riscv64-efi` on `zypper`) and signed monolithic `BOOTRISCV64.EFI` staging fallbacks.
+* **GRUB UEFI NVRAM Fallback Chain (`src/krill/finalizer.go`)**: Added automatic `--no-nvram` and `--removable --no-nvram` retries (plus unconditional `/EFI/BOOT/BOOTRISCV64.EFI` population) when NVRAM variable registration fails on QEMU `RISCV_VIRT_CODE.fd` without writable VARS pflash or U-Boot UEFI firmware lacking runtime `SetVariable`.
+* **RVA23 ISA Profile & UEFI/BRS Diagnostics (`src/sys/riscv.go`, `src/cmd/detect.go`, `src/ovary/ovary.go`, `src/krill/`)**: Added pure-Go `/proc/cpuinfo` ISA classification (`RVA23U64`, `RVA22U64`, `RVA20U64` with multi-hart intersection and missing RVA23 extension reporting) and `/sys/firmware` BRS probing (`efi`, `efivars`, `ACPI` vs `DeviceTree`) in `eggs detect` (CLI & `--json`) and `eggs produce` preflight, replaced `"BIOS Legacy"` labels with `"Non-UEFI"` on non-x86 hosts, and added fail-fast UEFI/BRS validation in `krill` and `calamares` before modifying disks.
+
+### 🏭 Furnace CI
+* **11-Distro Proxmox Matrix (`.github/workflows/furnace.yml`, `furnace-all.yml`)**: Added `deepin` (`VMID 304`) and realigned Proxmox VM IDs (`301`–`311`).
+
 ## Release Notes: penguins-eggs setup-26.12.18-0959 (v26.12.18-0959) - 2026-12-18
 
 This release integrates automatic host prerequisites checking into `eggs-setup`, adds a built-in `eggs uninstall` (`--purge`) command for clean suite removal without retaining the installer binary, refreshes the repository layout documentation, and introduces the `setup-*` release tag convention alongside `naked-*` ISO releases.
