@@ -20,6 +20,14 @@ on:
           - openkylin
           - opensuse
           - ubuntu
+      pkg_source:
+        description: 'Package source for eggs-setup'
+        required: true
+        default: 'github'
+        type: choice
+        options:
+          - github
+          - root@192.168.1.2:/eggs
 
   workflow_call:
     inputs:
@@ -37,6 +45,10 @@ on:
         required: false
         type: string
         default: '192.168.1'
+      pkg_source:
+        required: false
+        type: string
+        default: 'github'
 
 jobs:
   bake:
@@ -85,6 +97,7 @@ jobs:
 
           echo "VMID=$VMID" >> "$GITHUB_ENV"
           echo "TARGET_ARCH=${{ inputs.arch || 'amd64' }}" >> "$GITHUB_ENV"
+          echo "PKG_SOURCE=${{ inputs.pkg_source || 'github' }}" >> "$GITHUB_ENV"
           echo "SUBNET=${{ inputs.subnet || '192.168.1' }}" >> "$GITHUB_ENV"
           echo "VM_USER=${SSH_USER:-artisan}" >> "$GITHUB_ENV"
           echo "VM_PASS=$SSH_PASSWD" >> "$GITHUB_ENV"
@@ -164,19 +177,21 @@ jobs:
           done
           echo "✅ SSH ready!"
 
-      - name: 📦 Upgrade Packages, Download Latest eggs-setup from GitHub, and Reboot (${{ inputs.os }})
+      - name: 📦 Upgrade Packages, Install eggs-setup, and Reboot (${{ inputs.os }})
         env:
           SSHPASS: ${{ env.VM_PASS }}
           VM_PASS: ${{ env.VM_PASS }}
           VM_USER: ${{ env.VM_USER }}
           VM_IP: ${{ env.VM_IP }}
+          PVE_PASS: ${{ env.PVE_PASS }}
+          PKG_SOURCE: ${{ env.PKG_SOURCE }}
           REPO: ${{ github.repository }}
           TARGET_ARCH: ${{ env.TARGET_ARCH }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${VM_USER}@${VM_IP}" \
-            "VM_PASS='$VM_PASS' REPO='$REPO' TARGET_ARCH='$TARGET_ARCH' GH_TOKEN='$GH_TOKEN' sh -s" << 'EOF'
+            "VM_PASS='$VM_PASS' PVE_PASS='$PVE_PASS' PKG_SOURCE='$PKG_SOURCE' REPO='$REPO' TARGET_ARCH='$TARGET_ARCH' GH_TOKEN='$GH_TOKEN' sh -s" << 'EOF'
           set -eu
           run_sudo() { printf '%s\n' "$VM_PASS" | sudo -S "$@"; }
 
@@ -224,57 +239,90 @@ jobs:
             esac
           fi
 
-          echo "📥 Resolving latest eggs-setup (including pre-releases, ${TARGET_ARCH}) from GitHub (${REPO})..."
-          gh_api() {
-            if [ -n "${GH_TOKEN:-}" ]; then
+          if [ "${PKG_SOURCE:-github}" != "github" ]; then
+            case "$PKG_SOURCE" in
+              *:*)
+                REMOTE_PKG_HOST="${PKG_SOURCE%%:*}"
+                REMOTE_PKG_DIR="${PKG_SOURCE#*:}"
+                ;;
+              *)
+                REMOTE_PKG_HOST="root@192.168.1.2"
+                REMOTE_PKG_DIR="/eggs"
+                ;;
+            esac
+            REMOTE_PKG_DIR="${REMOTE_PKG_DIR%/}"
+            [ -z "$REMOTE_PKG_DIR" ] && REMOTE_PKG_DIR="/eggs"
+
+            echo "📥 Resolving latest eggs-setup (${TARGET_ARCH}) from ${REMOTE_PKG_HOST}:${REMOTE_PKG_DIR}..."
+            REMOTE_SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+            REMOTE_FILE=$(SSHPASS="$PVE_PASS" sshpass -e ssh -n $REMOTE_SSH_OPTS "$REMOTE_PKG_HOST" \
+              "ls -1t '${REMOTE_PKG_DIR}'/eggs-setup-*-'${TARGET_ARCH}' '${REMOTE_PKG_DIR}'/eggs-setup-'${TARGET_ARCH}' 2>/dev/null | head -n 1" || true)
+            if [ -z "$REMOTE_FILE" ] && [ "$TARGET_ARCH" = "amd64" ]; then
+              REMOTE_FILE=$(SSHPASS="$PVE_PASS" sshpass -e ssh -n $REMOTE_SSH_OPTS "$REMOTE_PKG_HOST" \
+                "ls -1t '${REMOTE_PKG_DIR}'/eggs-setup 2>/dev/null | head -n 1" || true)
+            fi
+            if [ -z "$REMOTE_FILE" ]; then
+              echo "❌ No eggs-setup package for '${TARGET_ARCH}' found in ${REMOTE_PKG_HOST}:${REMOTE_PKG_DIR}!" >&2
+              exit 1
+            fi
+
+            ASSET_NAME="${REMOTE_FILE##*/}"
+            echo "📥 Downloading ${ASSET_NAME} from ${REMOTE_PKG_HOST}:${REMOTE_FILE}..."
+            rm -f /tmp/eggs-setup
+            SSHPASS="$PVE_PASS" sshpass -e ssh -n $REMOTE_SSH_OPTS "$REMOTE_PKG_HOST" "cat '$REMOTE_FILE'" > /tmp/eggs-setup
+          else
+            echo "📥 Resolving latest eggs-setup (including pre-releases, ${TARGET_ARCH}) from GitHub (${REPO})..."
+            gh_api() {
+              if [ -n "${GH_TOKEN:-}" ]; then
+                curl -fsSL \
+                  -H "Accept: application/vnd.github+json" \
+                  -H "User-Agent: penguins-eggs-furnace" \
+                  -H "Authorization: Bearer ${GH_TOKEN}" \
+                  "https://api.github.com/repos/${REPO}$1" 2>/dev/null && return 0
+              fi
               curl -fsSL \
                 -H "Accept: application/vnd.github+json" \
                 -H "User-Agent: penguins-eggs-furnace" \
-                -H "Authorization: Bearer ${GH_TOKEN}" \
-                "https://api.github.com/repos/${REPO}$1" 2>/dev/null && return 0
+                "https://api.github.com/repos/${REPO}$1" 2>/dev/null
+            }
+
+            pick_url() {
+              tr -d '\r' | tr '"' '\n' | awk -v arch="$TARGET_ARCH" '
+                prev == "draft" { is_draft = ($0 ~ /true/) ? 1 : 0 }
+                !found && !is_draft && prev == "browser_download_url" && $0 ~ ("^https://.*/releases/download/.*/eggs-setup.*-" arch "$") {
+                  print $0
+                  found = 1
+                }
+                $0 !~ /^[[:space:]]*:[[:space:]]*$/ { prev = $0 }
+              '
+            }
+
+            ASSET_URL=""
+            for endpoint in "/releases?per_page=10" "/releases/latest"; do
+              ASSET_URL=$(gh_api "$endpoint" | pick_url || true)
+              [ -n "$ASSET_URL" ] && break
+            done
+
+            if [ -z "$ASSET_URL" ]; then
+              LATEST_URL=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)
+              LATEST_TAG="${LATEST_URL##*/}"
+              if [ -n "$LATEST_TAG" ] && [ "$LATEST_TAG" != "latest" ] && [ "$LATEST_TAG" != "releases" ]; then
+                LATEST_VER="${LATEST_TAG#setup-}"
+                LATEST_VER="${LATEST_VER#v}"
+                ASSET_URL="https://github.com/${REPO}/releases/download/${LATEST_TAG}/eggs-setup-${LATEST_VER}-${TARGET_ARCH}"
+              fi
             fi
-            curl -fsSL \
-              -H "Accept: application/vnd.github+json" \
-              -H "User-Agent: penguins-eggs-furnace" \
-              "https://api.github.com/repos/${REPO}$1" 2>/dev/null
-          }
 
-          pick_url() {
-            tr -d '\r' | tr '"' '\n' | awk -v arch="$TARGET_ARCH" '
-              prev == "draft" { is_draft = ($0 ~ /true/) ? 1 : 0 }
-              !found && !is_draft && prev == "browser_download_url" && $0 ~ ("^https://.*/releases/download/.*/eggs-setup.*-" arch "$") {
-                print $0
-                found = 1
-              }
-              $0 !~ /^[[:space:]]*:[[:space:]]*$/ { prev = $0 }
-            '
-          }
-
-          ASSET_URL=""
-          for endpoint in "/releases?per_page=10" "/releases/latest"; do
-            ASSET_URL=$(gh_api "$endpoint" | pick_url || true)
-            [ -n "$ASSET_URL" ] && break
-          done
-
-          if [ -z "$ASSET_URL" ]; then
-            LATEST_URL=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)
-            LATEST_TAG="${LATEST_URL##*/}"
-            if [ -n "$LATEST_TAG" ] && [ "$LATEST_TAG" != "latest" ] && [ "$LATEST_TAG" != "releases" ]; then
-              LATEST_VER="${LATEST_TAG#setup-}"
-              LATEST_VER="${LATEST_VER#v}"
-              ASSET_URL="https://github.com/${REPO}/releases/download/${LATEST_TAG}/eggs-setup-${LATEST_VER}-${TARGET_ARCH}"
+            if [ -z "$ASSET_URL" ]; then
+              echo "❌ Failed to resolve latest eggs-setup asset for '${TARGET_ARCH}' on ${REPO}!" >&2
+              exit 1
             fi
-          fi
 
-          if [ -z "$ASSET_URL" ]; then
-            echo "❌ Failed to resolve latest eggs-setup asset for '${TARGET_ARCH}' on ${REPO}!" >&2
-            exit 1
+            ASSET_NAME="${ASSET_URL##*/}"
+            echo "📥 Downloading ${ASSET_NAME} directly from GitHub..."
+            rm -f /tmp/eggs-setup
+            curl -fsSL --retry 3 -o /tmp/eggs-setup "$ASSET_URL"
           fi
-
-          ASSET_NAME="${ASSET_URL##*/}"
-          echo "📥 Downloading ${ASSET_NAME} directly from GitHub..."
-          rm -f /tmp/eggs-setup
-          curl -fsSL --retry 3 -o /tmp/eggs-setup "$ASSET_URL"
 
           ELF_MAGIC=$(od -An -tx1 -N4 /tmp/eggs-setup 2>/dev/null | tr -d ' \n' || true)
           if [ "$ELF_MAGIC" != "7f454c46" ]; then
