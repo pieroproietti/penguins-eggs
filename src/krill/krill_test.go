@@ -2234,3 +2234,336 @@ func TestSystemArchLabelAndKrillInstallArchRendering(t *testing.T) {
 		}
 	}
 }
+
+func TestArchUKIToStandardFinalizerAndIdempotency(t *testing.T) {
+	origChroot := chrootExec
+	origMountedAt := efiMountedDeviceAt
+	defer func() {
+		chrootExec = origChroot
+		efiMountedDeviceAt = origMountedAt
+	}()
+	efiMountedDeviceAt = func(string) string { return "" }
+
+	root := t.TempDir()
+	archUKIPreset := `# mkinitcpio preset file for the 'linux' package
+
+#ALL_config="/etc/mkinitcpio.conf"
+ALL_kver="/boot/vmlinuz-linux"
+
+PRESETS=('default')
+#PRESETS=('default' 'fallback')
+
+#default_config="/etc/mkinitcpio.conf"
+#default_image="/boot/initramfs-linux.img"
+default_uki="/boot/EFI/Linux/arch-linux.efi"
+default_options="--splash /usr/share/systemd/bootctl/splash-arch.bmp"
+
+#fallback_config="/etc/mkinitcpio.conf"
+##fallback_image="/boot/initramfs-linux-fallback.img"
+fallback_uki="/boot/EFI/Linux/arch-linux-fallback.efi"
+#fallback_options="-S autodetect"
+`
+	ltsUKIPreset := `ALL_kver="/boot/vmlinuz-linux-lts"
+PRESETS=('default' 'fallback')
+default_uki="/boot/EFI/Linux/arch-linux-lts.efi"
+default_options="-S autodetect --splash=/usr/share/systemd/bootctl/splash-arch.bmp"
+fallback_uki="/boot/EFI/Linux/arch-linux-lts-fallback.efi"
+`
+
+	files := map[string]struct {
+		body string
+		mode os.FileMode
+	}{
+		"etc/os-release":                     {"ID=arch\nPRETTY_NAME=\"Arch Linux\"\n", 0644},
+		"etc/fstab":                          {"UUID=e3f94450-2608-4219-b5bb-47a63182dbf2 / ext4 defaults,noatime 0 1\nUUID=3A66-8D76 /boot/efi vfat defaults,umask=0077 0 2\n", 0644},
+		"etc/mkinitcpio.conf":                {"MODULES=()\nHOOKS=(base udev autodetect microcode modconf kms keyboard keymap consolefont block filesystems fsck)\n", 0644},
+		"etc/mkinitcpio.d/linux.preset":      {archUKIPreset, 0644},
+		"etc/mkinitcpio.d/linux-lts.preset":  {ltsUKIPreset, 0644},
+		"etc/kernel/cmdline":                 {"root=PARTUUID=e952f198-10e9-4b01-8024-2f3cce48de92 zswap.enabled=0 rw rootfstype=ext4 resume=UUID=dead-swap rd.luks.uuid=dead-luks\n", 0644},
+		"etc/default/grub":                   {"GRUB_TIMEOUT=5\nGRUB_DISTRIBUTOR=\"Arch\"\nGRUB_CMDLINE_LINUX_DEFAULT=\"loglevel=3 quiet\"\n", 0644},
+		"etc/grub.d/10_linux":                {"#!/bin/sh\n", 0644}, // disabled by archinstall UKI setup
+		"etc/grub.d/15_uki":                  {"#!/bin/sh\n", 0755}, // enabled by archinstall UKI setup
+		"usr/bin/pacman":                     {"#!/bin/sh\n", 0755},
+		"usr/bin/mkinitcpio":                 {"#!/bin/sh\n", 0755},
+		"usr/bin/grub-install":               {"#!/bin/sh\n", 0755},
+		"usr/bin/grub-mkconfig":              {"#!/bin/sh\n", 0755},
+		"usr/lib/modules/7.3.9-arch1-1/pkgbase": {"linux\n", 0644},
+		"usr/lib/modules/7.3.9-arch1-1/vmlinuz": {"VMLINUZ", 0644},
+		// Stale source-host ESP artifacts under /boot (uppercase EFI and systemd-boot random seeds)
+		"boot/EFI/Linux/arch-linux.efi":      {"OLD-UKI", 0600},
+		"boot/EFI/BOOT/BOOTX64.EFI":          {"OLD-BOOT", 0600},
+		"boot/loader/random-seed":            {"SECRET1", 0600},
+		"boot/loader/boot-secret-mixin":      {"SECRET2", 0600},
+		// Real mounted ESP directory under /boot/efi (lowercase) - must NEVER be deleted
+		"boot/efi/EFI/keep.txt":              {"KEEP-ESP", 0644},
+	}
+
+	for rel, spec := range files {
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(spec.body), spec.mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(full, spec.mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	chrootExec = func(rDir string, _ io.Writer, name string, args ...string) error {
+		switch name {
+		case "mkinitcpio":
+			return os.WriteFile(filepath.Join(rDir, "boot/initramfs-linux.img"), []byte("INITRAMFS"), 0644)
+		case "grub-install":
+			arch := currentEFIArchSpec()
+			espDir := filepath.Join(rDir, "boot/efi/EFI/arch")
+			_ = os.MkdirAll(espDir, 0755)
+			return os.WriteFile(filepath.Join(espDir, arch.GrubBin), []byte("GRUB-EFI"), 0644)
+		case "grub-mkconfig":
+			_ = os.MkdirAll(filepath.Join(rDir, "boot/grub"), 0755)
+			return os.WriteFile(filepath.Join(rDir, "boot/grub/grub.cfg"), []byte("menuentry 'Arch Linux' {}\n"), 0644)
+		}
+		return nil
+	}
+
+	if err := CleanLiveArtifacts(root, io.Discard); err != nil {
+		t.Fatalf("CleanLiveArtifacts: %v", err)
+	}
+	if pathExists(filepath.Join(root, "boot/EFI")) {
+		t.Fatal("stale /boot/EFI directory was not removed")
+	}
+	if pathExists(filepath.Join(root, "boot/loader")) {
+		t.Fatal("empty /boot/loader after removing random-seed/boot-secret-mixin should have been removed")
+	}
+	if !pathExists(filepath.Join(root, "boot/efi/EFI/keep.txt")) {
+		t.Fatal("/boot/efi mountpoint contents must never be touched by cleanTargetBootUKIArtifacts")
+	}
+
+	prof, err := DetectInstalledTarget(root, "/dev/sda", "")
+	if err != nil {
+		t.Fatalf("DetectInstalledTarget: %v", err)
+	}
+	prof.IsUEFI = true
+
+	if err := regenerateTargetInitramfs(prof, io.Discard); err != nil {
+		t.Fatalf("regenerateTargetInitramfs: %v", err)
+	}
+	if err := installTargetBootloader(prof, io.Discard); err != nil {
+		t.Fatalf("installTargetBootloader: %v", err)
+	}
+
+	// 1. Check normalized linux.preset and linux-lts.preset
+	gotPresetBytes, err := os.ReadFile(filepath.Join(root, "etc/mkinitcpio.d/linux.preset"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotPreset := string(gotPresetBytes)
+	for _, wantLine := range []string{
+		"\ndefault_image=\"/boot/initramfs-linux.img\"\n",
+		"\n#default_uki=\"/boot/EFI/Linux/arch-linux.efi\"\n",
+		"\n#default_options=\"--splash /usr/share/systemd/bootctl/splash-arch.bmp\"\n",
+		"\nfallback_image=\"/boot/initramfs-linux-fallback.img\"\n",
+		"\n#fallback_uki=\"/boot/EFI/Linux/arch-linux-fallback.efi\"\n",
+	} {
+		if !strings.Contains(gotPreset, wantLine) {
+			t.Fatalf("linux.preset missing expected normalized line %q:\n%s", wantLine, gotPreset)
+		}
+	}
+
+	gotLtsBytes, err := os.ReadFile(filepath.Join(root, "etc/mkinitcpio.d/linux-lts.preset"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotLts := string(gotLtsBytes)
+	for _, wantLts := range []string{
+		`default_options="-S autodetect"`,
+		`default_image="/boot/initramfs-linux-lts.img"`,
+		`fallback_image="/boot/initramfs-linux-lts-fallback.img"`,
+		`#default_uki="/boot/EFI/Linux/arch-linux-lts.efi"`,
+	} {
+		if !strings.Contains(gotLts, wantLts) {
+			t.Fatalf("linux-lts.preset missing %q:\n%s", wantLts, gotLts)
+		}
+	}
+
+	// 2. Check /etc/kernel/cmdline aligned to new ext4 UUID with stale PARTUUID/resume/LUKS removed
+	gotCmdBytes, err := os.ReadFile(filepath.Join(root, "etc/kernel/cmdline"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantExt4Cmd := "root=UUID=e3f94450-2608-4219-b5bb-47a63182dbf2 zswap.enabled=0 rw rootfstype=ext4\n"
+	if string(gotCmdBytes) != wantExt4Cmd {
+		t.Fatalf("/etc/kernel/cmdline mismatch on ext4:\ngot:  %q\nwant: %q", string(gotCmdBytes), wantExt4Cmd)
+	}
+
+	// 3. Check /etc/grub.d/{10_linux,15_uki} permissions (0755 and 0644)
+	st10, err := os.Stat(filepath.Join(root, "etc/grub.d/10_linux"))
+	if err != nil || st10.Mode().Perm() != 0755 {
+		t.Fatalf("expected /etc/grub.d/10_linux perm 0755, got %v (%v)", st10.Mode().Perm(), err)
+	}
+	st15, err := os.Stat(filepath.Join(root, "etc/grub.d/15_uki"))
+	if err != nil || st15.Mode().Perm() != 0644 {
+		t.Fatalf("expected /etc/grub.d/15_uki perm 0644, got %v (%v)", st15.Mode().Perm(), err)
+	}
+
+	// 4. Verify strict idempotency on repeated execution
+	if err := CleanLiveArtifacts(root, io.Discard); err != nil {
+		t.Fatalf("second CleanLiveArtifacts: %v", err)
+	}
+	if err := regenerateTargetInitramfs(prof, io.Discard); err != nil {
+		t.Fatalf("second regenerateTargetInitramfs: %v", err)
+	}
+	if err := installTargetBootloader(prof, io.Discard); err != nil {
+		t.Fatalf("second installTargetBootloader: %v", err)
+	}
+	gotPreset2, _ := os.ReadFile(filepath.Join(root, "etc/mkinitcpio.d/linux.preset"))
+	gotCmd2, _ := os.ReadFile(filepath.Join(root, "etc/kernel/cmdline"))
+	if string(gotPreset2) != gotPreset || string(gotCmd2) != wantExt4Cmd {
+		t.Fatalf("finalizer normalization is not idempotent:\npreset2:\n%s\ncmd2: %q", string(gotPreset2), string(gotCmd2))
+	}
+
+	// 5. Verify Btrfs rootflags=subvol=@ handling and idempotency (and round-trip back to ext4)
+	btrfsFstab := "UUID=b77f5000-1111-2222-3333-444455556666 / btrfs subvol=/@,defaults,compress=zstd:1 0 1\n"
+	if err := os.WriteFile(filepath.Join(root, "etc/fstab"), []byte(btrfsFstab), 0644); err != nil {
+		t.Fatal(err)
+	}
+	profBtrfs, err := DetectInstalledTarget(root, "/dev/sda", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alignTargetKernelCmdline(profBtrfs)
+	alignTargetKernelCmdline(profBtrfs) // idempotent second pass
+	gotBtrfsCmd, _ := os.ReadFile(filepath.Join(root, "etc/kernel/cmdline"))
+	wantBtrfsCmd := "root=UUID=b77f5000-1111-2222-3333-444455556666 zswap.enabled=0 rw rootfstype=btrfs rootflags=subvol=@\n"
+	if string(gotBtrfsCmd) != wantBtrfsCmd {
+		t.Fatalf("/etc/kernel/cmdline mismatch on btrfs:\ngot:  %q\nwant: %q", string(gotBtrfsCmd), wantBtrfsCmd)
+	}
+
+	// Round-trip from Btrfs cmdline (with subvol=@) to XFS must strip stale subvol=@ cleanly
+	profXFS := *profBtrfs
+	profXFS.RootDeviceSpec = "UUID=99990000-aaaa-bbbb-cccc-ddddeeeeffff"
+	profXFS.RootFsType = "xfs"
+	alignTargetKernelCmdline(&profXFS)
+	gotXFSCmd, _ := os.ReadFile(filepath.Join(root, "etc/kernel/cmdline"))
+	wantXFSCmd := "root=UUID=99990000-aaaa-bbbb-cccc-ddddeeeeffff zswap.enabled=0 rw rootfstype=xfs\n"
+	if string(gotXFSCmd) != wantXFSCmd {
+		t.Fatalf("/etc/kernel/cmdline mismatch after Btrfs->XFS transition:\ngot:  %q\nwant: %q", string(gotXFSCmd), wantXFSCmd)
+	}
+}
+
+func TestUEFINVRAMStaleBootEntryPruningSafety(t *testing.T) {
+	origChroot := chrootExec
+	origMountedAt := efiMountedDeviceAt
+	origResolveUUID := efiResolvePartUUID
+	origCollectUUIDs := efiCollectPartUUIDs
+	origQuery := efiBootMgrQuery
+	origDelete := efiBootMgrDelete
+	defer func() {
+		chrootExec = origChroot
+		efiMountedDeviceAt = origMountedAt
+		efiResolvePartUUID = origResolveUUID
+		efiCollectPartUUIDs = origCollectUUIDs
+		efiBootMgrQuery = origQuery
+		efiBootMgrDelete = origDelete
+	}()
+
+	const (
+		newESPPartUUID      = "96de3d94-6e98-49cb-ad74-e15ef5de8186"
+		dualBootESPPartUUID = "aaaa1111-2222-3333-4444-555566667777"
+		staleESPPartUUID1   = "08ebbd95-d414-4e29-bc0f-b83260b973b1"
+		staleESPPartUUID2   = "deadbeef-1234-5678-9abc-def012345678"
+	)
+
+	nvramSample := strings.Join([]string{
+		"BootCurrent: 0002",
+		"Timeout: 3 seconds",
+		"BootOrder: 0004,0005,0006,0007,0008,0003,0002,0000,0001",
+		"Boot0000* BootManagerMenuApp\tFvVol(7cb8bdc9-f8eb-4f34-aaea-3ee4af6516a1)/FvFile(eec25bdc-67f2-4d95-b1d5-f81b2039d11d)",
+		"Boot0002* UEFI QEMU DVD-ROM QM00003 \tPciRoot(0x0)/Pci(0x1,0x1)/Ata(1,0,0)",
+		// Orphaned entry from wiped GPT table (efibootmgr 18 format) -> MUST BE DELETED
+		"Boot0004* arch\tHD(1,GPT," + staleESPPartUUID1 + ",0x800,0x100000)/\\EFI\\arch\\grubx64.efi",
+		// Valid entry already matching the new /boot/efi PARTUUID -> MUST BE PRESERVED
+		"Boot0005* arch\tHD(1,GPT," + newESPPartUUID + ",0x800,0x100000)/\\EFI\\arch\\grubx64.efi",
+		// Valid dual-boot entry with same bootloader-id on a second live disk -> MUST BE PRESERVED
+		"Boot0006* arch\tHD(1,GPT," + dualBootESPPartUUID + ",0x800,0x100000)/\\EFI\\arch\\grubx64.efi",
+		// Different OS / bootloader-id (even if its disk was disconnected) -> MUST BE PRESERVED
+		"Boot0007* Windows Boot Manager\tHD(1,GPT,12345678-1234-1234-1234-123456789abc,0x800,0x32000)/\\EFI\\Microsoft\\Boot\\bootmgfw.efi",
+		"Boot0008* fedora\tHD(1,GPT,87654321-4321-4321-4321-cba987654321,0x800,0x100000)/File(\\EFI\\fedora\\shimx64.efi)",
+		// Second orphaned entry for arch (efibootmgr 17 /File(...) format, hex letter) -> MUST BE DELETED
+		"Boot000A  Arch\tHD(1,GPT," + staleESPPartUUID2 + ",0x800,0x100000)/File(\\EFI\\arch\\grubx64.efi)",
+	}, "\n")
+
+	root := t.TempDir()
+	for _, rel := range []string{"usr/bin/grub-install", "usr/bin/grub-mkconfig"} {
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("#!/bin/sh\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	efiMountedDeviceAt = func(mp string) string {
+		if mp == filepath.Join(root, "boot/efi") {
+			return "/dev/sda1"
+		}
+		return ""
+	}
+	efiResolvePartUUID = func(dev string) string {
+		if dev == "/dev/sda1" {
+			return newESPPartUUID
+		}
+		return ""
+	}
+	efiCollectPartUUIDs = func() map[string]bool {
+		return map[string]bool{
+			newESPPartUUID:      true,
+			dualBootESPPartUUID: true,
+		}
+	}
+	efiBootMgrQuery = func(string) (string, error) {
+		return nvramSample, nil
+	}
+
+	var deletedNums []string
+	var events []string
+	efiBootMgrDelete = func(_ string, _ io.Writer, bootNum string) error {
+		deletedNums = append(deletedNums, bootNum)
+		events = append(events, "delete:"+bootNum)
+		return nil
+	}
+	chrootExec = func(rDir string, _ io.Writer, name string, _ ...string) error {
+		events = append(events, "chroot:"+name)
+		if name == "grub-install" {
+			arch := currentEFIArchSpec()
+			espDir := filepath.Join(rDir, "boot/efi/EFI/arch")
+			_ = os.MkdirAll(espDir, 0755)
+			_ = os.WriteFile(filepath.Join(espDir, arch.GrubBin), []byte("GRUB-EFI"), 0644)
+		}
+		return nil
+	}
+
+	prof := &TargetProfile{
+		TargetRoot:     root,
+		TargetDisk:     "/dev/sda",
+		DistroID:       "arch",
+		PkgManagerName: "pacman",
+		IsUEFI:         true,
+		RootFsType:     "ext4",
+	}
+
+	if err := installUEFIBootloader(prof, io.Discard); err != nil {
+		t.Fatalf("installUEFIBootloader: %v", err)
+	}
+
+	wantDeleted := []string{"0004", "000A"}
+	if !slices.Equal(deletedNums, wantDeleted) {
+		t.Fatalf("stale UEFI entries deleted = %v, want %v (valid/dual-boot entries must never be touched)", deletedNums, wantDeleted)
+	}
+	// Deletions must happen BEFORE grub-install runs
+	if len(events) < 3 || events[0] != "delete:0004" || events[1] != "delete:000A" || events[2] != "chroot:grub-install" {
+		t.Fatalf("unexpected execution order (NVRAM prune must precede grub-install): %v", events)
+	}
+}

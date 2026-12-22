@@ -352,6 +352,10 @@ func CleanLiveArtifacts(targetRoot string, out io.Writer) error {
 	// leaves the rule commented out by default) stays enabled after removing 99-live.
 	ensureTargetAdminPrivileges(targetRoot)
 
+	// Clean any stale UKI / shadowed-ESP artifacts inherited under /boot from a source host
+	// that mounted its EFI System Partition directly at /boot instead of /boot/efi.
+	cleanTargetBootUKIArtifacts(targetRoot)
+
 	return nil
 }
 
@@ -543,6 +547,10 @@ func configureTargetSSHAndNetwork(targetRoot string, out io.Writer) {
 func regenerateTargetInitramfs(prof *TargetProfile, out io.Writer) error {
 	root := prof.TargetRoot
 
+	// Align /etc/kernel/cmdline (when present) with the newly formatted root UUID/filesystem
+	// before any initramfs or UKI generator runs, preventing stale source-host PARTUUIDs.
+	alignTargetKernelCmdline(prof)
+
 	// Refresh modules.dep for every installed kernel before invoking the initramfs generator,
 	// avoiding false libkmod errors on missing or updated modules compared to the source host.
 	modKvers := listTargetKernelModules(root)
@@ -583,10 +591,7 @@ func regenerateTargetInitramfs(prof *TargetProfile, out io.Writer) error {
 		return regenerateStandardDracut(prof, out)
 
 	case "pacman":
-		ensurePacmanBootVmlinuz(root)
-		if prof.RootFsType == "btrfs" {
-			ensureMkinitcpioBtrfsHook(filepath.Join(root, "etc/mkinitcpio.conf"))
-		}
+		prepareTargetMkinitcpio(prof)
 		return chrootExec(root, out, "mkinitcpio", "-P")
 
 	case "apk":
@@ -602,6 +607,7 @@ func regenerateTargetInitramfs(prof *TargetProfile, out io.Writer) error {
 	case hasTargetBin(root, "dracut"):
 		return regenerateStandardDracut(prof, out)
 	case hasTargetBin(root, "mkinitcpio"):
+		prepareTargetMkinitcpio(prof)
 		return chrootExec(root, out, "mkinitcpio", "-P")
 	default:
 		return fmt.Errorf("no supported initramfs generator detected in %s", root)
@@ -1047,6 +1053,488 @@ func ensureMkinitcpioBtrfsHook(confPath string) {
 	}
 }
 
+func prepareTargetMkinitcpio(prof *TargetProfile) {
+	root := prof.TargetRoot
+	cleanTargetBootUKIArtifacts(root)
+	alignTargetKernelCmdline(prof)
+	ensurePacmanBootVmlinuz(root)
+	if prof.RootFsType == "btrfs" {
+		ensureMkinitcpioBtrfsHook(filepath.Join(root, "etc/mkinitcpio.conf"))
+	}
+	normalizeMkinitcpioPresets(root)
+}
+
+// cleanTargetBootUKIArtifacts removes stale Unified Kernel Image directories (/boot/EFI)
+// and host systemd-boot random seeds inherited when the source system had its ESP mounted
+// directly at /boot, while strictly protecting the active /boot/efi mountpoint.
+func cleanTargetBootUKIArtifacts(targetRoot string) {
+	if targetRoot == "" {
+		return
+	}
+	for _, rel := range []string{
+		"boot/loader/random-seed",
+		"boot/loader/boot-secret-mixin",
+	} {
+		_ = os.Remove(filepath.Join(targetRoot, rel))
+	}
+	_ = os.Remove(filepath.Join(targetRoot, "boot/loader/entries"))
+	_ = os.Remove(filepath.Join(targetRoot, "boot/loader"))
+
+	bootDir := filepath.Join(targetRoot, "boot")
+	entries, err := os.ReadDir(bootDir)
+	if err != nil {
+		return
+	}
+	lowerEFI := filepath.Join(bootDir, "efi")
+	stLower, errLower := os.Stat(lowerEFI)
+
+	for _, e := range entries {
+		if !e.IsDir() || e.Name() != "EFI" {
+			continue
+		}
+		upperEFI := filepath.Join(bootDir, "EFI")
+		stUpper, errUpper := os.Stat(upperEFI)
+		if errUpper != nil {
+			continue
+		}
+		if errLower == nil && os.SameFile(stUpper, stLower) {
+			continue
+		}
+		if isMountedOrHasSubmounts(upperEFI) {
+			continue
+		}
+		_ = os.RemoveAll(upperEFI)
+	}
+}
+
+func isMountedOrHasSubmounts(dir string) bool {
+	clean := filepath.Clean(dir)
+	prefix := clean + "/"
+	raw, err := os.ReadFile("/proc/mounts")
+	if err != nil {
+		return false
+	}
+	for _, ln := range strings.Split(string(raw), "\n") {
+		fields := strings.Fields(ln)
+		if len(fields) >= 2 && (fields[1] == clean || strings.HasPrefix(fields[1], prefix)) {
+			return true
+		}
+	}
+	return false
+}
+
+// alignTargetKernelCmdline idempotently rewrites /etc/kernel/cmdline (when present) so
+// stale source-host root=PARTUUID/... / resume= / LUKS tokens never leak into the target,
+// and Btrfs targets always carry rootflags=subvol=@.
+func alignTargetKernelCmdline(prof *TargetProfile) {
+	if prof == nil || prof.TargetRoot == "" {
+		return
+	}
+	cmdlinePath := filepath.Join(prof.TargetRoot, "etc/kernel/cmdline")
+	raw, err := os.ReadFile(cmdlinePath)
+	if err != nil {
+		return
+	}
+	updated := rewriteTargetKernelCmdline(
+		string(raw),
+		prof.RootDeviceSpec,
+		prof.RootFsType,
+		prof.SwapUUID,
+		hasActiveTargetCrypttab(prof.TargetRoot),
+	)
+	if updated != string(raw) {
+		_ = os.WriteFile(cmdlinePath, []byte(updated), 0644)
+	}
+}
+
+func rewriteTargetKernelCmdline(content, rootSpec, rootFsType, swapUUID string, hasActiveCrypt bool) string {
+	rootSpec = strings.TrimSpace(rootSpec)
+	rootFsType = strings.ToLower(strings.TrimSpace(rootFsType))
+	swapUUID = strings.TrimSpace(swapUUID)
+
+	var commentLines []string
+	var rawTokens []string
+	for _, ln := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(ln)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "#") {
+			commentLines = append(commentLines, ln)
+			continue
+		}
+		rawTokens = append(rawTokens, strings.Fields(trimmed)...)
+	}
+
+	var tokens []string
+	hasRoot := false
+	hasRWOrRO := false
+	hasRootFlags := false
+
+	for _, tok := range rawTokens {
+		switch {
+		case strings.HasPrefix(tok, "root="):
+			if rootSpec != "" {
+				tokens = append(tokens, "root="+rootSpec)
+			} else {
+				tokens = append(tokens, tok)
+			}
+			hasRoot = true
+
+		case strings.HasPrefix(tok, "rootfstype="):
+			if rootFsType != "" {
+				tokens = append(tokens, "rootfstype="+rootFsType)
+			} else {
+				tokens = append(tokens, tok)
+			}
+
+		case strings.HasPrefix(tok, "rootflags="):
+			flagsRaw := strings.TrimPrefix(tok, "rootflags=")
+			updatedFlags := alignRootFlagsForFs(flagsRaw, rootFsType)
+			if updatedFlags != "" {
+				tokens = append(tokens, "rootflags="+updatedFlags)
+				hasRootFlags = true
+			}
+
+		case strings.HasPrefix(tok, "resume="):
+			if swapUUID != "" {
+				tokens = append(tokens, "resume=UUID="+swapUUID)
+			}
+
+		case strings.HasPrefix(tok, "resumeflags="):
+			if swapUUID != "" {
+				tokens = append(tokens, tok)
+			}
+
+		case !hasActiveCrypt && (strings.HasPrefix(tok, "rd.luks.") ||
+			strings.HasPrefix(tok, "cryptdevice=") ||
+			strings.HasPrefix(tok, "cryptkey=")):
+			continue
+
+		default:
+			if tok == "rw" || tok == "ro" {
+				hasRWOrRO = true
+			}
+			tokens = append(tokens, tok)
+		}
+	}
+
+	if !hasRoot && rootSpec != "" {
+		tokens = append([]string{"root=" + rootSpec}, tokens...)
+	}
+	if !hasRWOrRO && rootSpec != "" {
+		tokens = append(tokens, "rw")
+	}
+	if rootFsType == "btrfs" && !hasRootFlags {
+		tokens = append(tokens, "rootflags=subvol=@")
+	}
+
+	var outLines []string
+	outLines = append(outLines, commentLines...)
+	if len(tokens) > 0 {
+		outLines = append(outLines, strings.Join(tokens, " "))
+	}
+	if len(outLines) == 0 {
+		return ""
+	}
+	return strings.Join(outLines, "\n") + "\n"
+}
+
+func alignRootFlagsForFs(flagsCSV, rootFsType string) string {
+	var parts []string
+	for _, f := range strings.Split(flagsCSV, ",") {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		parts = append(parts, f)
+	}
+
+	if rootFsType == "btrfs" {
+		var out []string
+		wroteSubvol := false
+		for _, f := range parts {
+			if strings.HasPrefix(f, "subvol=") || strings.HasPrefix(f, "subvolid=") {
+				if !wroteSubvol {
+					out = append(out, "subvol=@")
+					wroteSubvol = true
+				}
+				continue
+			}
+			out = append(out, f)
+		}
+		if !wroteSubvol {
+			out = append([]string{"subvol=@"}, out...)
+		}
+		return strings.Join(out, ",")
+	}
+
+	if rootFsType != "" {
+		var out []string
+		for _, f := range parts {
+			if strings.HasPrefix(f, "subvol=") || strings.HasPrefix(f, "subvolid=") {
+				continue
+			}
+			out = append(out, f)
+		}
+		return strings.Join(out, ",")
+	}
+
+	return strings.Join(parts, ",")
+}
+
+// normalizeMkinitcpioPresets converts any UKI-only mkinitcpio presets (/etc/mkinitcpio.d/*.preset
+// configured by archinstall when ESP was mounted at /boot) back to standard /boot/initramfs-*.img
+// generation compatible with Krill/Calamares (/boot on rootfs, ESP at /boot/efi).
+func normalizeMkinitcpioPresets(targetRoot string) {
+	presetDir := filepath.Join(targetRoot, "etc/mkinitcpio.d")
+	entries, err := os.ReadDir(presetDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".preset") {
+			continue
+		}
+		pkgBase := strings.TrimSuffix(e.Name(), ".preset")
+		if pkgBase == "" {
+			continue
+		}
+		fullPath := filepath.Join(presetDir, e.Name())
+		raw, rErr := os.ReadFile(fullPath)
+		if rErr != nil {
+			continue
+		}
+		if updated, changed := normalizeMkinitcpioPresetContent(pkgBase, string(raw)); changed {
+			_ = os.WriteFile(fullPath, []byte(updated), 0644)
+		}
+	}
+}
+
+func normalizeMkinitcpioPresetContent(pkgBase, content string) (string, bool) {
+	lines := strings.Split(content, "\n")
+
+	var activePresets []string
+	seenPreset := make(map[string]bool)
+	addPreset := func(p string) {
+		p = strings.TrimSpace(p)
+		if p != "" && !seenPreset[p] {
+			seenPreset[p] = true
+			activePresets = append(activePresets, p)
+		}
+	}
+
+	hasActiveUKIOrSplash := false
+	activeImages := make(map[string]bool)
+	var ukiPresets []string
+
+	for _, ln := range lines {
+		trimmed := strings.TrimSpace(ln)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "PRESETS=") {
+			for _, p := range parseShellArrayTokens(strings.TrimPrefix(trimmed, "PRESETS=")) {
+				addPreset(p)
+			}
+			continue
+		}
+		key, rawVal, ok := strings.Cut(trimmed, "=")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		val := unquoteShellValue(rawVal)
+
+		switch {
+		case strings.HasSuffix(key, "_uki") && val != "":
+			hasActiveUKIOrSplash = true
+			p := strings.TrimSuffix(key, "_uki")
+			if p != "" && p != "ALL" {
+				ukiPresets = append(ukiPresets, p)
+			}
+		case strings.HasSuffix(key, "_efi_image") && val != "":
+			hasActiveUKIOrSplash = true
+			p := strings.TrimSuffix(key, "_efi_image")
+			if p != "" && p != "ALL" {
+				ukiPresets = append(ukiPresets, p)
+			}
+		case (key == "ALL_splash" || strings.HasSuffix(key, "_splash")) && val != "":
+			hasActiveUKIOrSplash = true
+		case strings.HasSuffix(key, "_options") && strings.Contains(val, "--splash"):
+			hasActiveUKIOrSplash = true
+		case strings.HasSuffix(key, "_image") && !strings.HasSuffix(key, "_efi_image") && val != "":
+			p := strings.TrimSuffix(key, "_image")
+			activeImages[p] = true
+		}
+	}
+
+	if len(activePresets) == 0 {
+		addPreset("default")
+	}
+
+	missingActiveImage := false
+	for _, p := range activePresets {
+		if !activeImages[p] {
+			missingActiveImage = true
+			break
+		}
+	}
+
+	if !hasActiveUKIOrSplash && !missingActiveImage {
+		return content, false
+	}
+
+	wantImageOrder := append([]string(nil), activePresets...)
+	wantImageSet := make(map[string]bool, len(activePresets))
+	for _, p := range activePresets {
+		wantImageSet[p] = true
+	}
+	for _, p := range ukiPresets {
+		if !wantImageSet[p] {
+			wantImageSet[p] = true
+			wantImageOrder = append(wantImageOrder, p)
+		}
+	}
+
+	hasImageNow := make(map[string]bool)
+	for k, v := range activeImages {
+		hasImageNow[k] = v
+	}
+
+	out := make([]string, 0, len(lines)+len(wantImageOrder))
+	changed := false
+
+	for _, ln := range lines {
+		trimmed := strings.TrimSpace(ln)
+		if trimmed == "" {
+			out = append(out, ln)
+			continue
+		}
+
+		if strings.HasPrefix(trimmed, "#") {
+			uncommented := strings.TrimSpace(strings.TrimLeft(trimmed, "#"))
+			if key, rawVal, ok := strings.Cut(uncommented, "="); ok {
+				key = strings.TrimSpace(key)
+				val := unquoteShellValue(rawVal)
+				if strings.HasSuffix(key, "_image") && !strings.HasSuffix(key, "_efi_image") && val != "" {
+					p := strings.TrimSuffix(key, "_image")
+					if wantImageSet[p] && !hasImageNow[p] {
+						out = append(out, uncommented)
+						hasImageNow[p] = true
+						changed = true
+						continue
+					}
+				}
+			}
+			out = append(out, ln)
+			continue
+		}
+
+		key, rawVal, ok := strings.Cut(trimmed, "=")
+		if !ok {
+			out = append(out, ln)
+			continue
+		}
+		key = strings.TrimSpace(key)
+		val := unquoteShellValue(rawVal)
+
+		switch {
+		case (strings.HasSuffix(key, "_uki") ||
+			strings.HasSuffix(key, "_efi_image") ||
+			key == "ALL_splash" ||
+			strings.HasSuffix(key, "_splash")) && val != "":
+			out = append(out, "#"+ln)
+			changed = true
+
+		case strings.HasSuffix(key, "_options") && strings.Contains(val, "--splash"):
+			cleanedOpts := stripMkinitcpioSplashOption(val)
+			if cleanedOpts == "" {
+				out = append(out, "#"+ln)
+			} else {
+				out = append(out, fmt.Sprintf("%s=%q", key, cleanedOpts))
+			}
+			changed = true
+
+		default:
+			out = append(out, ln)
+		}
+	}
+
+	var missingLines []string
+	for _, p := range wantImageOrder {
+		if hasImageNow[p] {
+			continue
+		}
+		imgPath := fmt.Sprintf("/boot/initramfs-%s.img", pkgBase)
+		if p != "default" {
+			imgPath = fmt.Sprintf("/boot/initramfs-%s-%s.img", pkgBase, p)
+		}
+		missingLines = append(missingLines, fmt.Sprintf("%s_image=%q", p, imgPath))
+		hasImageNow[p] = true
+		changed = true
+	}
+
+	if len(missingLines) > 0 {
+		if len(out) > 0 && out[len(out)-1] == "" {
+			out = append(out[:len(out)-1], append(missingLines, "")...)
+		} else {
+			out = append(out, missingLines...)
+		}
+	}
+
+	res := strings.Join(out, "\n")
+	if res == content {
+		return content, false
+	}
+	return res, changed
+}
+
+func parseShellArrayTokens(raw string) []string {
+	s := strings.TrimSpace(raw)
+	if idx := strings.IndexByte(s, '('); idx >= 0 {
+		s = s[idx+1:]
+	}
+	if idx := strings.IndexByte(s, ')'); idx >= 0 {
+		s = s[:idx]
+	}
+	var out []string
+	for _, tok := range strings.Fields(s) {
+		tok = strings.Trim(tok, `"'`)
+		if tok != "" {
+			out = append(out, tok)
+		}
+	}
+	return out
+}
+
+func unquoteShellValue(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
+		return strings.TrimSpace(s[1 : len(s)-1])
+	}
+	return s
+}
+
+func stripMkinitcpioSplashOption(opts string) string {
+	fields := strings.Fields(opts)
+	var kept []string
+	for i := 0; i < len(fields); i++ {
+		tok := fields[i]
+		if tok == "--splash" {
+			if i+1 < len(fields) {
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(tok, "--splash=") {
+			continue
+		}
+		kept = append(kept, tok)
+	}
+	return strings.Join(kept, " ")
+}
+
 func regenerateAlpineMkinitfs(prof *TargetProfile, modKvers []string, out io.Writer) error {
 	root := prof.TargetRoot
 	mkinitfsConf := filepath.Join(root, "etc/mkinitfs/mkinitfs.conf")
@@ -1187,6 +1675,11 @@ func targetHasMkinitfsFeature(targetRoot, feat string) bool {
 
 func installTargetBootloader(prof *TargetProfile, out io.Writer) error {
 	root := prof.TargetRoot
+
+	// Ensure /etc/kernel/cmdline (when present) and /etc/grub.d/{10_linux,15_uki} permissions
+	// match traditional /boot kernel+initramfs booting before running grub-mkconfig / bootctl.
+	alignTargetKernelCmdline(prof)
+	normalizeTargetGrubScripts(root)
 
 	// Disable BLS on DNF systems or targets requiring SELinux relabeling so grub2-mkconfig
 	// always applies /etc/default/grub parameters (including Kamikaze enforcing=0).
@@ -1329,6 +1822,12 @@ func installUEFIBootloader(prof *TargetProfile, out io.Writer) error {
 		if prof.RootFsType == "btrfs" {
 			installArgs = append(installArgs, "--modules=btrfs zstd")
 		}
+	} else {
+		// GRUB 2.16+ skips efibootmgr registration if an NVRAM entry with the same label and
+		// EFI path already exists, even when disk repartitioning gave /boot/efi a new GPT PARTUUID.
+		// Safely remove only orphaned entries for prof.DistroID whose PARTUUID does not match the
+		// new ESP and does not belong to any other live partition on the machine.
+		pruneStaleUEFIBootEntries(prof, out)
 	}
 
 	hasVendorEFI := func() bool {
@@ -1454,6 +1953,296 @@ func mirrorVendorESPGrubCfg(targetRoot, espIDDir, distroID string, arch efiArchS
 			_ = sys.CopyFileStreaming(stubCfg, vendorCfg)
 		}
 	}
+}
+
+// normalizeTargetGrubScripts ensures /etc/grub.d/10_linux is executable (0755) and
+// /etc/grub.d/15_uki is non-executable (0644), reversing UKI-only setups (such as archinstall
+// with ESP on /boot) that disable 10_linux and leave grub-mkconfig without Linux menuentries.
+func normalizeTargetGrubScripts(targetRoot string) {
+	if targetRoot == "" {
+		return
+	}
+	linux10 := filepath.Join(targetRoot, "etc/grub.d/10_linux")
+	if st, err := os.Stat(linux10); err == nil && !st.IsDir() && st.Mode().Perm() != 0755 {
+		_ = os.Chmod(linux10, 0755)
+	}
+	uki15 := filepath.Join(targetRoot, "etc/grub.d/15_uki")
+	if st, err := os.Stat(uki15); err == nil && !st.IsDir() && st.Mode().Perm() != 0644 {
+		_ = os.Chmod(uki15, 0644)
+	}
+}
+
+var (
+	efiMountedDeviceAt  = mountedDeviceAt
+	efiResolvePartUUID  = resolveDevicePartUUID
+	efiCollectPartUUIDs = collectActiveSystemPartUUIDs
+	efiBootMgrQuery     = queryUEFIBootEntries
+	efiBootMgrDelete    = deleteUEFIBootEntry
+)
+
+func pruneStaleUEFIBootEntries(prof *TargetProfile, out io.Writer) {
+	if prof == nil || prof.TargetRoot == "" || prof.DistroID == "" {
+		return
+	}
+	espDev := efiMountedDeviceAt(filepath.Join(prof.TargetRoot, "boot/efi"))
+	if espDev == "" {
+		return
+	}
+	newESPPartUUID := strings.ToLower(strings.TrimSpace(efiResolvePartUUID(espDev)))
+	if !isCanonicalUUID(newESPPartUUID) {
+		return
+	}
+
+	activePartUUIDs := efiCollectPartUUIDs()
+	if activePartUUIDs == nil {
+		activePartUUIDs = make(map[string]bool)
+	}
+	activePartUUIDs[newESPPartUUID] = true
+
+	nvramOut, err := efiBootMgrQuery(prof.TargetRoot)
+	if err != nil || strings.TrimSpace(nvramOut) == "" {
+		return
+	}
+
+	staleNums := findStaleUEFIBootNums(nvramOut, prof.DistroID, newESPPartUUID, activePartUUIDs)
+	for _, bootNum := range staleNums {
+		if out != nil {
+			fmt.Fprintf(out, "   [UEFI] Removing stale NVRAM Boot%s entry for %q (obsolete PARTUUID != %s)...\n",
+				bootNum, prof.DistroID, newESPPartUUID)
+		}
+		_ = efiBootMgrDelete(prof.TargetRoot, out, bootNum)
+	}
+}
+
+func mountedDeviceAt(mountPoint string) string {
+	clean := filepath.Clean(mountPoint)
+	raw, err := os.ReadFile("/proc/mounts")
+	if err != nil {
+		return ""
+	}
+	for _, ln := range strings.Split(string(raw), "\n") {
+		fields := strings.Fields(ln)
+		if len(fields) >= 2 && fields[1] == clean {
+			return fields[0]
+		}
+	}
+	return ""
+}
+
+func resolveDevicePartUUID(device string) string {
+	device = strings.TrimSpace(device)
+	if device == "" {
+		return ""
+	}
+	if blkidBin, err := lookupSystemBin("blkid"); err == nil {
+		if out, bErr := exec.Command(blkidBin, "-s", "PARTUUID", "-o", "value", device).Output(); bErr == nil {
+			if v := strings.TrimSpace(string(out)); isCanonicalUUID(v) {
+				return strings.ToLower(v)
+			}
+		}
+		if rawOut, bErr := exec.Command(blkidBin, device).Output(); bErr == nil {
+			if v := parseBusyboxBlkidTag(string(rawOut), "PARTUUID"); isCanonicalUUID(v) {
+				return strings.ToLower(v)
+			}
+		}
+	}
+	realDev, err := filepath.EvalSymlinks(device)
+	if err != nil {
+		realDev = device
+	}
+	entries, err := os.ReadDir("/dev/disk/by-partuuid")
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		if !isCanonicalUUID(e.Name()) {
+			continue
+		}
+		if target, lErr := filepath.EvalSymlinks(filepath.Join("/dev/disk/by-partuuid", e.Name())); lErr == nil && target == realDev {
+			return strings.ToLower(e.Name())
+		}
+	}
+	return ""
+}
+
+func collectActiveSystemPartUUIDs() map[string]bool {
+	active := make(map[string]bool)
+	if entries, err := os.ReadDir("/dev/disk/by-partuuid"); err == nil {
+		for _, e := range entries {
+			name := strings.ToLower(strings.TrimSpace(e.Name()))
+			if !isCanonicalUUID(name) {
+				continue
+			}
+			if target, lErr := filepath.EvalSymlinks(filepath.Join("/dev/disk/by-partuuid", e.Name())); lErr == nil && pathExists(target) {
+				active[name] = true
+			}
+		}
+	}
+	if blkidBin, err := lookupSystemBin("blkid"); err == nil {
+		if rawOut, bErr := exec.Command(blkidBin).Output(); bErr == nil {
+			for _, ln := range strings.Split(string(rawOut), "\n") {
+				if v := strings.ToLower(parseBusyboxBlkidTag(ln, "PARTUUID")); isCanonicalUUID(v) {
+					active[v] = true
+				}
+			}
+		}
+	}
+	return active
+}
+
+func queryUEFIBootEntries(targetRoot string) (string, error) {
+	if bin, err := lookupSystemBin("efibootmgr"); err == nil {
+		cmd := exec.Command(bin, "-v")
+		cmd.Env = append(os.Environ(), "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+		out, runErr := cmd.Output()
+		if runErr == nil {
+			return string(out), nil
+		}
+	}
+	if hasTargetBin(targetRoot, "efibootmgr") {
+		var sb strings.Builder
+		if err := chrootRun(targetRoot, &sb, "efibootmgr", "-v"); err == nil {
+			return sb.String(), nil
+		}
+	}
+	return "", fmt.Errorf("efibootmgr unavailable")
+}
+
+func deleteUEFIBootEntry(targetRoot string, out io.Writer, bootNum string) error {
+	if bin, err := lookupSystemBin("efibootmgr"); err == nil {
+		return hostRun(out, bin, "-q", "-b", bootNum, "-B")
+	}
+	if hasTargetBin(targetRoot, "efibootmgr") {
+		return chrootRun(targetRoot, out, "efibootmgr", "-q", "-b", bootNum, "-B")
+	}
+	return fmt.Errorf("efibootmgr unavailable")
+}
+
+// findStaleUEFIBootNums parses `efibootmgr -v` output and returns the 4-hex-digit boot numbers
+// (e.g. "0004") whose label matches bootloaderID and whose GPT partition GUID does NOT match
+// newESPPartUUID AND does NOT belong to any other active partition in activePartUUIDs.
+// Valid entries for the current ESP or for other disks/OSes in dual-boot setups are never touched.
+func findStaleUEFIBootNums(efibootmgrOut, bootloaderID, newESPPartUUID string, activePartUUIDs map[string]bool) []string {
+	bootloaderID = strings.TrimSpace(bootloaderID)
+	newESPPartUUID = strings.ToLower(strings.TrimSpace(newESPPartUUID))
+	if bootloaderID == "" || !isCanonicalUUID(newESPPartUUID) {
+		return nil
+	}
+
+	var stale []string
+	seen := make(map[string]bool)
+
+	for _, ln := range strings.Split(efibootmgrOut, "\n") {
+		trimmed := strings.TrimRight(ln, "\r")
+		if !strings.HasPrefix(trimmed, "Boot") || len(trimmed) < 9 {
+			continue
+		}
+		bootNum := trimmed[4:8]
+		if !isHex4(bootNum) {
+			continue
+		}
+		nextCh := trimmed[8]
+		if nextCh != '*' && nextCh != ' ' && nextCh != '\t' {
+			continue
+		}
+		rest := trimmed[8:]
+		if strings.HasPrefix(rest, "*") {
+			rest = rest[1:]
+		}
+		rest = strings.TrimLeft(rest, " ")
+
+		var label, detail string
+		if tabIdx := strings.IndexByte(rest, '\t'); tabIdx >= 0 {
+			label = strings.TrimSpace(rest[:tabIdx])
+			detail = strings.TrimSpace(rest[tabIdx+1:])
+		} else if hdIdx := indexCaseInsensitive(rest, "HD("); hdIdx > 0 {
+			label = strings.TrimSpace(rest[:hdIdx])
+			detail = strings.TrimSpace(rest[hdIdx:])
+		} else {
+			continue
+		}
+
+		if !strings.EqualFold(label, bootloaderID) {
+			continue
+		}
+
+		entryPartUUID := extractEFIDevicePathGPTUUID(detail)
+		if !isCanonicalUUID(entryPartUUID) {
+			continue
+		}
+		if strings.EqualFold(entryPartUUID, newESPPartUUID) {
+			continue
+		}
+		if activePartUUIDs[strings.ToLower(entryPartUUID)] {
+			continue
+		}
+		if !seen[bootNum] {
+			seen[bootNum] = true
+			stale = append(stale, bootNum)
+		}
+	}
+	return stale
+}
+
+func extractEFIDevicePathGPTUUID(detail string) string {
+	idx := indexCaseInsensitive(detail, "HD(")
+	if idx < 0 {
+		return ""
+	}
+	after := detail[idx+3:]
+	closeIdx := strings.IndexByte(after, ')')
+	if closeIdx < 0 {
+		return ""
+	}
+	fields := strings.Split(after[:closeIdx], ",")
+	if len(fields) < 3 {
+		return ""
+	}
+	if !strings.EqualFold(strings.TrimSpace(fields[1]), "GPT") {
+		return ""
+	}
+	cand := strings.ToLower(strings.TrimSpace(fields[2]))
+	if !isCanonicalUUID(cand) {
+		return ""
+	}
+	return cand
+}
+
+func indexCaseInsensitive(s, sub string) int {
+	return strings.Index(strings.ToLower(s), strings.ToLower(sub))
+}
+
+func isHex4(s string) bool {
+	if len(s) != 4 {
+		return false
+	}
+	for i := 0; i < 4; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isCanonicalUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := 0; i < 36; i++ {
+		c := s[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func installSystemdBootUEFI(prof *TargetProfile, out io.Writer) error {
