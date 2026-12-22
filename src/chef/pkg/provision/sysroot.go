@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
+
+	"penguins-eggs/src/sys"
 )
 
 // AddSysroot inserts the overlay after configuration and before init operations.
@@ -175,41 +177,26 @@ func replicateSkelToCurrentUser(ctx context.Context, r Runner, source string) er
 }
 
 func currentNonRootUser() (*user.User, error) {
-	getHome := func() string {
-		if home := strings.TrimSpace(os.Getenv("CHEF_USER_HOME")); home != "" {
-			return home
-		}
-		return strings.TrimSpace(os.Getenv("TAILOR_USER_HOME"))
+	id, ok := sys.ResolveRealUser(sys.RealUserOptions{
+		ExtraUserEnvKeys: []string{"CHEF_USER", "TAILOR_USER"},
+		ExtraHomeEnvKeys: []string{"CHEF_USER_HOME", "TAILOR_USER_HOME"},
+		AllowLogname:     true,
+	})
+	if !ok || id.HomeDir == "" {
+		return nil, nil
 	}
-	for _, envKey := range []string{"CHEF_USER", "TAILOR_USER", "SUDO_USER", "DOAS_USER"} {
-		val := strings.TrimSpace(os.Getenv(envKey))
-		if val != "" && val != "root" {
-			if u, err := user.Lookup(val); err == nil && u.HomeDir != "" {
-				if home := getHome(); home != "" {
-					u.HomeDir = home
-				}
-				return u, nil
-			}
-		}
+	uidStr := ""
+	if id.UID >= 0 {
+		uidStr = strconv.Itoa(id.UID)
 	}
-	if u, err := user.Current(); err == nil && u.Uid != "0" && u.HomeDir != "" {
-		if home := getHome(); home != "" {
-			u.HomeDir = home
-		}
-		return u, nil
+	gidStr := ""
+	if id.GID >= 0 {
+		gidStr = strconv.Itoa(id.GID)
 	}
-	if os.Geteuid() == 0 {
-		if out, err := exec.Command("logname").Output(); err == nil {
-			login := strings.TrimSpace(string(out))
-			if login != "" && login != "root" {
-				if u, err := user.Lookup(login); err == nil && u.HomeDir != "" {
-					if home := getHome(); home != "" {
-						u.HomeDir = home
-					}
-					return u, nil
-				}
-			}
-		}
-	}
-	return nil, nil
+	return &user.User{
+		Username: id.Username,
+		Uid:      uidStr,
+		Gid:      gidStr,
+		HomeDir:  id.HomeDir,
+	}, nil
 }

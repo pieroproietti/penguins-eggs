@@ -3,11 +3,12 @@ package census
 import (
 	"encoding/json"
 	"os"
-	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
+
+	"penguins-eggs/src/sys"
 )
 
 func isDir(path string) bool {
@@ -160,32 +161,18 @@ func resolveSudoIdentity() (sudoUID int, sudoGID int, sudoHome string) {
 		sudoGID = envGID
 	}
 
-	if sudoUser := strings.TrimSpace(os.Getenv("SUDO_USER")); sudoUser != "" && sudoUser != "root" {
-		if u, err := user.Lookup(sudoUser); err == nil && u.HomeDir != "" {
-			sudoHome = u.HomeDir
-			if uid, err := strconv.Atoi(u.Uid); err == nil {
-				sudoUID = uid
-			}
-			if gid, err := strconv.Atoi(u.Gid); err == nil {
-				sudoGID = gid
-			}
-		} else {
-			sudoHome = filepath.Join("/home", sudoUser)
+	if id, ok := sys.ResolveRealUser(sys.RealUserOptions{AllowLogname: true}); ok && id.HomeDir != "" {
+		if id.UID > 0 {
+			sudoUID = id.UID
 		}
-		return sudoUID, sudoGID, sudoHome
+		if id.GID >= 0 {
+			sudoGID = id.GID
+		}
+		return sudoUID, sudoGID, id.HomeDir
 	}
 
-	if pkUIDStr := strings.TrimSpace(os.Getenv("PKEXEC_UID")); pkUIDStr != "" && pkUIDStr != "0" {
-		if u, err := user.LookupId(pkUIDStr); err == nil && u.HomeDir != "" {
-			sudoHome = u.HomeDir
-			if uid, err := strconv.Atoi(u.Uid); err == nil {
-				sudoUID = uid
-			}
-			if gid, err := strconv.Atoi(u.Gid); err == nil {
-				sudoGID = gid
-			}
-			return sudoUID, sudoGID, sudoHome
-		}
+	if sudoUser := strings.TrimSpace(os.Getenv("SUDO_USER")); sudoUser != "" && sudoUser != "root" {
+		return sudoUID, sudoGID, filepath.Join("/home", sudoUser)
 	}
 
 	// Fallback when invoked as root without SUDO_USER (e.g. su - or root launcher):

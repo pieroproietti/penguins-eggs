@@ -449,6 +449,90 @@ func ValidateWorkDir(workDir string) (string, error) {
 	return clean, nil
 }
 
+// ProcMountEntry represents a single decoded row from /proc/mounts.
+type ProcMountEntry struct {
+	Source     string
+	MountPoint string
+	FsType     string
+	Options    []string
+}
+
+// UnescapeMountPath decodes octal escape sequences used by the Linux kernel in /proc/mounts
+// (e.g., \040 for space, \011 for tab, \012 for newline, \134 for backslash).
+func UnescapeMountPath(raw string) string {
+	return unescapeMountPath(raw)
+}
+
+// ParseProcMounts parses a /proc/mounts-formatted stream, decoding octal path escapes.
+func ParseProcMounts(r io.Reader) ([]ProcMountEntry, error) {
+	var entries []ProcMountEntry
+	scanner := bufio.NewScanner(r)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) < 3 {
+			continue
+		}
+		var opts []string
+		if len(fields) >= 4 && fields[3] != "" {
+			opts = strings.Split(fields[3], ",")
+		}
+		entries = append(entries, ProcMountEntry{
+			Source:     unescapeMountPath(fields[0]),
+			MountPoint: filepath.Clean(unescapeMountPath(fields[1])),
+			FsType:     fields[2],
+			Options:    opts,
+		})
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+// ReadProcMounts reads and decodes /proc/mounts (or a custom path for testing).
+func ReadProcMounts(procMountsPath string) ([]ProcMountEntry, error) {
+	if procMountsPath == "" {
+		procMountsPath = "/proc/mounts"
+	}
+	f, err := os.Open(procMountsPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return ParseProcMounts(f)
+}
+
+// MountedDeviceAt returns the mounted source device for the exact mountPoint in /proc/mounts, or "".
+func MountedDeviceAt(mountPoint string) string {
+	clean := filepath.Clean(mountPoint)
+	entries, err := ReadProcMounts("/proc/mounts")
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		if e.MountPoint == clean {
+			return e.Source
+		}
+	}
+	return ""
+}
+
+// HasMountOrSubmounts reports whether dir itself or any path beneath dir is mounted in /proc/mounts.
+func HasMountOrSubmounts(dir string) bool {
+	clean := filepath.Clean(dir)
+	entries, err := ReadProcMounts("/proc/mounts")
+	if err != nil {
+		return false
+	}
+	prefix := clean + string(filepath.Separator)
+	for _, e := range entries {
+		if e.MountPoint == clean || strings.HasPrefix(e.MountPoint, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // unescapeMountPath decodes octal escape sequences used by the kernel in /proc/mounts
 // (e.g., \040 for space, \011 for tab, \012 for newline, \134 for backslash).
 func unescapeMountPath(raw string) string {

@@ -12,6 +12,8 @@ LDFLAGS     := -s -w -X main.AppVersion=$(APP_VERSION)
 
 LINUX_TARGETS := $(addprefix linux-,$(ARCHS))
 
+.NOTPARALLEL:
+
 .PHONY: all build eggs chef wizard setup release build-all cross dist \
 	$(LINUX_TARGETS) \
 	test vet check install install-eggs install-chef install-wizard clean

@@ -473,28 +473,6 @@ complete -c eggs -n "__fish_seen_subcommand_from uninstall" -l root -r -a "(__fi
 `
 }
 
-// WriteShellCompletions writes completion scripts (bash, zsh, fish) under rootDir.
-func WriteShellCompletions(rootDir string) error {
-	targets := []struct {
-		relPath string
-		content string
-	}{
-		{strings.TrimPrefix(BashCompletionSystemPath, "/"), BashCompletionScript()},
-		{strings.TrimPrefix(ZshCompletionSystemPath, "/"), ZshCompletionScript()},
-		{strings.TrimPrefix(FishCompletionSystemPath, "/"), FishCompletionScript()},
-	}
-	for _, t := range targets {
-		full := filepath.Join(rootDir, t.relPath)
-		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
-			return err
-		}
-		if err := os.WriteFile(full, []byte(t.content), 0644); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // InstallSystemCompletions installs shell autocompletion scripts into the system ("/")
 // for bash, zsh, and fish (or a specific shell when requested).
 func InstallSystemCompletions(shell string, rootDir string, out io.Writer) error {

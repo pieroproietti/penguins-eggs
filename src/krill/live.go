@@ -262,14 +262,5 @@ func SelectEngine(requested InstallerEngine, unattended bool, calamaresInstalled
 }
 
 func lookupSystemBin(name string) (string, error) {
-	if p, err := exec.LookPath(name); err == nil {
-		return p, nil
-	}
-	for _, dir := range []string{"/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"} {
-		cand := filepath.Join(dir, name)
-		if st, err := os.Stat(cand); err == nil && !st.IsDir() && st.Mode()&0111 != 0 {
-			return cand, nil
-		}
-	}
-	return "", fmt.Errorf("binary %s not found", name)
+	return sys.ResolveSystemBin(name)
 }

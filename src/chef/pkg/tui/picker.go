@@ -827,13 +827,3 @@ func RunMulti(dirs ...string) ([]string, error) {
 
 	return selected, nil
 }
-
-// Run launches the interactive recipe picker TUI and returns the first selected
-// recipe path, or empty string if cancelled.
-func Run(dirs ...string) (string, error) {
-	selected, err := RunMulti(dirs...)
-	if err != nil || len(selected) == 0 {
-		return "", err
-	}
-	return selected[0], nil
-}

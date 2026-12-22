@@ -599,25 +599,6 @@ func matchesDiskOrPartition(candidateDev, targetDev string) bool {
 	return false
 }
 
-func unescapeOctalProcPath(raw string) string {
-	if !strings.ContainsRune(raw, '\\') {
-		return raw
-	}
-	var b strings.Builder
-	b.Grow(len(raw))
-	for i := 0; i < len(raw); i++ {
-		if raw[i] == '\\' && i+3 < len(raw) {
-			if val, err := strconv.ParseUint(raw[i+1:i+4], 8, 8); err == nil {
-				b.WriteByte(byte(val))
-				i += 3
-				continue
-			}
-		}
-		b.WriteByte(raw[i])
-	}
-	return b.String()
-}
-
 func checkDeviceNotInUse(dev, procMountsPath, procSwapsPath, sysClassBlockDir string) error {
 	cleanDev := filepath.Clean(strings.TrimSpace(dev))
 	if cleanDev == "" || cleanDev == "." {
@@ -633,7 +614,7 @@ func checkDeviceNotInUse(dev, procMountsPath, procSwapsPath, sysClassBlockDir st
 	}
 
 	matchesAnyTarget := func(src string) bool {
-		cleanSrc := filepath.Clean(unescapeOctalProcPath(src))
+		cleanSrc := filepath.Clean(sys.UnescapeMountPath(src))
 		for _, t := range targets {
 			if matchesDiskOrPartition(cleanSrc, t) {
 				return true
@@ -651,13 +632,10 @@ func checkDeviceNotInUse(dev, procMountsPath, procSwapsPath, sysClassBlockDir st
 	}
 
 	// 1. Check active filesystem mounts in /proc/mounts
-	if raw, err := os.ReadFile(procMountsPath); err == nil {
-		for _, ln := range strings.Split(string(raw), "\n") {
-			fields := strings.Fields(ln)
-			if len(fields) >= 2 && strings.HasPrefix(fields[0], "/") {
-				if matchesAnyTarget(fields[0]) {
-					return fmt.Errorf("device %s (or partition %s on %s) is currently mounted", dev, fields[0], unescapeOctalProcPath(fields[1]))
-				}
+	if mountEntries, err := sys.ReadProcMounts(procMountsPath); err == nil {
+		for _, entry := range mountEntries {
+			if strings.HasPrefix(entry.Source, "/") && matchesAnyTarget(entry.Source) {
+				return fmt.Errorf("device %s (or partition %s on %s) is currently mounted", dev, entry.Source, entry.MountPoint)
 			}
 		}
 	}
@@ -918,18 +896,8 @@ func setupTargetVirtualMounts(
 }
 
 func isMountedPoint(target string) bool {
-	clean := filepath.Clean(target)
-	raw, err := os.ReadFile("/proc/mounts")
-	if err != nil {
-		return false
-	}
-	for _, ln := range strings.Split(string(raw), "\n") {
-		fields := strings.Fields(ln)
-		if len(fields) >= 2 && filepath.Clean(unescapeOctalProcPath(fields[1])) == clean {
-			return true
-		}
-	}
-	return false
+	mounted, err := sys.IsMountPoint(target)
+	return err == nil && mounted
 }
 
 func stepUnpackfs(c *engineCtx) error {

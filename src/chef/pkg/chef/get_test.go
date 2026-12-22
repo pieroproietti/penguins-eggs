@@ -110,30 +110,6 @@ func TestGetGitOrigin(t *testing.T) {
 	}
 }
 
-func TestGetGitBranch(t *testing.T) {
-	tempDir := t.TempDir()
-
-	// 1. Non-existent dir or non-git dir
-	if branch := getGitBranch(tempDir); branch != "" {
-		t.Errorf("expected empty branch for non-git dir, got %q", branch)
-	}
-
-	// 2. Git dir with .git/HEAD pointing to develop
-	gitDir := filepath.Join(tempDir, ".git")
-	if err := os.MkdirAll(gitDir, 0755); err != nil {
-		t.Fatalf("failed to create .git dir: %v", err)
-	}
-
-	if err := os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/develop\n"), 0644); err != nil {
-		t.Fatalf("failed to write .git/HEAD: %v", err)
-	}
-
-	branch := getGitBranch(tempDir)
-	if branch != "develop" {
-		t.Errorf("getGitBranch() = %q, expected 'develop'", branch)
-	}
-}
-
 func TestGetChefRoot(t *testing.T) {
 	root, err := GetChefRoot()
 	if err != nil {

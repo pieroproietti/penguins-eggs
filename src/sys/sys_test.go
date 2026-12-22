@@ -259,6 +259,32 @@ func TestCompareKernelVersionsOrdering(t *testing.T) {
 	}
 }
 
+func TestResolveSystemBinAndBuildCmdMinimalSuPath(t *testing.T) {
+	// Simulate a minimal `su` session whose PATH lacks /usr/sbin and /sbin
+	t.Setenv("PATH", "/nonexistent-dir")
+	for _, sbinTool := range []string{"chroot", "sh"} {
+		resolved, err := ResolveSystemBin(sbinTool)
+		if err != nil || !filepath.IsAbs(resolved) {
+			t.Fatalf("ResolveSystemBin(%q) with stripped PATH failed: (%q, %v)", sbinTool, resolved, err)
+		}
+	}
+	cmd := BuildCmd("/", "sh", "-c", "exit 0")
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("BuildCmd with stripped PATH failed to execute sh: %v", err)
+	}
+}
+
+func TestParseProcMountsEscapesAndCentralizedRealUser(t *testing.T) {
+	sample := "/dev/sda2 /mnt/my\\040usb\\040stick btrfs rw,subvol=/@ 0 0\n"
+	entries, err := ParseProcMounts(strings.NewReader(sample))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("ParseProcMounts failed: entries=%v err=%v", entries, err)
+	}
+	if entries[0].MountPoint != "/mnt/my usb stick" || entries[0].FsType != "btrfs" {
+		t.Fatalf("unexpected decoded mount entry: %+v", entries[0])
+	}
+}
+
 func TestDetectKernelSimulated(t *testing.T) {
 	root := t.TempDir()
 	kver := "6.12.99-deb13-amd64"

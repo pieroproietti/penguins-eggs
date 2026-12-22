@@ -349,21 +349,16 @@ func Stop(out io.Writer) error {
 }
 
 func detectTargetUserHome() (string, string, int, int) {
-	for _, envKey := range []string{"SUDO_USER", "DOAS_USER"} {
-		if cand := strings.TrimSpace(os.Getenv(envKey)); cand != "" && cand != "root" {
-			if u, err := user.Lookup(cand); err == nil {
-				uid, _ := strconv.Atoi(u.Uid)
-				gid, _ := strconv.Atoi(u.Gid)
-				return u.Username, u.HomeDir, uid, gid
-			}
+	if id, ok := sys.ResolveRealUser(sys.RealUserOptions{AllowLogname: true}); ok && id.Username != "" {
+		uid := id.UID
+		if uid < 0 {
+			uid = os.Getuid()
 		}
-	}
-	if pkUID := strings.TrimSpace(os.Getenv("PKEXEC_UID")); pkUID != "" && pkUID != "0" {
-		if u, err := user.LookupId(pkUID); err == nil && u.Username != "root" {
-			uid, _ := strconv.Atoi(u.Uid)
-			gid, _ := strconv.Atoi(u.Gid)
-			return u.Username, u.HomeDir, uid, gid
+		gid := id.GID
+		if gid < 0 {
+			gid = os.Getgid()
 		}
+		return id.Username, id.HomeDir, uid, gid
 	}
 	if cur, err := user.Current(); err == nil {
 		uid, _ := strconv.Atoi(cur.Uid)

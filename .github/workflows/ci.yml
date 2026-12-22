@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Vet, Race Tests & Multi-Arch Static Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run go vet
+        run: CGO_ENABLED=0 go vet ./...
+
+      - name: Run unit tests with race detector
+        run: go test -race ./src/...
+
+      - name: Build static binaries & self-contained installers (amd64, arm64, riscv64)
+        run: |
+          make release VERSION=ci
+          for arch in amd64 arm64 riscv64; do
+            for bin in eggs chef wizard; do
+              test -x "dist/linux-${arch}/${bin}"
+            done
+            test -x "dist/eggs-setup-ci-${arch}"
+          done

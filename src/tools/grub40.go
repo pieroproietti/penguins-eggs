@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"penguins-eggs/src/sys"
 )
 
 // GenerateGrub40 inspects any Linux ISO (via bsdtar or xorriso),
@@ -326,26 +328,16 @@ func calculateGrubPathFromMounts(absPath string, procMounts string) string {
 		return absPath
 	}
 
-	type mountRow struct {
-		point   string
-		fsType  string
-		options []string
+	entries, err := sys.ParseProcMounts(strings.NewReader(procMounts))
+	if err != nil || len(entries) == 0 {
+		return absPath
 	}
 
-	var best mountRow
+	var best sys.ProcMountEntry
 	bestLen := -1
 
-	for _, line := range strings.Split(procMounts, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 4 {
-			continue
-		}
-		pt := fields[1]
-		row := mountRow{
-			point:   pt,
-			fsType:  fields[2],
-			options: strings.Split(fields[3], ","),
-		}
+	for _, row := range entries {
+		pt := row.MountPoint
 		if pt == "/" {
 			if bestLen < 0 {
 				best = row
@@ -364,15 +356,15 @@ func calculateGrubPathFromMounts(absPath string, procMounts string) string {
 	}
 
 	rel := absPath
-	if best.point != "/" {
-		rel = strings.TrimPrefix(absPath, best.point)
+	if best.MountPoint != "/" {
+		rel = strings.TrimPrefix(absPath, best.MountPoint)
 	}
 	if !strings.HasPrefix(rel, "/") {
 		rel = "/" + rel
 	}
 
-	if best.fsType == "btrfs" {
-		for _, opt := range best.options {
+	if best.FsType == "btrfs" {
+		for _, opt := range best.Options {
 			if strings.HasPrefix(opt, "subvol=") {
 				subvol := strings.TrimSuffix(strings.TrimPrefix(opt, "subvol="), "/")
 				if subvol != "" && subvol != "/" {

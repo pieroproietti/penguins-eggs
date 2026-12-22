@@ -442,24 +442,21 @@ func readProcMountsMap(procMountsPath string) (map[string][]string, map[string]s
 	if procMountsPath == "" {
 		return mounts, fstypes
 	}
-	raw, err := os.ReadFile(procMountsPath)
+	entries, err := sys.ReadProcMounts(procMountsPath)
 	if err != nil {
 		return mounts, fstypes
 	}
-	unescapeMount := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
-	for _, ln := range strings.Split(string(raw), "\n") {
-		fields := strings.Fields(ln)
-		if len(fields) < 3 || !strings.HasPrefix(fields[0], "/dev/") {
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Source, "/dev/") {
 			continue
 		}
-		dev := fields[0]
+		dev := e.Source
 		if resolved, rErr := filepath.EvalSymlinks(dev); rErr == nil && strings.HasPrefix(resolved, "/dev/") {
 			dev = resolved
 		}
-		mp := unescapeMount.Replace(fields[1])
-		mounts[dev] = append(mounts[dev], mp)
-		if fstypes[dev] == "" && fields[2] != "auto" {
-			fstypes[dev] = fields[2]
+		mounts[dev] = append(mounts[dev], e.MountPoint)
+		if fstypes[dev] == "" && e.FsType != "auto" {
+			fstypes[dev] = e.FsType
 		}
 	}
 	return mounts, fstypes
