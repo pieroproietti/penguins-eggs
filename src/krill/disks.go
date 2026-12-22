@@ -103,6 +103,28 @@ func RequiresUEFIArch(goarch string) bool {
 	return goarch != "amd64" && goarch != "386"
 }
 
+// SystemArchLabel returns the human-readable system architecture label for the current host
+// (e.g. "amd64", "arm64", or "riscv64/RVA23U64" when a RISC-V ISA profile is detected).
+func SystemArchLabel() string {
+	return SystemArchLabelFor(runtime.GOARCH, "/")
+}
+
+// SystemArchLabelFor formats the architecture label for goarch, enriching riscv64 with the
+// detected ISA application profile (RVA23U64/RVA22U64/RVA20U64) when available under rootDir.
+func SystemArchLabelFor(goarch, rootDir string) string {
+	goarch = strings.TrimSpace(goarch)
+	if goarch == "" {
+		goarch = runtime.GOARCH
+	}
+	if goarch == "riscv64" {
+		info := sys.DetectRISCVPlatform(rootDir)
+		if info.ISAProfile != "" && info.ISAProfile != sys.RISCVProfileUnknown {
+			return goarch + "/" + info.ISAProfile
+		}
+	}
+	return goarch
+}
+
 // FirmwareLabel returns the human-readable firmware mode for the current host ("UEFI", "Non-UEFI", or "BIOS Legacy").
 func FirmwareLabel() string {
 	return FirmwareLabelForArch(runtime.GOARCH, IsUEFI())

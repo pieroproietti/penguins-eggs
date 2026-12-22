@@ -759,6 +759,7 @@ func TestKrillBubbleTeaModelScreensAndInstallFlow(t *testing.T) {
 	}
 
 	// Verify rendering of all Lipgloss screens
+	archLbl := m.archLabel()
 	for _, st := range []krillPage{
 		stateWelcome, stateLocation, stateKeyboard, stateNetwork,
 		stateDisk, stateUsers, stateSummary, stateInstall,
@@ -768,14 +769,18 @@ func TestKrillBubbleTeaModelScreensAndInstallFlow(t *testing.T) {
 		if !strings.Contains(out, "KRILL TUI SYSTEM INSTALLER") {
 			t.Fatalf("title missing in state %d:\n%s", st, out)
 		}
+		if !strings.Contains(out, archLbl) {
+			t.Fatalf("architecture %q missing in state %d:\n%s", archLbl, st, out)
+		}
 	}
 
 	// Verify progress bar update and completion on the Install step
 	m.state = stateInstall
 	updated, _ := m.Update(krillInstallProgressMsg{Step: 3, Total: 6, Message: "Extracting SquashFS..."})
 	m = updated.(krillModel)
-	if m.percent != 0.5 || !strings.Contains(m.View(), "Extracting SquashFS...") {
-		t.Fatalf("TUI progress update mismatch: percent=%v", m.percent)
+	installOut := m.View()
+	if m.percent != 0.5 || !strings.Contains(installOut, "Extracting SquashFS...") || !strings.Contains(installOut, "Architecture:") {
+		t.Fatalf("TUI progress update mismatch: percent=%v\n%s", m.percent, installOut)
 	}
 
 	updated, _ = m.Update(krillInstallDoneMsg{err: nil})
@@ -2179,5 +2184,53 @@ func TestRISCV64FirmwareAndPlanValidation(t *testing.T) {
 	replaceWithESP.EspPartition = "/dev/vda1"
 	if err := ValidatePlanForArch(&replaceWithESP, "riscv64", true); err != nil {
 		t.Errorf("ValidatePlanForArch(replace with ESP on riscv64) failed: %v", err)
+	}
+}
+
+func TestSystemArchLabelAndKrillInstallArchRendering(t *testing.T) {
+	emptyRoot := t.TempDir()
+	if got := SystemArchLabelFor("amd64", emptyRoot); got != "amd64" {
+		t.Fatalf("SystemArchLabelFor(amd64) = %q, want amd64", got)
+	}
+	if got := SystemArchLabelFor("arm64", emptyRoot); got != "arm64" {
+		t.Fatalf("SystemArchLabelFor(arm64) = %q, want arm64", got)
+	}
+	if got := SystemArchLabelFor("riscv64", emptyRoot); got != "riscv64" {
+		t.Fatalf("SystemArchLabelFor(riscv64, emptyRoot) = %q, want riscv64", got)
+	}
+
+	riscvRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(riscvRoot, "proc"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	rva23ISA := "processor : 0\nisa : rv64imafdcv_zicbom_zicboz_zicond_zihintntl_zihintpause_zimop_zfa_zfhmin_zcb_zcmop_zba_zbb_zbs_zvbb_zvfhmin_zvkt_zawrs\n"
+	if err := os.WriteFile(filepath.Join(riscvRoot, "proc/cpuinfo"), []byte(rva23ISA), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := SystemArchLabelFor("riscv64", riscvRoot); got != "riscv64/RVA23U64" {
+		t.Fatalf("SystemArchLabelFor(riscv64, rva23) = %q, want riscv64/RVA23U64", got)
+	}
+
+	// Verify Install screen renders architecture deterministically even without host block devices
+	m := krillModel{
+		defaults:     SystemDefaults{ProductName: "Debian GNU/Linux 13"},
+		arch:         "riscv64/RVA23U64",
+		state:        stateInstall,
+		installStep:  2,
+		installTotal: 10,
+		installMsg:   "Extracting SquashFS system",
+		percent:      0.2,
+	}
+	rendered := m.View()
+	for _, want := range []string{
+		"KRILL TUI SYSTEM INSTALLER (riscv64/RVA23U64)",
+		"Installing:",
+		"Debian GNU/Linux 13",
+		"Architecture:",
+		"riscv64/RVA23U64",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("expected %q in stateInstall view, got:\n%s", want, rendered)
+		}
 	}
 }

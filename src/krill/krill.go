@@ -236,8 +236,8 @@ func RunInstall(plan *InstallPlan, onProgress func(ProgressEvent)) error {
 	_ = sys.EternitDecontaminate(plan.TargetRoot)
 
 	c := &engineCtx{plan: plan, log: logFile}
-	c.logf("=== Starting Krill installation: mode=%s device=%s part=%s esp=%s fs=%s swap=%s live_mode=%s ===",
-		plan.Mode, plan.Device, plan.TargetPartition, plan.EspPartition, plan.FsType, plan.Swap, plan.LiveMeta.Mode)
+	c.logf("=== Starting Krill installation: arch=%s firmware=%s mode=%s device=%s part=%s esp=%s fs=%s swap=%s live_mode=%s ===",
+		SystemArchLabel(), FirmwareLabel(), plan.Mode, plan.Device, plan.TargetPartition, plan.EspPartition, plan.FsType, plan.Swap, plan.LiveMeta.Mode)
 
 	type stepDef struct {
 		name  string

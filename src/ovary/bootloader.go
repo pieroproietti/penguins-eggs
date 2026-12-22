@@ -270,6 +270,26 @@ func StageBootloaders(p BootMenuParams) (*StagedBootloaders, error) {
 	return res, nil
 }
 
+// BootPromptPrefix is the mandatory prefix displayed in UEFI (GRUB) and BIOS (ISOLINUX) ISO boot prompts.
+const BootPromptPrefix = "chick of "
+
+// FormatBootPrompt prepends the canonical "chick of " prefix to prettyName
+// (falling back to "Linux Live" when empty) without duplicating it if already present.
+func FormatBootPrompt(prettyName string) string {
+	name := strings.TrimSpace(prettyName)
+	if name == "" {
+		name = "Linux Live"
+	}
+	if strings.HasPrefix(strings.ToLower(name), BootPromptPrefix) {
+		rest := strings.TrimSpace(name[len(BootPromptPrefix):])
+		if rest == "" {
+			rest = "Linux Live"
+		}
+		return BootPromptPrefix + rest
+	}
+	return BootPromptPrefix + name
+}
+
 func writeBootMenus(p BootMenuParams, prettyName string) error {
 	if !IsValidIsoUUID(strings.TrimSpace(p.IsoUUID)) {
 		generated, err := GenerateIsoUUID()
@@ -284,6 +304,7 @@ func writeBootMenus(p BootMenuParams, prettyName string) error {
 		return err
 	}
 
+	bootPrompt := FormatBootPrompt(prettyName)
 	vmlinuzRel := fmt.Sprintf("/%s/vmlinuz", p.LiveDir)
 	initrdRel := fmt.Sprintf("/%s/%s", p.LiveDir, p.InitramfsName)
 	commonArgs := "audit=0 loglevel=3 systemd.show_status=auto udev.log_priority=3"
@@ -297,7 +318,7 @@ menuentry "%s (RAM mode)" {
     linux %s %s toram
     initrd %s
 }
-`, prettyName, vmlinuzRel, fullArgs, initrdRel)
+`, bootPrompt, vmlinuzRel, fullArgs, initrdRel)
 
 		isolinuxRam = fmt.Sprintf(`
 LABEL ram
@@ -305,7 +326,7 @@ LABEL ram
     LINUX %s
     APPEND %s toram
     INITRD %s
-`, prettyName, vmlinuzRel, fullArgs, initrdRel)
+`, bootPrompt, vmlinuzRel, fullArgs, initrdRel)
 	}
 
 	grubCfg := fmt.Sprintf(`set timeout=5
@@ -338,16 +359,18 @@ menuentry "%s (Live)" {
     linux %s %s
     initrd %s
 }
-%s`, p.IsoUUID, prettyName, vmlinuzRel, fullArgs, initrdRel, grubRam)
+%s`, p.IsoUUID, bootPrompt, vmlinuzRel, fullArgs, initrdRel, grubRam)
 
 	if err := os.WriteFile(filepath.Join(p.IsoDir, "boot/grub/grub.cfg"), []byte(grubCfg), 0644); err != nil {
 		return err
 	}
 
-	// ISOLINUX menu (uses vesamenu.c32 if copied, otherwise falls back to a compatible text prompt)
-	uiLine := ""
+	// ISOLINUX menu (uses vesamenu.c32/menu.c32 if copied, otherwise falls back to a text SAY prompt)
+	uiLine := fmt.Sprintf("SAY %s\n", bootPrompt)
 	if sys.RegularFileExists(filepath.Join(p.IsoDir, "isolinux/vesamenu.c32")) {
-		uiLine = "UI vesamenu.c32\nMENU TITLE penguins-eggs Live\n"
+		uiLine = fmt.Sprintf("UI vesamenu.c32\nMENU TITLE %s\n", bootPrompt)
+	} else if sys.RegularFileExists(filepath.Join(p.IsoDir, "isolinux/menu.c32")) {
+		uiLine = fmt.Sprintf("UI menu.c32\nMENU TITLE %s\n", bootPrompt)
 	}
 	isolinuxCfg := fmt.Sprintf(`%sTIMEOUT 50
 PROMPT 1
@@ -358,7 +381,7 @@ LABEL live
     LINUX %s
     APPEND %s
     INITRD %s
-%s`, uiLine, prettyName, vmlinuzRel, fullArgs, initrdRel, isolinuxRam)
+%s`, uiLine, bootPrompt, vmlinuzRel, fullArgs, initrdRel, isolinuxRam)
 
 	if err := os.WriteFile(filepath.Join(p.IsoDir, "isolinux/isolinux.cfg"), []byte(isolinuxCfg), 0644); err != nil {
 		return err

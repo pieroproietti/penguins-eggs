@@ -217,8 +217,10 @@ func RunKrillUnattended(opts KrillOptions) error {
 		return err
 	}
 
+	archLabel := SystemArchLabelFor(runtime.GOARCH, opts.RootDir)
 	fmt.Println("=== Krill Unattended Installer (penguins-eggs) ===")
-	fmt.Printf("System:       %s (%s)\n", defaults.ProductName, runtime.GOARCH)
+	fmt.Printf("System:       %s\n", defaults.ProductName)
+	fmt.Printf("Architecture: %s\n", archLabel)
 	fmt.Printf("Firmware:     %s (table: %s)\n", firmwareLabel(), plan.TableType)
 	fmt.Printf("Source:       %s (live mode: %s)\n", plan.UnpackSource, plan.LiveMeta.Mode)
 	fmt.Printf("Destination:  %s (ALL DATA WILL BE ERASED)\n", plan.Device)
@@ -315,6 +317,7 @@ type krillModel struct {
 	defaults   SystemDefaults
 	meta       LiveMetadata
 	squashPath string
+	arch       string
 	pkgMgr     string
 	initDrv    string
 
@@ -409,8 +412,8 @@ func RunKrillTUI(opts KrillOptions) error {
 		if fwErr := ValidateFirmwareForArch(runtime.GOARCH, IsUEFI()); fwErr != nil {
 			fmt.Printf("[dry-run] Firmware warning: %v\n", fwErr)
 		}
-		fmt.Printf("[dry-run] Krill TUI ready: target=%s fs=%s live_mode=%s squashfs=%s\n",
-			plan.Device, plan.FsType, plan.LiveMeta.Mode, plan.UnpackSource)
+		fmt.Printf("[dry-run] Krill TUI ready: arch=%s target=%s fs=%s live_mode=%s squashfs=%s\n",
+			m.archLabel(), plan.Device, plan.FsType, plan.LiveMeta.Mode, plan.UnpackSource)
 		return nil
 	}
 
@@ -611,6 +614,7 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 		defaults:       defaults,
 		meta:           meta,
 		squashPath:     squashPath,
+		arch:           SystemArchLabelFor(runtime.GOARCH, rootDir),
 		pkgMgr:         pkgMgrName,
 		initDrv:        initDrvName,
 		state:          stateWelcome,
@@ -1218,6 +1222,13 @@ func (m krillModel) buildPlan() (*InstallPlan, error) {
 
 // --- LIPGLOSS RENDERING (CLASSIC KRILL STYLE WITH ROUNDED BORDER) ---
 
+func (m krillModel) archLabel() string {
+	if strings.TrimSpace(m.arch) != "" {
+		return m.arch
+	}
+	return SystemArchLabelFor(runtime.GOARCH, m.opts.RootDir)
+}
+
 func (m krillModel) windowWidth() int {
 	w := m.termWidth - 2
 	if w < krillMinWindowWidth {
@@ -1227,7 +1238,7 @@ func (m krillModel) windowWidth() int {
 }
 
 func (m krillModel) View() string {
-	title := krillTitleStyle.Render("KRILL TUI SYSTEM INSTALLER")
+	title := krillTitleStyle.Render(fmt.Sprintf("KRILL TUI SYSTEM INSTALLER (%s)", m.archLabel()))
 
 	var inside string
 	switch m.state {
@@ -1399,7 +1410,7 @@ func (m krillModel) viewWelcome() string {
 		krillCyan.Render(m.defaults.ProductName),
 		krillGreen.Render(string(m.meta.Mode)),
 		krillCyan.Render(ver),
-		krillCyan.Render(runtime.GOARCH),
+		krillCyan.Render(m.archLabel()),
 		krillCyan.Render(firmwareLabel()),
 		DefaultTableType(),
 	)
@@ -1472,7 +1483,10 @@ func (m krillModel) viewDisk() string {
 	stepsView := m.renderSteps(4)
 
 	var rows []string
-	rows = append(rows, fmt.Sprintf("  Firmware: %s (partition table: %s)", krillCyan.Render(firmwareLabel()), krillCyan.Render(DefaultTableType())))
+	rows = append(rows, fmt.Sprintf("  Architecture: %s · Firmware: %s (partition table: %s)",
+		krillCyan.Render(m.archLabel()),
+		krillCyan.Render(firmwareLabel()),
+		krillCyan.Render(DefaultTableType())))
 	rows = append(rows, m.selectorRow(m.diskFocus == 0, len(m.storageModes), 22, "Installation mode", m.storageModes[m.storageModeIdx]))
 
 	if m.isEraseMode() {
@@ -1556,7 +1570,10 @@ func (m krillModel) viewSummary() string {
 	}
 	rootMask := maskPassword(rootVal)
 
-	row1 := fmt.Sprintf("Installing %s (%s)", krillGreen.Render(m.defaults.ProductName), krillCyan.Render(firmwareLabel()))
+	row1 := fmt.Sprintf("Installing %s · %s (%s)",
+		krillGreen.Render(m.defaults.ProductName),
+		krillCyan.Render(m.archLabel()),
+		krillCyan.Render(firmwareLabel()))
 	row2 := fmt.Sprintf("Account: user %s (pwd %s) · root (pwd %s) · hostname %s",
 		krillGreen.Render(login),
 		krillGreen.Render(userMask),
@@ -1624,7 +1641,13 @@ func (m krillModel) viewSummary() string {
 
 func (m krillModel) viewInstall() string {
 	stepsView := m.renderSteps(7)
-	header := fmt.Sprintf("Installing: %s\n", krillCyan.Render(m.defaults.ProductName))
+	header := fmt.Sprintf(
+		"Installing:   %s\nArchitecture: %s · Firmware: %s (%s)\n",
+		krillCyan.Render(m.defaults.ProductName),
+		krillCyan.Render(m.archLabel()),
+		krillCyan.Render(firmwareLabel()),
+		krillCyan.Render(DefaultTableType()),
+	)
 
 	spin := m.spinner.View()
 	stepMsg := krillCyan.Render(m.installMsg)

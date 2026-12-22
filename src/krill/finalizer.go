@@ -214,8 +214,8 @@ func FinalizeInstalledSystem(opts FinalizeOptions) error {
 		return err
 	}
 
-	fmt.Fprintf(out, "==> [penguins-eggs] Detect-first finalization in %s (distro=%s, pkg=%s, initramfs=%s, selinux=%s, uefi=%v, disk=%s)\n",
-		prof.TargetRoot, prof.DistroID, orUnknown(prof.PkgManagerName), orUnknown(prof.InitramfsDriverName), prof.SELinux.Summary(), prof.IsUEFI, orUnknown(prof.TargetDisk))
+	fmt.Fprintf(out, "==> [penguins-eggs] Detect-first finalization in %s (arch=%s, distro=%s, pkg=%s, initramfs=%s, selinux=%s, uefi=%v, disk=%s)\n",
+		prof.TargetRoot, SystemArchLabel(), prof.DistroID, orUnknown(prof.PkgManagerName), orUnknown(prof.InitramfsDriverName), prof.SELinux.Summary(), prof.IsUEFI, orUnknown(prof.TargetDisk))
 
 	if opts.DryRun {
 		fmt.Fprintln(out, "[dry-run] Target profile detected successfully. No changes made inside chroot.")

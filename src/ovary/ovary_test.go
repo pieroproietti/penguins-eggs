@@ -513,6 +513,60 @@ func TestWriteBootMenus(t *testing.T) {
 		strings.Contains(string(grubCfg), "--label") {
 		t.Errorf("invalid grub.cfg or still tied to label:\n%s", string(grubCfg))
 	}
+	for _, wantEntry := range []string{
+		`menuentry "chick of Debian GNU/Linux 13 (trixie) (Live)"`,
+		`menuentry "chick of Debian GNU/Linux 13 (trixie) (RAM mode)"`,
+	} {
+		if !strings.Contains(string(grubCfg), wantEntry) {
+			t.Errorf("UEFI grub.cfg missing %s:\n%s", wantEntry, string(grubCfg))
+		}
+	}
+
+	isolinuxTextCfg, _ := os.ReadFile(filepath.Join(isoDir, "isolinux/isolinux.cfg"))
+	for _, wantBIOS := range []string{
+		"SAY chick of Debian GNU/Linux 13 (trixie)",
+		"MENU LABEL chick of Debian GNU/Linux 13 (trixie) (Live)",
+		"MENU LABEL chick of Debian GNU/Linux 13 (trixie) (RAM mode)",
+	} {
+		if !strings.Contains(string(isolinuxTextCfg), wantBIOS) {
+			t.Errorf("BIOS isolinux.cfg (text fallback) missing %q:\n%s", wantBIOS, string(isolinuxTextCfg))
+		}
+	}
+
+	// Verify BIOS vesamenu.c32 mode also uses the "chick of " prefix on MENU TITLE and MENU LABELs,
+	// and FormatBootPrompt does not duplicate an existing "chick of " prefix.
+	if err := os.WriteFile(filepath.Join(isoDir, "isolinux/vesamenu.c32"), []byte("c32"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeBootMenus(BootMenuParams{
+		IsoDir:        isoDir,
+		IsoUUID:       isoUUID,
+		LiveDir:       "live",
+		InitramfsName: "initrd.img",
+		KernelArgs:    "boot=live components",
+		EnableRamMode: true,
+	}, "Chick of Arch Linux"); err != nil {
+		t.Fatalf("writeBootMenus (vesamenu + pre-prefixed) failed: %v", err)
+	}
+	isolinuxVesaCfg, _ := os.ReadFile(filepath.Join(isoDir, "isolinux/isolinux.cfg"))
+	for _, wantVesa := range []string{
+		"UI vesamenu.c32",
+		"MENU TITLE chick of Arch Linux",
+		"MENU LABEL chick of Arch Linux (Live)",
+		"MENU LABEL chick of Arch Linux (RAM mode)",
+	} {
+		if !strings.Contains(string(isolinuxVesaCfg), wantVesa) {
+			t.Errorf("BIOS isolinux.cfg (vesamenu) missing %q:\n%s", wantVesa, string(isolinuxVesaCfg))
+		}
+	}
+	if strings.Contains(strings.ToLower(string(isolinuxVesaCfg)), "chick of chick of") {
+		t.Errorf("duplicated 'chick of ' prefix in isolinux.cfg:\n%s", string(isolinuxVesaCfg))
+	}
+
+	if got := FormatBootPrompt(""); got != "chick of Linux Live" {
+		t.Errorf("FormatBootPrompt(\"\") = %q, want \"chick of Linux Live\"", got)
+	}
+
 	trampoline, _ := os.ReadFile(filepath.Join(isoDir, "EFI/BOOT/grub.cfg"))
 	if !strings.Contains(string(trampoline), wantSearch) ||
 		!strings.Contains(string(trampoline), "configfile ($root)/boot/grub/grub.cfg") ||
