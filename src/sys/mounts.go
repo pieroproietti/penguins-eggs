@@ -284,11 +284,30 @@ func ensureTypedMount(source, target, fstype string, flags uintptr, data string)
 	return syscall.Mount(source, target, fstype, flags, data)
 }
 
+// isEphemeralResolverFile reports whether name matches atomic temporary or backup
+// files created alongside resolv.conf by NetworkManager, systemd, or DHCP hooks
+// (for example "resolv.conf.8NDM03", ".resolv.conf.NetworkManager", ".#resolv.conf...").
+func isEphemeralResolverFile(name string) bool {
+	return strings.HasPrefix(name, "resolv.conf.") ||
+		strings.HasPrefix(name, ".resolv.conf.") ||
+		strings.HasPrefix(name, ".#resolv.conf") ||
+		name == "resolv.conf~"
+}
+
 // CopyTreePreserving recursively copies a directory while preserving symlinks, permissions, and uid/gid.
+// Ephemeral entries that vanish concurrently between directory listing and copy (os.ErrNotExist)
+// as well as transient resolver tempfiles (e.g. resolv.conf.XXXXXX) are skipped gracefully.
 func CopyTreePreserving(srcDir, dstDir string) error {
 	return filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
+			if path != srcDir && errors.Is(walkErr, os.ErrNotExist) {
+				fmt.Fprintf(os.Stderr, "[sys] copy: skipping vanished entry %s\n", path)
+				return nil
+			}
 			return walkErr
+		}
+		if d != nil && !d.IsDir() && isEphemeralResolverFile(d.Name()) {
+			return nil
 		}
 		rel, err := filepath.Rel(srcDir, path)
 		if err != nil {
@@ -302,76 +321,107 @@ func CopyTreePreserving(srcDir, dstDir string) error {
 			}
 			return filepath.SkipDir
 		}
-		return copyEntryPreserving(path, target)
+		vanished, err := copyEntryPreservingStatus(path, target)
+		if err != nil {
+			return err
+		}
+		if vanished && d != nil && d.IsDir() {
+			return filepath.SkipDir
+		}
+		return nil
 	})
 }
 
 func copyEntryPreserving(src, dst string) error {
-	info, err := os.Lstat(src)
-	if err != nil {
-		return err
-	}
+	_, err := copyEntryPreservingStatus(src, dst)
+	return err
+}
 
-	var uid, gid int = -1, -1
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		uid = int(st.Uid)
-		gid = int(st.Gid)
-	}
-
-	mode := info.Mode()
-	switch {
-	case mode&os.ModeSymlink != 0:
-		linkTarget, err := os.Readlink(src)
+func copyEntryPreservingStatus(src, dst string) (vanished bool, err error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		info, err := os.Lstat(src)
 		if err != nil {
-			return err
+			if errors.Is(err, os.ErrNotExist) {
+				fmt.Fprintf(os.Stderr, "[sys] copy: skipping vanished entry %s\n", src)
+				return true, nil
+			}
+			return false, err
 		}
-		_ = os.RemoveAll(dst)
-		if err := os.Symlink(linkTarget, dst); err != nil {
-			return err
-		}
-		if uid >= 0 {
-			_ = os.Lchown(dst, uid, gid)
-		}
-		return nil
 
-	case mode.IsDir():
-		if err := os.MkdirAll(dst, mode.Perm()); err != nil {
-			return err
+		var uid, gid int = -1, -1
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			uid = int(st.Uid)
+			gid = int(st.Gid)
 		}
-		_ = os.Chmod(dst, mode)
-		if uid >= 0 {
-			_ = os.Chown(dst, uid, gid)
-		}
-		return nil
 
-	case mode.IsRegular():
-		in, err := os.Open(src)
-		if err != nil {
-			return err
-		}
-		defer in.Close()
+		mode := info.Mode()
+		switch {
+		case mode&os.ModeSymlink != 0:
+			linkTarget, err := os.Readlink(src)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					fmt.Fprintf(os.Stderr, "[sys] copy: skipping vanished symlink %s\n", src)
+					return true, nil
+				}
+				// If src was atomically replaced by a regular file between Lstat and Readlink, retry once.
+				if attempt == 0 && errors.Is(err, syscall.EINVAL) {
+					continue
+				}
+				return false, err
+			}
+			_ = os.RemoveAll(dst)
+			if err := os.Symlink(linkTarget, dst); err != nil {
+				return false, err
+			}
+			if uid >= 0 {
+				_ = os.Lchown(dst, uid, gid)
+			}
+			return false, nil
 
-		out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode.Perm())
-		if err != nil {
-			return err
-		}
-		if _, err := io.Copy(out, in); err != nil {
-			out.Close()
-			return err
-		}
-		if err := out.Close(); err != nil {
-			return err
-		}
-		_ = os.Chmod(dst, mode)
-		if uid >= 0 {
-			_ = os.Chown(dst, uid, gid)
-		}
-		return nil
+		case mode.IsDir():
+			if err := os.MkdirAll(dst, mode.Perm()); err != nil {
+				return false, err
+			}
+			_ = os.Chmod(dst, mode)
+			if uid >= 0 {
+				_ = os.Chown(dst, uid, gid)
+			}
+			return false, nil
 
-	default:
-		// Ignore sockets, FIFOs, or device nodes that might exist under /etc
-		return nil
+		case mode.IsRegular():
+			in, err := os.Open(src)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					fmt.Fprintf(os.Stderr, "[sys] copy: skipping vanished file %s\n", src)
+					return true, nil
+				}
+				return false, err
+			}
+			defer in.Close()
+
+			out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode.Perm())
+			if err != nil {
+				return false, err
+			}
+			if _, err := io.Copy(out, in); err != nil {
+				out.Close()
+				return false, err
+			}
+			if err := out.Close(); err != nil {
+				return false, err
+			}
+			_ = os.Chmod(dst, mode)
+			if uid >= 0 {
+				_ = os.Chown(dst, uid, gid)
+			}
+			return false, nil
+
+		default:
+			// Ignore sockets, FIFOs, or device nodes that might exist under /etc
+			return false, nil
+		}
 	}
+	return false, nil
 }
 
 var (

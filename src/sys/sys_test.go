@@ -3,10 +3,13 @@ package sys
 import (
 	"bytes"
 	"compress/gzip"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -148,6 +151,123 @@ func TestCopyTreePreservingSymlinks(t *testing.T) {
 	}
 	if linkTarget != "../usr/share/zoneinfo/UTC" {
 		t.Errorf("symlink target = %q, expected %q", linkTarget, "../usr/share/zoneinfo/UTC")
+	}
+}
+
+func TestCopyTreePreservingEphemeralAndMissingFiles(t *testing.T) {
+	base := t.TempDir()
+	src := filepath.Join(base, "etc")
+	dst := filepath.Join(base, "dst-etc")
+
+	if err := os.MkdirAll(filepath.Join(src, "resolvconf", "resolv.conf.d"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// Legitimate files and directories that must be copied
+	mustKeep := map[string]string{
+		"hostname":                      "openeuler\n",
+		"resolv.conf":                   "nameserver 1.1.1.1\n",
+		"resolvconf.conf":               "name_servers=127.0.0.1\n",
+		"resolvconf/resolv.conf.d/head": "# static header\n",
+	}
+	for rel, content := range mustKeep {
+		if err := os.WriteFile(filepath.Join(src, rel), []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Ephemeral resolver tempfiles that must be explicitly skipped
+	ephemeral := []string{
+		"resolv.conf.8NDM03",
+		"resolv.conf.dhclient-new.4242",
+		".resolv.conf.NetworkManager",
+		".#resolv.conf0123456789abcdef",
+		"resolv.conf~",
+	}
+	for _, name := range ephemeral {
+		if err := os.WriteFile(filepath.Join(src, name), []byte("transient\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := CopyTreePreserving(src, dst); err != nil {
+		t.Fatalf("CopyTreePreserving failed: %v", err)
+	}
+
+	for rel, want := range mustKeep {
+		got, err := os.ReadFile(filepath.Join(dst, rel))
+		if err != nil {
+			t.Fatalf("expected %s to be copied, got error: %v", rel, err)
+		}
+		if string(got) != want {
+			t.Errorf("copied %s = %q, want %q", rel, string(got), want)
+		}
+	}
+	for _, name := range ephemeral {
+		if _, err := os.Lstat(filepath.Join(dst, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("ephemeral resolver file %q should have been excluded, got err=%v", name, err)
+		}
+	}
+
+	// Vanished single entry (ENOENT on Lstat) must be skipped without error
+	vanishedDst := filepath.Join(base, "vanished-out")
+	if err := copyEntryPreserving(filepath.Join(src, "resolv.conf.VANISHED"), vanishedDst); err != nil {
+		t.Fatalf("copyEntryPreserving on vanished source returned unexpected error: %v", err)
+	}
+	if _, err := os.Lstat(vanishedDst); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("vanished entry should not create destination file, got err=%v", err)
+	}
+
+	// Non-existent root srcDir itself must still return os.ErrNotExist
+	if err := CopyTreePreserving(filepath.Join(base, "no-such-root"), filepath.Join(base, "out")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("CopyTreePreserving on missing root dir = %v, want os.ErrNotExist", err)
+	}
+
+	// Concurrent atomic file/symlink/directory churn simulating NetworkManager / daemon activity in /etc
+	stopCh := make(chan struct{})
+	var wg sync.WaitGroup
+	for worker := 0; worker < 3; worker++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; ; i++ {
+				select {
+				case <-stopCh:
+					return
+				default:
+				}
+				tmpFile := filepath.Join(src, fmt.Sprintf("atomic-%d-%d.tmp", id, i%8))
+				finalFile := filepath.Join(src, fmt.Sprintf("state-%d.conf", id))
+				_ = os.WriteFile(tmpFile, []byte("transient-data\n"), 0644)
+				if i%2 == 0 {
+					_ = os.Rename(tmpFile, finalFile)
+					_ = os.Remove(finalFile)
+				} else {
+					_ = os.Remove(tmpFile)
+				}
+				tmpLink := filepath.Join(src, fmt.Sprintf("link-%d-%d.tmp", id, i%8))
+				_ = os.Symlink("/run/NetworkManager/resolv.conf", tmpLink)
+				_ = os.Remove(tmpLink)
+			}
+		}(worker)
+	}
+
+	var copyErr error
+	for iter := 0; iter < 30; iter++ {
+		iterDst := filepath.Join(base, fmt.Sprintf("race-dst-%d", iter))
+		if err := CopyTreePreserving(src, iterDst); err != nil {
+			copyErr = err
+			break
+		}
+		if got, err := os.ReadFile(filepath.Join(iterDst, "hostname")); err != nil || string(got) != "openeuler\n" {
+			copyErr = fmt.Errorf("iter %d missing/corrupt hostname: %q (%v)", iter, string(got), err)
+			break
+		}
+	}
+	close(stopCh)
+	wg.Wait()
+
+	if copyErr != nil {
+		t.Fatalf("CopyTreePreserving failed under concurrent ephemeral file churn: %v", copyErr)
 	}
 }
 
