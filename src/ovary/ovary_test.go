@@ -1025,3 +1025,75 @@ func TestWriteSquashfsExcludeFileOmitsStaleSELinuxRelabelMarkers(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigureStandardLiveUserScrubsGroupsAndValidatesInput(t *testing.T) {
+	root := t.TempDir()
+	writeFakeFiles(t, root, map[string]string{
+		"bin/bash": "!/bin/sh\n",
+		"etc/passwd": strings.Join([]string{
+			"root:x:0:0:root:/root:/bin/bash",
+			"artisan:x:1000:1000:Artisan:/home/artisan:/bin/bash",
+			"alice:x:1001:1001:Alice:/home/alice:/bin/bash",
+		}, "\n") + "\n",
+		"etc/shadow": strings.Join([]string{
+			"root:*:19000:0:99999:7:::",
+			"artisan:$6$saltsalt$hash:19000:0:99999:7:::",
+			"alice:$6$saltsalt$hash2:19000:0:99999:7:::",
+		}, "\n") + "\n",
+		"etc/group": strings.Join([]string{
+			"root:x:0:root",
+			"wheel:x:10:root,artisan,alice",
+			"docker:x:995:artisan",
+			"artisan:x:1000:",
+			"alice:x:1001:",
+		}, "\n") + "\n",
+		"etc/gshadow": strings.Join([]string{
+			"root:*::root",
+			"wheel:!::root,artisan,alice",
+			"docker:!:artisan:artisan,alice",
+			"artisan:!::",
+			"alice:!::",
+		}, "\n") + "\n",
+	})
+
+	// 1. Invalid usernames must fail before touching account files
+	for _, bad := range []string{"../root", "root", "nobody", "BadUser", "a:b", "-live"} {
+		if err := ConfigureStandardLiveUser(root, LiveUserOptions{Username: bad, Password: "secret"}); err == nil {
+			t.Fatalf("ConfigureStandardLiveUser(%q) should have failed", bad)
+		}
+	}
+
+	// 2. Valid username + $-prefixed plaintext password must scrub removed users from group/gshadow and hash password
+	if err := ConfigureStandardLiveUser(root, LiveUserOptions{Username: "live", Password: "$uperSecret!"}); err != nil {
+		t.Fatalf("ConfigureStandardLiveUser: %v", err)
+	}
+
+	groupRaw, err := os.ReadFile(filepath.Join(root, "etc/group"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	groupText := string(groupRaw)
+	if strings.Contains(groupText, "artisan") || strings.Contains(groupText, "alice") {
+		t.Fatalf("removed host users leaked into /etc/group:\n%s", groupText)
+	}
+	if !strings.Contains(groupText, "wheel:x:10:root,live\n") || !strings.Contains(groupText, "docker:x:995:\n") {
+		t.Fatalf("unexpected /etc/group member lists:\n%s", groupText)
+	}
+
+	gshadowRaw, err := os.ReadFile(filepath.Join(root, "etc/gshadow"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gshadowText := string(gshadowRaw)
+	if strings.Contains(gshadowText, "artisan") || strings.Contains(gshadowText, "alice") {
+		t.Fatalf("removed host users leaked into /etc/gshadow:\n%s", gshadowText)
+	}
+
+	shadowRaw, err := os.ReadFile(filepath.Join(root, "etc/shadow"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(shadowRaw), "$uperSecret!") || !strings.Contains(string(shadowRaw), "live:$6$") {
+		t.Fatalf("$-prefixed password was not SHA-512 hashed in /etc/shadow:\n%s", string(shadowRaw))
+	}
+}

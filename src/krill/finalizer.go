@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 
 	"penguins-eggs/src/detect"
 	"penguins-eggs/src/sys"
@@ -52,6 +53,14 @@ type efiArchSpec struct {
 	ShimBin    string
 }
 
+func isUnsafeResolvedTargetRoot(clean string) bool {
+	switch clean {
+	case "/", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/proc", "/root", "/run", "/sbin", "/sys", "/tmp", "/usr", "/var":
+		return true
+	}
+	return false
+}
+
 // ResolveTargetRoot locates the mount point of the installed system:
 //  1. explicit path (ignoring empty or the Calamares placeholder "@@ROOT@@");
 //  2. $ROOT environment variable set by Calamares;
@@ -72,11 +81,12 @@ func ResolveTargetRoot(explicit string) (string, error) {
 		if raw, err := os.ReadFile("/proc/mounts"); err == nil {
 			for _, ln := range strings.Split(string(raw), "\n") {
 				fields := strings.Fields(ln)
-				if len(fields) >= 3 && fields[2] == "proc" &&
-					strings.HasPrefix(fields[1], "/tmp/calamares-root-") &&
-					strings.HasSuffix(fields[1], "/proc") {
-					cand = strings.TrimSuffix(fields[1], "/proc")
-					break
+				if len(fields) >= 3 && fields[2] == "proc" {
+					mp := unescapeOctalProcPath(fields[1])
+					if strings.HasPrefix(mp, "/tmp/calamares-root-") && strings.HasSuffix(mp, "/proc") {
+						cand = strings.TrimSuffix(mp, "/proc")
+						break
+					}
 				}
 			}
 		}
@@ -85,8 +95,16 @@ func ResolveTargetRoot(explicit string) (string, error) {
 		matches, _ := filepath.Glob("/tmp/calamares-root-*")
 		sort.Strings(matches)
 		for _, m := range matches {
-			if st, err := os.Stat(m); err == nil && st.IsDir() {
-				cand = m
+			resolved, err := filepath.EvalSymlinks(m)
+			if err != nil {
+				continue
+			}
+			realClean := filepath.Clean(resolved)
+			if isUnsafeResolvedTargetRoot(realClean) {
+				continue
+			}
+			if st, err := os.Stat(realClean); err == nil && st.IsDir() {
+				cand = realClean
 				break
 			}
 		}
@@ -99,11 +117,19 @@ func ResolveTargetRoot(explicit string) (string, error) {
 	if clean == "/" {
 		return "", fmt.Errorf("refusing --finalize on '/' to protect the host system")
 	}
-	st, err := os.Stat(clean)
-	if err != nil || !st.IsDir() {
+	resolved, err := filepath.EvalSymlinks(clean)
+	if err != nil {
 		return "", fmt.Errorf("invalid or nonexistent target root: %s", clean)
 	}
-	return clean, nil
+	realClean := filepath.Clean(resolved)
+	if isUnsafeResolvedTargetRoot(realClean) {
+		return "", fmt.Errorf("refusing --finalize on %q (resolved from %q) to protect the host system", realClean, clean)
+	}
+	st, err := os.Stat(realClean)
+	if err != nil || !st.IsDir() {
+		return "", fmt.Errorf("invalid or nonexistent target root: %s", realClean)
+	}
+	return realClean, nil
 }
 
 // DetectInstalledTarget inspects the freshly extracted target filesystem applying
@@ -1793,6 +1819,8 @@ func installUEFIBootloader(prof *TargetProfile, out io.Writer) error {
 	grubCfgDest := "/boot/grub/grub.cfg"
 	if !hasTargetBin(root, "grub-install") && hasTargetBin(root, "grub2-install") {
 		grubInstall = "grub2-install"
+	}
+	if (!hasTargetBin(root, "grub-mkconfig") && hasTargetBin(root, "grub2-mkconfig")) || grubInstall == "grub2-install" {
 		grubMkconfig = "grub2-mkconfig"
 		grubCfgDest = "/boot/grub2/grub.cfg"
 	}
@@ -1886,7 +1914,16 @@ func installUEFIBootloader(prof *TargetProfile, out io.Writer) error {
 	if err := chrootExec(root, out, grubMkconfig, "-o", grubCfgDest); err != nil {
 		return err
 	}
-	if prof.PkgManagerName == "dnf" || prof.PkgManagerName == "zypper" {
+	if prof.PkgManagerName == "dnf" {
+		// Fedora 34+ / RHEL 9+ keeps the real GRUB config in /boot/grub2/grub.cfg while
+		// /boot/efi/EFI/<id>/grub.cfg is a 4-line forwarding stub. Never overwrite the stub
+		// with a static grub2-mkconfig output; ensure the stub points to the target UUID.
+		ensureDnfESPStubGrubCfg(prof, espIDDir)
+		if pathExists(filepath.Join(espIDDir, "grub.cfg")) && pathExists(espBootDir) {
+			_ = sys.CopyFileStreaming(filepath.Join(espIDDir, "grub.cfg"), filepath.Join(espBootDir, "grub.cfg"))
+		}
+		mirrorVendorESPGrubCfg(root, espIDDir, prof.DistroID, arch)
+	} else if prof.PkgManagerName == "zypper" {
 		_ = os.MkdirAll(espIDDir, 0755)
 		_ = chrootExec(root, out, grubMkconfig, "-o", fmt.Sprintf("/boot/efi/EFI/%s/grub.cfg", prof.DistroID))
 		if pathExists(filepath.Join(espIDDir, "grub.cfg")) && pathExists(espBootDir) {
@@ -1895,6 +1932,81 @@ func installUEFIBootloader(prof *TargetProfile, out io.Writer) error {
 		mirrorVendorESPGrubCfg(root, espIDDir, prof.DistroID, arch)
 	}
 	return nil
+}
+
+func resolveDnfGrub2UUIDAndPrefix(prof *TargetProfile) (uuid string, prefix string) {
+	fstabPath := filepath.Join(prof.TargetRoot, "etc/fstab")
+	if raw, err := os.ReadFile(fstabPath); err == nil {
+		for _, ln := range strings.Split(string(raw), "\n") {
+			trimmed := strings.TrimSpace(ln)
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			fields := strings.Fields(trimmed)
+			if len(fields) >= 2 && fields[1] == "/boot" && strings.HasPrefix(fields[0], "UUID=") {
+				return strings.TrimPrefix(fields[0], "UUID="), "($dev)/grub2"
+			}
+		}
+	}
+	if strings.HasPrefix(prof.RootDeviceSpec, "UUID=") {
+		rootUUID := strings.TrimPrefix(prof.RootDeviceSpec, "UUID=")
+		if prof.RootFsType == "btrfs" {
+			return rootUUID, "($dev)/@/boot/grub2"
+		}
+		return rootUUID, "($dev)/boot/grub2"
+	}
+	return "", ""
+}
+
+func isGrubForwardingStub(content string) bool {
+	return strings.Contains(content, "configfile ") && !strings.Contains(content, "menuentry ")
+}
+
+func ensureDnfESPStubGrubCfg(prof *TargetProfile, espIDDir string) {
+	if prof == nil || espIDDir == "" {
+		return
+	}
+	stubPath := filepath.Join(espIDDir, "grub.cfg")
+	uuid, prefix := resolveDnfGrub2UUIDAndPrefix(prof)
+
+	if raw, err := os.ReadFile(stubPath); err == nil {
+		content := string(raw)
+		if !isGrubForwardingStub(content) {
+			return
+		}
+		if uuid == "" {
+			return
+		}
+		lines := strings.Split(content, "\n")
+		changed := false
+		for i, ln := range lines {
+			trimmed := strings.TrimSpace(ln)
+			if strings.HasPrefix(trimmed, "search ") && strings.Contains(trimmed, "--fs-uuid") && strings.Contains(trimmed, "--set=dev") {
+				newLine := "search --no-floppy --fs-uuid --set=dev " + uuid
+				if lines[i] != newLine {
+					lines[i] = newLine
+					changed = true
+				}
+			} else if prefix != "" && strings.HasPrefix(trimmed, "set prefix=") {
+				newLine := "set prefix=" + prefix
+				if lines[i] != newLine {
+					lines[i] = newLine
+					changed = true
+				}
+			}
+		}
+		if changed {
+			_ = os.WriteFile(stubPath, []byte(strings.Join(lines, "\n")), 0644)
+		}
+		return
+	}
+
+	if uuid == "" || prefix == "" {
+		return
+	}
+	_ = os.MkdirAll(espIDDir, 0755)
+	stub := fmt.Sprintf("search --no-floppy --fs-uuid --set=dev %s\nset prefix=%s\nexport $prefix\nconfigfile $prefix/grub.cfg\n", uuid, prefix)
+	_ = os.WriteFile(stubPath, []byte(stub), 0644)
 }
 
 func populateFallbackESPBoot(espIDDir, espBootDir string, arch efiArchSpec) {
@@ -2247,8 +2359,11 @@ func isCanonicalUUID(s string) bool {
 
 func installSystemdBootUEFI(prof *TargetProfile, out io.Writer) error {
 	root := prof.TargetRoot
-	if err := chrootRun(root, out, "bootctl", "install", "--esp-path=/boot/efi"); err != nil {
-		return err
+	if err := chrootExec(root, out, "bootctl", "install", "--esp-path=/boot/efi"); err != nil {
+		// Retry without NVRAM variable writes on firmware lacking runtime SetVariable (QEMU/U-Boot)
+		if noVarErr := chrootExec(root, out, "bootctl", "install", "--esp-path=/boot/efi", "--no-variables"); noVarErr != nil {
+			return fmt.Errorf("bootctl install failed (standard: %v; --no-variables fallback: %w)", err, noVarErr)
+		}
 	}
 
 	entriesDir := filepath.Join(root, "boot/efi/loader/entries")
@@ -2256,52 +2371,155 @@ func installSystemdBootUEFI(prof *TargetProfile, out io.Writer) error {
 		return err
 	}
 
-	rootFlags := ""
-	if prof.RootFsType == "btrfs" {
-		rootFlags = " rootflags=subvol=@"
-	}
+	optionsLine := resolveSystemdBootOptions(prof)
 
-	ucodeLine := ""
+	var ucodeLines strings.Builder
 	for _, uc := range []string{"amd-ucode.img", "intel-ucode.img"} {
 		src := filepath.Join(root, "boot", uc)
 		if pathExists(src) {
-			_ = sys.CopyFileStreaming(src, filepath.Join(root, "boot/efi", uc))
-			ucodeLine = "initrd  /" + uc + "\n"
+			if err := sys.CopyFileStreaming(src, filepath.Join(root, "boot/efi", uc)); err != nil {
+				return fmt.Errorf("copy %s to ESP: %w", uc, err)
+			}
+			ucodeLines.WriteString("initrd  /" + uc + "\n")
 		}
 	}
 
-	bootEntries, _ := os.ReadDir(filepath.Join(root, "boot"))
-	defaultEntry := ""
-	for _, e := range bootEntries {
-		if e.IsDir() || !strings.HasPrefix(e.Name(), "vmlinuz-") {
-			continue
-		}
-		kf := e.Name()
-		suffix := strings.TrimPrefix(kf, "vmlinuz-")
-		initName := "initramfs-" + suffix + ".img"
+	bootEntries, err := os.ReadDir(filepath.Join(root, "boot"))
+	if err != nil {
+		return fmt.Errorf("read /boot for systemd-boot entries: %w", err)
+	}
 
-		_ = sys.CopyFileStreaming(filepath.Join(root, "boot", kf), filepath.Join(root, "boot/efi", kf))
-		if pathExists(filepath.Join(root, "boot", initName)) {
-			_ = sys.CopyFileStreaming(filepath.Join(root, "boot", initName), filepath.Join(root, "boot/efi", initName))
+	var kernelFiles []string
+	for _, e := range bootEntries {
+		if !e.IsDir() && strings.HasPrefix(e.Name(), "vmlinuz-") {
+			kernelFiles = append(kernelFiles, e.Name())
+		}
+	}
+	if len(kernelFiles) == 0 {
+		return fmt.Errorf("no vmlinuz-* kernel image found in %s/boot", root)
+	}
+	// Order newest kernel first so defaultEntry selects the latest version
+	sort.Slice(kernelFiles, func(i, j int) bool {
+		return sys.CompareKernelVersions(kernelFiles[i], kernelFiles[j]) > 0
+	})
+
+	defaultEntry := ""
+	for _, kf := range kernelFiles {
+		suffix := strings.TrimPrefix(kf, "vmlinuz-")
+		if err := sys.CopyFileStreaming(filepath.Join(root, "boot", kf), filepath.Join(root, "boot/efi", kf)); err != nil {
+			return fmt.Errorf("copy kernel %s to ESP: %w", kf, err)
+		}
+
+		initName := ""
+		for _, cand := range []string{"initramfs-" + suffix + ".img", "initrd.img-" + suffix, "initrd-" + suffix} {
+			if pathExists(filepath.Join(root, "boot", cand)) {
+				initName = cand
+				break
+			}
+		}
+		initrdLine := ""
+		if initName != "" {
+			if err := sys.CopyFileStreaming(filepath.Join(root, "boot", initName), filepath.Join(root, "boot/efi", initName)); err != nil {
+				return fmt.Errorf("copy initramfs %s to ESP: %w", initName, err)
+			}
+			initrdLine = "initrd  /" + initName + "\n"
 		}
 
 		entryFile := fmt.Sprintf("%s-%s.conf", prof.DistroID, suffix)
 		if defaultEntry == "" {
 			defaultEntry = entryFile
 		}
-		entryBody := fmt.Sprintf("title   %s (%s)\nlinux   /%s\n%sinitrd  /%s\noptions root=%s rw%s\n",
-			prof.PrettyName, suffix, kf, ucodeLine, initName, prof.RootDeviceSpec, rootFlags)
+		entryBody := fmt.Sprintf("title   %s (%s)\nlinux   /%s\n%s%soptions %s\n",
+			prof.PrettyName, suffix, kf, ucodeLines.String(), initrdLine, optionsLine)
 		if err := os.WriteFile(filepath.Join(entriesDir, entryFile), []byte(entryBody), 0644); err != nil {
 			return err
 		}
 	}
 
 	loaderConf := filepath.Join(root, "boot/efi/loader/loader.conf")
-	if defaultEntry != "" && !pathExists(loaderConf) {
-		body := fmt.Sprintf("default %s\ntimeout 5\nconsole-mode max\neditor yes\n", defaultEntry)
-		_ = os.WriteFile(loaderConf, []byte(body), 0644)
+	if defaultEntry != "" {
+		if err := upsertSystemdBootLoaderConf(loaderConf, defaultEntry); err != nil {
+			return fmt.Errorf("write %s: %w", loaderConf, err)
+		}
 	}
 	return nil
+}
+
+func resolveSystemdBootOptions(prof *TargetProfile) string {
+	cmdlinePath := filepath.Join(prof.TargetRoot, "etc/kernel/cmdline")
+	if raw, err := os.ReadFile(cmdlinePath); err == nil {
+		aligned := rewriteTargetKernelCmdline(
+			string(raw),
+			prof.RootDeviceSpec,
+			prof.RootFsType,
+			prof.SwapUUID,
+			hasActiveTargetCrypttab(prof.TargetRoot),
+		)
+		var tokens []string
+		for _, ln := range strings.Split(aligned, "\n") {
+			trimmed := strings.TrimSpace(ln)
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			tokens = append(tokens, strings.Fields(trimmed)...)
+		}
+		if len(tokens) > 0 {
+			return strings.Join(tokens, " ")
+		}
+	}
+
+	rootFlags := ""
+	if prof.RootFsType == "btrfs" {
+		rootFlags = " rootflags=subvol=@"
+	}
+	if prof.SwapUUID != "" {
+		rootFlags += " resume=UUID=" + prof.SwapUUID
+	}
+	return fmt.Sprintf("root=%s rw%s", prof.RootDeviceSpec, rootFlags)
+}
+
+func upsertSystemdBootLoaderConf(loaderConfPath, defaultEntry string) error {
+	if err := os.MkdirAll(filepath.Dir(loaderConfPath), 0755); err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(loaderConfPath)
+	if err != nil {
+		body := fmt.Sprintf("default %s\ntimeout 5\nconsole-mode max\neditor yes\n", defaultEntry)
+		return os.WriteFile(loaderConfPath, []byte(body), 0644)
+	}
+
+	lines := strings.Split(string(raw), "\n")
+	replacedDefault := false
+	hasTimeout := false
+	for i, ln := range lines {
+		trimmed := strings.TrimSpace(ln)
+		if strings.HasPrefix(trimmed, "#") || trimmed == "" {
+			continue
+		}
+		fields := strings.Fields(trimmed)
+		if len(fields) == 0 {
+			continue
+		}
+		switch fields[0] {
+		case "default":
+			lines[i] = "default " + defaultEntry
+			replacedDefault = true
+		case "timeout":
+			hasTimeout = true
+		}
+	}
+
+	// Trim trailing empty line before appending missing directives
+	for len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if !replacedDefault {
+		lines = append([]string{"default " + defaultEntry}, lines...)
+	}
+	if !hasTimeout {
+		lines = append(lines, "timeout 5")
+	}
+	return os.WriteFile(loaderConfPath, []byte(strings.Join(lines, "\n")+"\n"), 0644)
 }
 
 func installBIOSBootloader(prof *TargetProfile, out io.Writer) error {
@@ -2316,6 +2534,8 @@ func installBIOSBootloader(prof *TargetProfile, out io.Writer) error {
 	grubCfgDest := "/boot/grub/grub.cfg"
 	if !hasTargetBin(root, "grub-install") && hasTargetBin(root, "grub2-install") {
 		grubInstall = "grub2-install"
+	}
+	if (!hasTargetBin(root, "grub-mkconfig") && hasTargetBin(root, "grub2-mkconfig")) || grubInstall == "grub2-install" {
 		grubMkconfig = "grub2-mkconfig"
 		grubCfgDest = "/boot/grub2/grub.cfg"
 	}
@@ -2332,43 +2552,19 @@ func installBIOSBootloader(prof *TargetProfile, out io.Writer) error {
 // --- CHROOT, MOUNT, AND DISK DETECTION HELPERS ---
 
 func ensureTargetVirtualMounts(targetRoot string, out io.Writer) error {
-	type vMount struct {
-		args     []string
-		dir      string
-		optional bool
-	}
-	vms := []vMount{
-		{[]string{"-t", "proc", "proc"}, filepath.Join(targetRoot, "proc"), false},
-		{[]string{"-t", "sysfs", "sys"}, filepath.Join(targetRoot, "sys"), false},
-		{[]string{"--bind", "/dev"}, filepath.Join(targetRoot, "dev"), false},
-		{[]string{"-t", "devpts", "devpts"}, filepath.Join(targetRoot, "dev/pts"), false},
-		{[]string{"-t", "tmpfs", "tmpfs"}, filepath.Join(targetRoot, "run"), false},
-	}
-	if pathExists("/run/udev") {
-		vms = append(vms, vMount{[]string{"--bind", "/run/udev"}, filepath.Join(targetRoot, "run/udev"), true})
-	}
-	if pathExists("/sys/firmware/efi/efivars") {
-		vms = append(vms, vMount{[]string{"-t", "efivarfs", "efivarfs"}, filepath.Join(targetRoot, "sys/firmware/efi/efivars"), true})
-	}
-
-	for _, vm := range vms {
-		if isMountedPoint(vm.dir) {
-			continue
-		}
-		if err := os.MkdirAll(vm.dir, 0755); err != nil {
-			if vm.optional {
-				continue
+	return setupTargetVirtualMounts(
+		targetRoot,
+		func(args ...string) error { return hostRun(out, "mount", args...) },
+		func(dir string) error { return syscall.Mount("", dir, "", uintptr(syscall.MS_SLAVE|syscall.MS_REC), "") },
+		func(src, dir string) error {
+			return syscall.Mount(src, dir, "", uintptr(syscall.MS_REMOUNT|syscall.MS_BIND|syscall.MS_RDONLY), "")
+		},
+		func(format string, a ...any) {
+			if out != nil {
+				fmt.Fprintf(out, format+"\n", a...)
 			}
-			return err
-		}
-		if err := hostRun(out, "mount", append(vm.args, vm.dir)...); err != nil {
-			if vm.optional {
-				continue
-			}
-			return err
-		}
-	}
-	return nil
+		},
+	)
 }
 
 func restoreShadowedDnfEFI(targetRoot string, out io.Writer) {

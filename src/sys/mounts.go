@@ -98,7 +98,7 @@ func BootstrapLiveRoot(opts BootstrapOptions) (liveRoot string, err error) {
 		}
 	}
 
-	// 3. Usrmerge symlinks or system bind mounts
+	// 3. Usrmerge symlinks or isolated read-only slave bind mounts
 	for _, entry := range []string{"bin", "sbin", "lib", "lib64", "opt", "root", "srv"} {
 		src := filepath.Join("/", entry)
 		dst := filepath.Join(liveRoot, entry)
@@ -117,10 +117,7 @@ func BootstrapLiveRoot(opts BootstrapOptions) (liveRoot string, err error) {
 				return "", fmt.Errorf("symlink %s -> %s: %w", dst, target, err)
 			}
 		} else if info.IsDir() {
-			if err := os.MkdirAll(dst, 0755); err != nil {
-				return "", err
-			}
-			if err := ensureBindMount(src, dst); err != nil {
+			if err := ensureReadOnlySlaveBindMount(src, dst); err != nil {
 				return "", fmt.Errorf("bind-mount %s: %w", src, err)
 			}
 		}
@@ -130,23 +127,8 @@ func BootstrapLiveRoot(opts BootstrapOptions) (liveRoot string, err error) {
 	//    Prevents mount bombs when WorkDir itself resides under /home (e.g., /home/eggs).
 	if opts.Mode == ModeClone || opts.Mode == ModeCrypted {
 		homeDst := filepath.Join(liveRoot, "home")
-		if err := os.MkdirAll(homeDst, 0755); err != nil {
-			return "", err
-		}
-		mounted, err := IsMountPoint(homeDst)
-		if err != nil {
-			return "", err
-		}
-		if !mounted {
-			if err := syscall.Mount("/home", homeDst, "", syscall.MS_BIND, ""); err != nil {
-				return "", fmt.Errorf("bind /home: %w", err)
-			}
-			if err := syscall.Mount("", homeDst, "", syscall.MS_SLAVE, ""); err != nil {
-				return "", fmt.Errorf("make-slave /home: %w", err)
-			}
-			if err := syscall.Mount("/home", homeDst, "", uintptr(syscall.MS_REMOUNT|syscall.MS_BIND|syscall.MS_RDONLY), ""); err != nil {
-				return "", fmt.Errorf("remount ro /home: %w", err)
-			}
+		if err := ensureReadOnlySlaveBindMount("/home", homeDst); err != nil {
+			return "", fmt.Errorf("bind /home: %w", err)
 		}
 	}
 
@@ -162,7 +144,7 @@ func BootstrapLiveRoot(opts BootstrapOptions) (liveRoot string, err error) {
 				return "", err
 			}
 		}
-		if err := ensureBindMount(filepath.Join("/", ovl), lower); err != nil {
+		if err := ensureReadOnlySlaveBindMount(filepath.Join("/", ovl), lower); err != nil {
 			return "", fmt.Errorf("bind lowerdir %s: %w", ovl, err)
 		}
 		mounted, err := IsMountPoint(merged)
@@ -170,7 +152,12 @@ func BootstrapLiveRoot(opts BootstrapOptions) (liveRoot string, err error) {
 			return "", err
 		}
 		if !mounted {
-			ovlOpts := fmt.Sprintf("lowerdir=%s,upperdir=%s,workdir=%s", lower, upper, work)
+			ovlOpts := fmt.Sprintf(
+				"lowerdir=%s,upperdir=%s,workdir=%s",
+				EscapeOverlayOptionPath(lower),
+				EscapeOverlayOptionPath(upper),
+				EscapeOverlayOptionPath(work),
+			)
 			if err := syscall.Mount("overlay", merged, "overlay", 0, ovlOpts); err != nil {
 				return "", fmt.Errorf("overlayfs %s: %w", merged, err)
 			}
@@ -184,11 +171,16 @@ func BootstrapLiveRoot(opts BootstrapOptions) (liveRoot string, err error) {
 	if err := ensureTypedMount("sys", filepath.Join(liveRoot, "sys"), "sysfs", 0, ""); err != nil {
 		return "", err
 	}
-	if err := ensureDirAndBind("/dev", filepath.Join(liveRoot, "dev")); err != nil {
-		return "", err
+	if err := ensureRecursiveSlaveBindMount("/dev", filepath.Join(liveRoot, "dev")); err != nil {
+		return "", fmt.Errorf("bind-mount /dev: %w", err)
 	}
-	if err := ensureDirAndBind("/run", filepath.Join(liveRoot, "run")); err != nil {
-		return "", err
+	if err := ensureTypedMount("tmpfs", filepath.Join(liveRoot, "run"), "tmpfs", 0, "mode=0755"); err != nil {
+		return "", fmt.Errorf("mount tmpfs /run: %w", err)
+	}
+	if st, statErr := os.Stat("/run/udev"); statErr == nil && st.IsDir() {
+		if err := ensureReadOnlySlaveBindMount("/run/udev", filepath.Join(liveRoot, "run/udev")); err != nil {
+			return "", fmt.Errorf("bind-mount /run/udev: %w", err)
+		}
 	}
 
 	// 7. /tmp (sticky 1777 directory + optional tmpfs)
@@ -208,13 +200,6 @@ func BootstrapLiveRoot(opts BootstrapOptions) (liveRoot string, err error) {
 	return liveRoot, nil
 }
 
-func ensureDirAndBind(src, dst string) error {
-	if err := os.MkdirAll(dst, 0755); err != nil {
-		return err
-	}
-	return ensureBindMount(src, dst)
-}
-
 func ensureBindMount(src, dst string) error {
 	mounted, err := IsMountPoint(dst)
 	if err != nil {
@@ -224,6 +209,65 @@ func ensureBindMount(src, dst string) error {
 		return nil
 	}
 	return syscall.Mount(src, dst, "", syscall.MS_BIND, "")
+}
+
+func ensureReadOnlySlaveBindMount(src, dst string) error {
+	if err := os.MkdirAll(dst, 0755); err != nil {
+		return err
+	}
+	mounted, err := IsMountPoint(dst)
+	if err != nil {
+		return err
+	}
+	if !mounted {
+		if err := syscall.Mount(src, dst, "", syscall.MS_BIND, ""); err != nil {
+			return err
+		}
+	}
+	if err := syscall.Mount("", dst, "", syscall.MS_SLAVE, ""); err != nil {
+		return fmt.Errorf("make-slave %s: %w", dst, err)
+	}
+	if err := syscall.Mount(src, dst, "", uintptr(syscall.MS_REMOUNT|syscall.MS_BIND|syscall.MS_RDONLY), ""); err != nil {
+		return fmt.Errorf("remount ro %s: %w", dst, err)
+	}
+	return nil
+}
+
+func ensureRecursiveSlaveBindMount(src, dst string) error {
+	if err := os.MkdirAll(dst, 0755); err != nil {
+		return err
+	}
+	mounted, err := IsMountPoint(dst)
+	if err != nil {
+		return err
+	}
+	if !mounted {
+		if err := syscall.Mount(src, dst, "", uintptr(syscall.MS_BIND|syscall.MS_REC), ""); err != nil {
+			return err
+		}
+	}
+	if err := syscall.Mount("", dst, "", uintptr(syscall.MS_SLAVE|syscall.MS_REC), ""); err != nil {
+		return fmt.Errorf("make-rslave %s: %w", dst, err)
+	}
+	return nil
+}
+
+// EscapeOverlayOptionPath escapes characters (backslash, comma, colon) that have
+// syntactic meaning in Linux OverlayFS mount options (lowerdir=, upperdir=, workdir=).
+func EscapeOverlayOptionPath(p string) string {
+	if !strings.ContainsAny(p, `\,:`) {
+		return p
+	}
+	var b strings.Builder
+	b.Grow(len(p) + 4)
+	for i := 0; i < len(p); i++ {
+		switch p[i] {
+		case '\\', ',', ':':
+			b.WriteByte('\\')
+		}
+		b.WriteByte(p[i])
+	}
+	return b.String()
 }
 
 func ensureTypedMount(source, target, fstype string, flags uintptr, data string) error {
@@ -330,11 +374,61 @@ func copyEntryPreserving(src, dst string) error {
 	}
 }
 
-// ValidateWorkDir normalizes workDir and rejects empty or dangerous paths (such as "/").
+var (
+	forbiddenExactWorkDirs = map[string]bool{
+		"/":          true,
+		"/home":      true,
+		"/media":     true,
+		"/mnt":       true,
+		"/opt":       true,
+		"/root":      true,
+		"/run":       true,
+		"/srv":       true,
+		"/tmp":       true,
+		"/var":       true,
+		"/var/cache": true,
+		"/var/lib":   true,
+		"/var/log":   true,
+		"/var/run":   true,
+		"/var/tmp":   true,
+	}
+
+	forbiddenSubtreeWorkDirs = []string{
+		"/bin",
+		"/boot",
+		"/dev",
+		"/etc",
+		"/lib",
+		"/lib32",
+		"/lib64",
+		"/libx32",
+		"/proc",
+		"/sbin",
+		"/sys",
+		"/usr",
+	}
+)
+
+func isForbiddenWorkDirPath(clean string) bool {
+	if forbiddenExactWorkDirs[clean] {
+		return true
+	}
+	for _, prefix := range forbiddenSubtreeWorkDirs {
+		if clean == prefix || strings.HasPrefix(clean, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateWorkDir normalizes workDir and rejects empty, relative, or critical system paths.
 func ValidateWorkDir(workDir string) (string, error) {
 	trimmed := strings.TrimSpace(workDir)
 	if trimmed == "" {
 		return "", errors.New("eternit: empty workDir")
+	}
+	if strings.ContainsAny(trimmed, "\x00\r\n") {
+		return "", fmt.Errorf("eternit: workDir contains invalid control characters: %q", workDir)
 	}
 	clean := filepath.Clean(trimmed)
 	if !filepath.IsAbs(clean) {
@@ -342,6 +436,15 @@ func ValidateWorkDir(workDir string) (string, error) {
 	}
 	if clean == "/" {
 		return "", errors.New("eternit: refusing to unmount host root '/'")
+	}
+	if isForbiddenWorkDirPath(clean) {
+		return "", fmt.Errorf("eternit: refusing critical system directory as workDir: %q", clean)
+	}
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		realClean := filepath.Clean(resolved)
+		if isForbiddenWorkDirPath(realClean) {
+			return "", fmt.Errorf("eternit: workDir %q resolves via symlink to critical system directory %q", clean, realClean)
+		}
 	}
 	return clean, nil
 }

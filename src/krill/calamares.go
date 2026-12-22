@@ -523,6 +523,10 @@ entropy-copy: false
 	if zone == "" {
 		zone = "Rome"
 	}
+	if strings.EqualFold(region, "UTC") {
+		region = "Etc"
+		zone = "UTC"
+	}
 	localeConf := fmt.Sprintf(`---
 region: %s
 zone: %s

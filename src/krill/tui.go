@@ -66,16 +66,20 @@ var (
 		"pl", "nl", "be", "ch", "at", "se", "no", "fi", "dk", "cz",
 		"sk", "hu", "ro", "tr", "gr", "ua", "jp",
 	}
+)
 
+type krillTimezoneGroup struct {
+	Region string
+	Zones  []string
+}
+
+var (
 	krillKbdVariants = []string{
 		"default", "nodeadkeys", "dvorak", "colemak",
 		"intl", "altgr-intl", "mac", "winkeys",
 	}
 
-	krillTimezones = []struct {
-		Region string
-		Zones  []string
-	}{
+	krillTimezones = []krillTimezoneGroup{
 		{"Europe", []string{"Rome", "London", "Berlin", "Paris", "Madrid", "Lisbon", "Brussels", "Amsterdam", "Zurich", "Vienna", "Warsaw", "Prague", "Stockholm", "Athens", "Bucharest", "Kyiv"}},
 		{"America", []string{"New_York", "Chicago", "Denver", "Los_Angeles", "Toronto", "Sao_Paulo", "Buenos_Aires", "Mexico_City", "Bogota", "Santiago"}},
 		{"Asia", []string{"Tokyo", "Shanghai", "Singapore", "Seoul", "Kolkata", "Dubai", "Bangkok", "Jakarta"}},
@@ -85,6 +89,16 @@ var (
 	krillSwapChoices        = []string{"none", "small", "suspend", "file"}
 	krillReplaceSwapChoices = []string{"none", "file"}
 )
+
+func cloneKrillTimezones() []krillTimezoneGroup {
+	out := make([]krillTimezoneGroup, len(krillTimezones))
+	for i, g := range krillTimezones {
+		zones := make([]string, len(g.Zones))
+		copy(zones, g.Zones)
+		out[i] = krillTimezoneGroup{Region: g.Region, Zones: zones}
+	}
+	return out
+}
 
 // BuildUnattendedPlan builds and validates a non-interactive installation plan
 // on the target disk (or on the first detected installable disk).
@@ -332,6 +346,7 @@ type krillModel struct {
 	langIdx  int
 
 	// Location
+	timezones []krillTimezoneGroup
 	locFocus  int // 0=Region, 1=Zone
 	regionIdx int
 	zoneIdx   int
@@ -501,9 +516,10 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 	}
 	ifaceList := ensureInSlice(baseIfaces, ifaceDefault)
 
+	timezones := cloneKrillTimezones()
 	regIdx, znIdx := 0, 0
 	foundTZ := false
-	for rI, rg := range krillTimezones {
+	for rI, rg := range timezones {
 		if rg.Region == defaults.Region {
 			regIdx = rI
 			for zI, zn := range rg.Zones {
@@ -514,7 +530,7 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 				}
 			}
 			if !foundTZ && defaults.Zone != "" {
-				krillTimezones[rI].Zones = append([]string{defaults.Zone}, krillTimezones[rI].Zones...)
+				timezones[rI].Zones = append([]string{defaults.Zone}, timezones[rI].Zones...)
 				znIdx = 0
 			}
 			foundTZ = true
@@ -522,11 +538,11 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 		}
 	}
 	if !foundTZ && defaults.Region != "" && defaults.Zone != "" {
-		krillTimezones = append(krillTimezones, struct {
-			Region string
-			Zones  []string
-		}{defaults.Region, []string{defaults.Zone}})
-		regIdx = len(krillTimezones) - 1
+		timezones = append(timezones, krillTimezoneGroup{
+			Region: defaults.Region,
+			Zones:  []string{defaults.Zone},
+		})
+		regIdx = len(timezones) - 1
 		znIdx = 0
 	}
 
@@ -620,6 +636,7 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 		state:          stateWelcome,
 		langList:       langList,
 		langIdx:        indexOfStr(langList, defaults.Language),
+		timezones:      timezones,
 		regionIdx:      regIdx,
 		zoneIdx:        znIdx,
 		kbdFocus:       1,
@@ -787,17 +804,17 @@ func (m krillModel) updateLocation(key string) (tea.Model, tea.Cmd) {
 		m.locFocus = wrapIdx(m.locFocus+1, 2)
 	case "left", "h":
 		if m.locFocus == 0 {
-			m.regionIdx = wrapIdx(m.regionIdx-1, len(krillTimezones))
+			m.regionIdx = wrapIdx(m.regionIdx-1, len(m.timezones))
 			m.zoneIdx = 0
 		} else {
-			m.zoneIdx = wrapIdx(m.zoneIdx-1, len(krillTimezones[m.regionIdx].Zones))
+			m.zoneIdx = wrapIdx(m.zoneIdx-1, len(m.timezones[m.regionIdx].Zones))
 		}
 	case "right", "l", " ":
 		if m.locFocus == 0 {
-			m.regionIdx = wrapIdx(m.regionIdx+1, len(krillTimezones))
+			m.regionIdx = wrapIdx(m.regionIdx+1, len(m.timezones))
 			m.zoneIdx = 0
 		} else {
-			m.zoneIdx = wrapIdx(m.zoneIdx+1, len(krillTimezones[m.regionIdx].Zones))
+			m.zoneIdx = wrapIdx(m.zoneIdx+1, len(m.timezones[m.regionIdx].Zones))
 		}
 	case "enter":
 		m.state = stateKeyboard
@@ -1175,8 +1192,8 @@ func (m krillModel) buildPlan() (*InstallPlan, error) {
 		Autologin:           m.autologin,
 		Groups:              m.defaults.UserGroups,
 		Language:            m.langList[m.langIdx],
-		Region:              krillTimezones[m.regionIdx].Region,
-		Zone:                krillTimezones[m.regionIdx].Zones[m.zoneIdx],
+		Region:              m.timezones[m.regionIdx].Region,
+		Zone:                m.timezones[m.regionIdx].Zones[m.zoneIdx],
 		KbdModel:            m.kbdModelList[m.kbdModelIdx],
 		KbdLayout:           m.kbdList[m.kbdIdx],
 		KbdVariant:          planKbdVariantValue(m.kbdVariantList[m.kbdVariantIdx]),
@@ -1423,11 +1440,11 @@ func (m krillModel) viewWelcome() string {
 
 func (m krillModel) viewLocation() string {
 	stepsView := m.renderSteps(1)
-	region := krillTimezones[m.regionIdx].Region
-	zones := krillTimezones[m.regionIdx].Zones
+	region := m.timezones[m.regionIdx].Region
+	zones := m.timezones[m.regionIdx].Zones
 	zone := zones[m.zoneIdx]
 
-	row1 := m.selectorRow(m.locFocus == 0, len(krillTimezones), 10, "Region", region)
+	row1 := m.selectorRow(m.locFocus == 0, len(m.timezones), 10, "Region", region)
 	row2 := m.selectorRow(m.locFocus == 1, len(zones), 10, "Zone", zone)
 	help := krillDim.Render("\n↑/↓/Tab select field | ←/→ change value | Enter: next step")
 
@@ -1594,8 +1611,8 @@ func (m krillModel) viewSummary() string {
 	}
 	row3 := fmt.Sprintf("Locale:  %s · timezone %s/%s · keyboard %s",
 		krillGreen.Render(m.langList[m.langIdx]),
-		krillGreen.Render(krillTimezones[m.regionIdx].Region),
-		krillGreen.Render(krillTimezones[m.regionIdx].Zones[m.zoneIdx]),
+		krillGreen.Render(m.timezones[m.regionIdx].Region),
+		krillGreen.Render(m.timezones[m.regionIdx].Zones[m.zoneIdx]),
 		krillGreen.Render(kbdDesc))
 
 	netDesc := "dhcp (" + m.ifaceList[m.ifaceIdx] + ")"

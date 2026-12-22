@@ -412,8 +412,106 @@ func listInstalledModuleVersions(rootDir string) []string {
 		}
 	}
 
-	sort.Strings(list)
+	sort.Slice(list, func(i, j int) bool {
+		return CompareKernelVersions(list[i], list[j]) < 0
+	})
 	return list
+}
+
+// CompareKernelVersions compares two Linux kernel version strings using natural
+// numeric-run ordering (strverscmp/dpkg style), ensuring e.g. 6.9.12 < 6.12.57,
+// 5.15.0-9-generic < 5.15.0-101-generic, and 6.12.0-rc7 < 6.12.0.
+func CompareKernelVersions(a, b string) int {
+	if a == b {
+		return 0
+	}
+	ia, ib := 0, 0
+	for ia < len(a) || ib < len(b) {
+		// Handle pre-release markers (~ or -rcN / _rcN / .rcN) sorting before final release
+		preA := isKernelPreReleaseSuffix(a[ia:])
+		preB := isKernelPreReleaseSuffix(b[ib:])
+		if preA != preB {
+			if preA {
+				return -1
+			}
+			return 1
+		}
+		if ia >= len(a) {
+			return -1
+		}
+		if ib >= len(b) {
+			return 1
+		}
+
+		ca, cb := a[ia], b[ib]
+		digA := ca >= '0' && ca <= '9'
+		digB := cb >= '0' && cb <= '9'
+
+		if digA && digB {
+			startA := ia
+			for ia < len(a) && a[ia] >= '0' && a[ia] <= '9' {
+				ia++
+			}
+			startB := ib
+			for ib < len(b) && b[ib] >= '0' && b[ib] <= '9' {
+				ib++
+			}
+
+			numA := strings.TrimLeft(a[startA:ia], "0")
+			numB := strings.TrimLeft(b[startB:ib], "0")
+			if len(numA) != len(numB) {
+				if len(numA) < len(numB) {
+					return -1
+				}
+				return 1
+			}
+			if numA != numB {
+				if numA < numB {
+					return -1
+				}
+				return 1
+			}
+			continue
+		}
+
+		if ca != cb {
+			// A numeric dot-component (e.g. ".1" in "6.12.1-amd64") sorts after a hyphen/suffix ("-amd64" in "6.12-amd64")
+			if digA != digB {
+				if digA {
+					return 1
+				}
+				return -1
+			}
+			if ca < cb {
+				return -1
+			}
+			return 1
+		}
+		ia++
+		ib++
+	}
+	if len(a) < len(b) {
+		return -1
+	}
+	if len(a) > len(b) {
+		return 1
+	}
+	return 0
+}
+
+func isKernelPreReleaseSuffix(rem string) bool {
+	if len(rem) == 0 {
+		return false
+	}
+	if rem[0] == '~' {
+		return true
+	}
+	if (rem[0] == '-' || rem[0] == '_' || rem[0] == '.') && len(rem) >= 4 {
+		if (rem[1] == 'r' || rem[1] == 'R') && (rem[2] == 'c' || rem[2] == 'C') && rem[3] >= '0' && rem[3] <= '9' {
+			return true
+		}
+	}
+	return false
 }
 
 func findVmlinuzForVersion(rootDir, kver string) (string, error) {
@@ -442,7 +540,9 @@ func findVmlinuzForVersion(rootDir, kver string) (string, error) {
 
 	// Fallback: any vmlinuz-* in /boot
 	matches, _ := filepath.Glob(filepath.Join(rootDir, "boot", "vmlinuz-*"))
-	sort.Strings(matches)
+	sort.Slice(matches, func(i, j int) bool {
+		return CompareKernelVersions(filepath.Base(matches[i]), filepath.Base(matches[j])) < 0
+	})
 	for i := len(matches) - 1; i >= 0; i-- {
 		if RegularFileExists(matches[i]) {
 			return matches[i], nil
@@ -496,11 +596,142 @@ func DetectEmbeddedEFIVendor(raw []byte) string {
 
 const cryptAlphabet = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
+var reservedSystemUsernames = map[string]bool{
+	"root":             true,
+	"nobody":           true,
+	"daemon":           true,
+	"bin":              true,
+	"sys":              true,
+	"sync":             true,
+	"games":            true,
+	"man":              true,
+	"lp":               true,
+	"mail":             true,
+	"news":             true,
+	"uucp":             true,
+	"proxy":            true,
+	"www-data":         true,
+	"backup":           true,
+	"list":             true,
+	"irc":              true,
+	"gnats":            true,
+	"sshd":             true,
+	"messagebus":       true,
+	"systemd-network":  true,
+	"systemd-resolve":  true,
+	"systemd-timesync": true,
+	"polkitd":          true,
+	"rtkit":            true,
+	"colord":           true,
+	"avahi":            true,
+	"gdm":              true,
+	"sddm":             true,
+	"lightdm":          true,
+}
+
+// ValidatePosixUsername validates username against strict POSIX portable syntax
+// (^[a-z_][a-z0-9_-]{0,31}$) and rejects reserved system accounts.
+func ValidatePosixUsername(username string) error {
+	if len(username) == 0 || len(username) > 32 {
+		return fmt.Errorf("invalid username %q: must match ^[a-z_][a-z0-9_-]{0,31}$", username)
+	}
+	first := username[0]
+	if !((first >= 'a' && first <= 'z') || first == '_') {
+		return fmt.Errorf("invalid username %q: must start with lowercase letter or '_'", username)
+	}
+	for i := 1; i < len(username); i++ {
+		c := username[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return fmt.Errorf("invalid username %q: must match ^[a-z_][a-z0-9_-]{0,31}$", username)
+		}
+	}
+	if reservedSystemUsernames[username] {
+		return fmt.Errorf("invalid username %q: reserved system account", username)
+	}
+	return nil
+}
+
+func isCryptBase64Run(s string, minLen, maxLen int) bool {
+	if len(s) < minLen || (maxLen > 0 && len(s) > maxLen) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '/') {
+			return false
+		}
+	}
+	return true
+}
+
+// IsShadowPasswordHash reports whether s is a well-formed crypt(3) password hash
+// ($1$ MD5, $2a$/$2b$/$2x$/$2y$ bcrypt, $5$ SHA-256, $6$ SHA-512, $y$/$gy$ yescrypt)
+// safe for /etc/shadow, avoiding false positives on plaintext passwords starting with "$".
+func IsShadowPasswordHash(s string) bool {
+	if len(s) < 20 || s[0] != '$' || strings.ContainsAny(s, ":\r\n\x00 \t") {
+		return false
+	}
+	parts := strings.Split(s[1:], "$")
+	if len(parts) < 3 {
+		return false
+	}
+	id := parts[0]
+	switch id {
+	case "1":
+		// $1$<salt>$<22-char hash>
+		return len(parts) == 3 && len(parts[1]) >= 1 && len(parts[1]) <= 16 && isCryptBase64Run(parts[2], 22, 22)
+
+	case "2a", "2b", "2x", "2y":
+		// $2b$<2-digit cost>$<22-char salt + 31-char hash = 53 chars>
+		if len(parts) != 3 || len(parts[1]) != 2 {
+			return false
+		}
+		if parts[1][0] < '0' || parts[1][0] > '9' || parts[1][1] < '0' || parts[1][1] > '9' {
+			return false
+		}
+		return isCryptBase64Run(parts[2], 53, 53)
+
+	case "5", "6":
+		wantLen := 43
+		if id == "6" {
+			wantLen = 86
+		}
+		rest := parts[1:]
+		if len(rest) == 3 {
+			if !strings.HasPrefix(rest[0], "rounds=") || len(rest[0]) <= len("rounds=") {
+				return false
+			}
+			for i := len("rounds="); i < len(rest[0]); i++ {
+				if rest[0][i] < '0' || rest[0][i] > '9' {
+					return false
+				}
+			}
+			rest = rest[1:]
+		}
+		if len(rest) != 2 || len(rest[0]) < 1 || len(rest[0]) > 16 {
+			return false
+		}
+		return isCryptBase64Run(rest[1], wantLen, wantLen)
+
+	case "y", "gy":
+		// $y$<params>$<salt>$<43-char hash>
+		if len(parts) != 4 || len(parts[1]) == 0 || len(parts[2]) == 0 {
+			return false
+		}
+		return isCryptBase64Run(parts[3], 43, 86)
+	}
+	return false
+}
+
 // HashShadowPassword generates an /etc/shadow-compatible hash ($6$ SHA-512 crypt)
 // using only the Go standard library (zero CGO, zero external dependencies).
-// If password already starts with "$", it is returned unchanged as a precomputed hash.
+// If password is already a recognized crypt(3) hash ($6$, $5$, $y$, $2b$, $1$, ...),
+// it is returned unchanged.
 func HashShadowPassword(password string) (string, error) {
-	if strings.HasPrefix(password, "$") {
+	if strings.ContainsAny(password, "\r\n\x00") {
+		return "", fmt.Errorf("password contains invalid control characters")
+	}
+	if IsShadowPasswordHash(password) {
 		return password, nil
 	}
 	salt, err := randomCryptSalt(16)

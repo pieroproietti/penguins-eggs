@@ -233,6 +233,9 @@ func ConfigureStandardLiveUser(liveRoot string, opts LiveUserOptions) error {
 	if user == "" {
 		user = "live"
 	}
+	if err := sys.ValidatePosixUsername(user); err != nil {
+		return err
+	}
 	pass := opts.Password
 	if pass == "" {
 		pass = "evolution"
@@ -252,19 +255,25 @@ func ConfigureStandardLiveUser(liveRoot string, opts LiveUserOptions) error {
 	subgidPath := filepath.Join(etcDir, "subgid")
 
 	// 1. Sanitize account files by removing human host users (1000..59999)
-	keptUsers, err := filterIDRangeFile(passwdPath, humanUIDMin, humanUIDMax, user)
+	keptUsers, removedUsers, err := filterIDRangeFile(passwdPath, humanUIDMin, humanUIDMax, user)
 	if err != nil {
 		return fmt.Errorf("sanitize passwd: %w", err)
 	}
-	keptGroups, err := filterIDRangeFile(groupPath, humanUIDMin, humanUIDMax, user)
+	keptGroups, _, err := filterIDRangeFile(groupPath, humanUIDMin, humanUIDMax, user)
 	if err != nil {
 		return fmt.Errorf("sanitize group: %w", err)
+	}
+	if err := scrubUsersFromGroupMembers(groupPath, removedUsers); err != nil {
+		return fmt.Errorf("scrub group members: %w", err)
 	}
 	if err := filterByAllowedNames(shadowPath, keptUsers, 0640); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("sanitize shadow: %w", err)
 	}
 	if err := filterByAllowedNames(gshadowPath, keptGroups, 0640); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("sanitize gshadow: %w", err)
+	}
+	if err := scrubUsersFromGShadowMembers(gshadowPath, removedUsers); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("scrub gshadow members: %w", err)
 	}
 	_ = filterByAllowedNames(subuidPath, keptUsers, 0644)
 	_ = filterByAllowedNames(subgidPath, keptUsers, 0644)
@@ -350,13 +359,14 @@ func ConfigureStandardLiveUser(liveRoot string, opts LiveUserOptions) error {
 	return nil
 }
 
-func filterIDRangeFile(path string, minID, maxID int, targetName string) (map[string]bool, error) {
+func filterIDRangeFile(path string, minID, maxID int, targetName string) (map[string]bool, map[string]bool, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	kept := make(map[string]bool)
+	removed := make(map[string]bool)
 	var out []string
 	for _, line := range strings.Split(string(raw), "\n") {
 		if line == "" {
@@ -369,10 +379,12 @@ func filterIDRangeFile(path string, minID, maxID int, targetName string) (map[st
 		}
 		name := fields[0]
 		if name == targetName {
+			removed[name] = true
 			continue
 		}
 		id, convErr := strconv.Atoi(fields[2])
 		if convErr == nil && id >= minID && id <= maxID {
+			removed[name] = true
 			continue
 		}
 		kept[name] = true
@@ -380,7 +392,90 @@ func filterIDRangeFile(path string, minID, maxID int, targetName string) (map[st
 	}
 
 	content := strings.Join(out, "\n") + "\n"
-	return kept, os.WriteFile(path, []byte(content), 0644)
+	return kept, removed, os.WriteFile(path, []byte(content), 0644)
+}
+
+func filterCSVUsers(csv string, excluded map[string]bool) string {
+	if csv == "" || len(excluded) == 0 {
+		return csv
+	}
+	parts := strings.Split(csv, ",")
+	kept := make([]string, 0, len(parts))
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" || excluded[trimmed] {
+			continue
+		}
+		kept = append(kept, trimmed)
+	}
+	return strings.Join(kept, ",")
+}
+
+func scrubUsersFromGroupMembers(groupPath string, removed map[string]bool) error {
+	if len(removed) == 0 {
+		return nil
+	}
+	raw, err := os.ReadFile(groupPath)
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(string(raw), "\n")
+	changed := false
+	for i, line := range lines {
+		if line == "" {
+			continue
+		}
+		fields := strings.Split(line, ":")
+		if len(fields) < 4 || fields[3] == "" {
+			continue
+		}
+		filtered := filterCSVUsers(fields[3], removed)
+		if filtered != fields[3] {
+			fields[3] = filtered
+			lines[i] = strings.Join(fields, ":")
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return os.WriteFile(groupPath, []byte(strings.Join(lines, "\n")), 0644)
+}
+
+func scrubUsersFromGShadowMembers(gshadowPath string, removed map[string]bool) error {
+	if len(removed) == 0 {
+		return nil
+	}
+	raw, err := os.ReadFile(gshadowPath)
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(string(raw), "\n")
+	changed := false
+	for i, line := range lines {
+		if line == "" {
+			continue
+		}
+		fields := strings.Split(line, ":")
+		if len(fields) < 4 {
+			continue
+		}
+		newAdmins := filterCSVUsers(fields[2], removed)
+		newMembers := filterCSVUsers(fields[3], removed)
+		if newAdmins != fields[2] || newMembers != fields[3] {
+			fields[2] = newAdmins
+			fields[3] = newMembers
+			lines[i] = strings.Join(fields, ":")
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	if err := os.WriteFile(gshadowPath, []byte(strings.Join(lines, "\n")), 0640); err != nil {
+		return err
+	}
+	return os.Chmod(gshadowPath, 0640)
 }
 
 func filterByAllowedNames(path string, allowed map[string]bool, perm os.FileMode) error {

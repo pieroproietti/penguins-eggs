@@ -484,6 +484,9 @@ func TestSELinuxKamikazeLifecycleAndFallback(t *testing.T) {
 	if !strings.Contains(string(unitBytes), "ConditionPathExists=!/.autorelabel") {
 		t.Fatalf("Kamikaze unit missing ConditionPathExists=!/.autorelabel:\n%s", string(unitBytes))
 	}
+	if strings.Contains(string(unitBytes), "After=local-fs.target multi-user.target") {
+		t.Fatalf("Kamikaze unit must not create systemd ordering cycle with After=... multi-user.target:\n%s", string(unitBytes))
+	}
 	if linkDest, err := os.Readlink(filepath.Join(root, kamikazeWantRel)); err != nil || linkDest != "/"+kamikazeServiceRel {
 		t.Fatalf("invalid multi-user.target.wants symlink: dest=%q err=%v", linkDest, err)
 	}
@@ -526,8 +529,11 @@ func TestSELinuxKamikazeLifecycleAndFallback(t *testing.T) {
 		t.Fatalf("GRUB not properly restored after Phase 2:\n%s", p2)
 	}
 	callsRaw, _ := os.ReadFile(mkconfigLog)
-	if !strings.Contains(string(callsRaw), "boot/grub2/grub.cfg") || !strings.Contains(string(callsRaw), "boot/efi/EFI/fedora/grub.cfg") {
-		t.Fatalf("grub2-mkconfig was not invoked on expected paths:\n%s", string(callsRaw))
+	if !strings.Contains(string(callsRaw), "boot/grub2/grub.cfg") {
+		t.Fatalf("grub2-mkconfig was not invoked on /boot/grub2/grub.cfg:\n%s", string(callsRaw))
+	}
+	if strings.Contains(string(callsRaw), "boot/efi/EFI/fedora/grub.cfg") {
+		t.Fatalf("Fedora (dnf) Phase 2 must NOT overwrite ESP forwarding stub /boot/efi/EFI/fedora/grub.cfg:\n%s", string(callsRaw))
 	}
 	if _, err := os.Lstat(filepath.Join(root, kamikazeWantRel)); !os.IsNotExist(err) {
 		t.Fatalf("multi-user.target.wants symlink was not removed after Phase 2")
@@ -2565,5 +2571,312 @@ func TestUEFINVRAMStaleBootEntryPruningSafety(t *testing.T) {
 	// Deletions must happen BEFORE grub-install runs
 	if len(events) < 3 || events[0] != "delete:0004" || events[1] != "delete:000A" || events[2] != "chroot:grub-install" {
 		t.Fatalf("unexpected execution order (NVRAM prune must precede grub-install): %v", events)
+	}
+}
+
+func TestBlock1HardeningAndKrillBootloaderFixes(t *testing.T) {
+	writeTree := func(tb *testing.T, base string, files map[string]string) {
+		tb.Helper()
+		for rel, body := range files {
+			full := filepath.Join(base, rel)
+			if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+				tb.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(body), 0755); err != nil {
+				tb.Fatal(err)
+			}
+		}
+	}
+
+	// 1. ResolveTargetRoot must reject symlinks pointing to "/" or critical host directories
+	tmpDir := t.TempDir()
+	evilRootLink := filepath.Join(tmpDir, "calamares-root-evil")
+	if err := os.Symlink("/", evilRootLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveTargetRoot(evilRootLink); err == nil {
+		t.Fatalf("ResolveTargetRoot(%q -> /) should have failed", evilRootLink)
+	}
+	evilEtcLink := filepath.Join(tmpDir, "calamares-root-etc")
+	if err := os.Symlink("/etc", evilEtcLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveTargetRoot(evilEtcLink); err == nil {
+		t.Fatalf("ResolveTargetRoot(%q -> /etc) should have failed", evilEtcLink)
+	}
+
+	validTarget := filepath.Join(tmpDir, "real-target")
+	if err := os.MkdirAll(validTarget, 0755); err != nil {
+		t.Fatal(err)
+	}
+	validLink := filepath.Join(tmpDir, "link-target")
+	if err := os.Symlink(validTarget, validLink); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ResolveTargetRoot(validLink); err != nil || got != validTarget {
+		t.Fatalf("ResolveTargetRoot(validLink) = (%q, %v), want (%q, nil)", got, err, validTarget)
+	}
+
+	// 2. setupTargetVirtualMounts must bind /dev and apply makeRSlave BEFORE mounting devpts
+	mntRoot := t.TempDir()
+	var ops []string
+	err := setupTargetVirtualMounts(
+		mntRoot,
+		func(args ...string) error {
+			ops = append(ops, "mount:"+strings.Join(args, " "))
+			return nil
+		},
+		func(dir string) error {
+			ops = append(ops, "rslave:"+dir)
+			return nil
+		},
+		func(_, dir string) error {
+			ops = append(ops, "ro:"+dir)
+			return nil
+		},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("setupTargetVirtualMounts failed: %v", err)
+	}
+	devBindIdx, devRSlaveIdx, devPtsIdx := -1, -1, -1
+	for i, op := range ops {
+		switch {
+		case strings.Contains(op, "--rbind /dev "+filepath.Join(mntRoot, "dev")):
+			devBindIdx = i
+		case op == "rslave:"+filepath.Join(mntRoot, "dev"):
+			devRSlaveIdx = i
+		case strings.HasPrefix(op, "mount:-t devpts ") && strings.HasSuffix(op, filepath.Join(mntRoot, "dev/pts")):
+			devPtsIdx = i
+		}
+	}
+	if devBindIdx < 0 || devRSlaveIdx < 0 || devPtsIdx < 0 || !(devBindIdx < devRSlaveIdx && devRSlaveIdx < devPtsIdx) {
+		t.Fatalf("expected --rbind /dev < rslave:/dev < mount devpts, got ops:\n%s", strings.Join(ops, "\n"))
+	}
+
+	// 3. ValidatePlanForArch pre-wipe checks (--fstype, --swap, replace disjointness, POSIX username)
+	fakeSqfs := filepath.Join(tmpDir, "filesystem.squashfs")
+	if err := os.WriteFile(fakeSqfs, []byte("sqfs"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	baseValidPlan := func() *InstallPlan {
+		return &InstallPlan{
+			Mode:         "erase",
+			Device:       "/dev/vda",
+			TableType:    "gpt",
+			FsType:       "ext4",
+			Swap:         "none",
+			UnpackSource: fakeSqfs,
+			LiveMeta:     LiveMetadata{Mode: sys.ModeStandard},
+			Login:        "artisan",
+			Fullname:     "Artisan User",
+			UserPass:     "$uperSecret1!",
+		}
+	}
+	if err := ValidatePlanForArch(baseValidPlan(), "amd64", true); err != nil {
+		t.Fatalf("valid plan rejected: %v", err)
+	}
+
+	badFs := baseValidPlan()
+	badFs.FsType = "btrf"
+	if err := ValidatePlanForArch(badFs, "amd64", true); err == nil {
+		t.Fatal("expected invalid --fstype 'btrf' to fail pre-wipe validation")
+	}
+
+	biosF2fs := baseValidPlan()
+	biosF2fs.FsType = "f2fs"
+	if err := ValidatePlanForArch(biosF2fs, "amd64", false); err == nil {
+		t.Fatal("expected f2fs on Legacy BIOS to fail validation")
+	}
+
+	badSwap := baseValidPlan()
+	badSwap.Swap = "hibern"
+	if err := ValidatePlanForArch(badSwap, "amd64", true); err == nil {
+		t.Fatal("expected invalid --swap 'hibern' to fail pre-wipe validation")
+	}
+
+	dupReplace := baseValidPlan()
+	dupReplace.Mode = "replace"
+	dupReplace.TargetPartition = "/dev/vda2"
+	dupReplace.EspPartition = "/dev/vda1"
+	dupReplace.HomePartition = "/dev/vda2"
+	if err := ValidatePlanForArch(dupReplace, "amd64", true); err == nil {
+		t.Fatal("expected overlapping root and home partitions in replace mode to fail")
+	}
+
+	badReplaceSwap := baseValidPlan()
+	badReplaceSwap.Mode = "replace"
+	badReplaceSwap.TargetPartition = "/dev/vda2"
+	badReplaceSwap.EspPartition = "/dev/vda1"
+	badReplaceSwap.Swap = "small"
+	if err := ValidatePlanForArch(badReplaceSwap, "amd64", true); err == nil {
+		t.Fatal("expected partition swap 'small' in replace mode to fail")
+	}
+
+	badUser := baseValidPlan()
+	badUser.Login = "../evil"
+	if err := ValidatePlanForArch(badUser, "amd64", true); err == nil {
+		t.Fatal("expected non-POSIX username '../evil' to fail")
+	}
+
+	badPassNL := baseValidPlan()
+	badPassNL.UserPass = "pass\nroot:pwned"
+	if err := ValidatePlanForArch(badPassNL, "amd64", true); err == nil {
+		t.Fatal("expected newline in UserPass to fail")
+	}
+
+	// 4. checkDeviceNotInUse: /proc/mounts, /proc/swaps, and /sys/class/block/*/holders
+	fakeProc := t.TempDir()
+	mountsFile := filepath.Join(fakeProc, "mounts")
+	swapsFile := filepath.Join(fakeProc, "swaps")
+	sysBlock := filepath.Join(fakeProc, "sysblock")
+
+	_ = os.WriteFile(mountsFile, []byte("/dev/sdaa1 /mnt/other ext4 rw 0 0\n"), 0644)
+	_ = os.WriteFile(swapsFile, []byte("Filename\tType\tSize\tUsed\tPriority\n/dev/vdb2\tpartition\t2097148\t0\t-2\n"), 0644)
+	if err := os.MkdirAll(filepath.Join(sysBlock, "vdc2", "holders", "dm-0"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// /dev/sda must NOT false-positive on /dev/sdaa1
+	if err := checkDeviceNotInUse("/dev/sda", mountsFile, swapsFile, sysBlock); err != nil {
+		t.Fatalf("/dev/sda falsely reported busy against /dev/sdaa1: %v", err)
+	}
+	// /dev/vdb has active swap on /dev/vdb2
+	if err := checkDeviceNotInUse("/dev/vdb", mountsFile, swapsFile, sysBlock); err == nil {
+		t.Fatal("expected /dev/vdb with active swap /dev/vdb2 to fail")
+	}
+	// /dev/vdc has active dm-0 holder on partition vdc2
+	if err := checkDeviceNotInUse("/dev/vdc", mountsFile, swapsFile, sysBlock); err == nil {
+		t.Fatal("expected /dev/vdc with active holder dm-0 on vdc2 to fail")
+	}
+
+	// 5. Fedora (dnf) UEFI bootloader preserves forwarding stub and updates its UUID without grub2-mkconfig overwrite
+	origChroot := chrootExec
+	defer func() { chrootExec = origChroot }()
+
+	dnfRoot := t.TempDir()
+	newRootUUID := "11112222-3333-4444-5555-666677778888"
+	oldStub := "search --no-floppy --fs-uuid --set=dev aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\nset prefix=($dev)/boot/grub2\nexport $prefix\nconfigfile $prefix/grub.cfg\n"
+	writeTree(t, dnfRoot, map[string]string{
+		"etc/os-release":                 "ID=fedora\n",
+		"etc/fstab":                      "UUID=" + newRootUUID + " / btrfs subvol=@,defaults 0 0\n",
+		"usr/bin/dnf":                    "#!/bin/sh\n",
+		"usr/sbin/grub2-install":         "#!/bin/sh\n",
+		"usr/sbin/grub2-mkconfig":        "#!/bin/sh\n",
+		"boot/efi/EFI/fedora/shimx64.efi": "SHIM",
+		"boot/efi/EFI/fedora/grubx64.efi": "GRUB",
+		"boot/efi/EFI/fedora/grub.cfg":   oldStub,
+	})
+	var dnfCalls []string
+	chrootExec = func(_ string, _ io.Writer, name string, args ...string) error {
+		dnfCalls = append(dnfCalls, name+" "+strings.Join(args, " "))
+		return nil
+	}
+	dnfProf := &TargetProfile{
+		TargetRoot:     dnfRoot,
+		TargetDisk:     "/dev/vda",
+		DistroID:       "fedora",
+		PkgManagerName: "dnf",
+		IsUEFI:         true,
+		RootDeviceSpec: "UUID=" + newRootUUID,
+		RootFsType:     "btrfs",
+	}
+	if err := installUEFIBootloader(dnfProf, io.Discard); err != nil {
+		t.Fatalf("installUEFIBootloader(fedora): %v", err)
+	}
+	for _, c := range dnfCalls {
+		if strings.Contains(c, "/boot/efi/EFI/fedora/grub.cfg") {
+			t.Fatalf("grub2-mkconfig must NOT overwrite Fedora ESP stub: calls=%v", dnfCalls)
+		}
+	}
+	updatedStub, err := os.ReadFile(filepath.Join(dnfRoot, "boot/efi/EFI/fedora/grub.cfg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(updatedStub), newRootUUID) ||
+		!strings.Contains(string(updatedStub), "set prefix=($dev)/@/boot/grub2") ||
+		!strings.Contains(string(updatedStub), "configfile $prefix/grub.cfg") {
+		t.Fatalf("Fedora ESP stub was not aligned to new Btrfs UUID/prefix:\n%s", string(updatedStub))
+	}
+
+	// 6. installSystemdBootUEFI: --no-variables fallback, dual microcode, /etc/kernel/cmdline, newest kernel default, existing loader.conf update
+	sdRoot := t.TempDir()
+	sdUUID := "99998888-7777-6666-5555-444433332222"
+	writeTree(t, sdRoot, map[string]string{
+		"etc/kernel/cmdline":             "root=PARTUUID=stale quiet loglevel=3 nvidia_drm.modeset=1\n",
+		"boot/amd-ucode.img":             "AMD-UCODE",
+		"boot/intel-ucode.img":           "INTEL-UCODE",
+		"boot/vmlinuz-6.12.4-arch1-1":    "KERNEL-6.12.4",
+		"boot/initramfs-6.12.4-arch1-1.img": "INITRD-6.12.4",
+		"boot/vmlinuz-6.12.11-arch1-1":   "KERNEL-6.12.11",
+		"boot/initramfs-6.12.11-arch1-1.img": "INITRD-6.12.11",
+		"boot/efi/loader/loader.conf":    "# preexisting bootctl config\ndefault stale.conf\ntimeout 3\n",
+	})
+	var bootctlCalls []string
+	chrootExec = func(_ string, _ io.Writer, name string, args ...string) error {
+		call := name + " " + strings.Join(args, " ")
+		bootctlCalls = append(bootctlCalls, call)
+		if name == "bootctl" && !slices.Contains(args, "--no-variables") {
+			return fmt.Errorf("mock NVRAM read-only")
+		}
+		return nil
+	}
+	sdProf := &TargetProfile{
+		TargetRoot:     sdRoot,
+		DistroID:       "arch",
+		PrettyName:     "Arch Linux",
+		PkgManagerName: "pacman",
+		IsUEFI:         true,
+		RootDeviceSpec: "UUID=" + sdUUID,
+		RootFsType:     "btrfs",
+	}
+	if err := installSystemdBootUEFI(sdProf, io.Discard); err != nil {
+		t.Fatalf("installSystemdBootUEFI: %v", err)
+	}
+	if len(bootctlCalls) != 2 || !strings.Contains(bootctlCalls[1], "--no-variables") {
+		t.Fatalf("expected bootctl --no-variables fallback, got calls: %v", bootctlCalls)
+	}
+	entry11, err := os.ReadFile(filepath.Join(sdRoot, "boot/efi/loader/entries/arch-6.12.11-arch1-1.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entryText := string(entry11)
+	if !strings.Contains(entryText, "initrd  /amd-ucode.img\ninitrd  /intel-ucode.img\ninitrd  /initramfs-6.12.11-arch1-1.img\n") {
+		t.Fatalf("systemd-boot entry missing both microcode images:\n%s", entryText)
+	}
+	if !strings.Contains(entryText, "options root=UUID="+sdUUID+" quiet loglevel=3 nvidia_drm.modeset=1 rw rootflags=subvol=@\n") {
+		t.Fatalf("systemd-boot entry did not propagate aligned /etc/kernel/cmdline options:\n%s", entryText)
+	}
+	loaderRaw, err := os.ReadFile(filepath.Join(sdRoot, "boot/efi/loader/loader.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(loaderRaw), "default arch-6.12.11-arch1-1.conf\n") {
+		t.Fatalf("loader.conf was not updated to newest kernel default:\n%s", string(loaderRaw))
+	}
+
+	// 7. UTC timezone handling (both Etc/UTC and flat zoneinfo/UTC, never probing zoneinfo/UTC/UTC)
+	tzRootEtc := t.TempDir()
+	writeTree(t, tzRootEtc, map[string]string{"usr/share/zoneinfo/Etc/UTC": "TZif2..."})
+	if err := configureTargetTimezone(tzRootEtc, "UTC", "UTC"); err != nil {
+		t.Fatalf("configureTargetTimezone(Etc/UTC layout): %v", err)
+	}
+	if link, err := os.Readlink(filepath.Join(tzRootEtc, "etc/localtime")); err != nil || link != "/usr/share/zoneinfo/Etc/UTC" {
+		t.Fatalf("localtime symlink = %q (%v), want /usr/share/zoneinfo/Etc/UTC", link, err)
+	}
+
+	tzRootFlat := t.TempDir()
+	writeTree(t, tzRootFlat, map[string]string{"usr/share/zoneinfo/UTC": "TZif2..."})
+	if err := configureTargetTimezone(tzRootFlat, "UTC", "UTC"); err != nil {
+		t.Fatalf("configureTargetTimezone(flat UTC layout): %v", err)
+	}
+	if link, err := os.Readlink(filepath.Join(tzRootFlat, "etc/localtime")); err != nil || link != "/usr/share/zoneinfo/UTC" {
+		t.Fatalf("localtime symlink = %q (%v), want /usr/share/zoneinfo/UTC", link, err)
+	}
+	if reg, zn := parseTimezoneSpec("UTC"); reg != "UTC" || zn != "UTC" {
+		t.Fatalf("parseTimezoneSpec(UTC) = (%q, %q), want (UTC, UTC)", reg, zn)
+	}
+	if reg, zn := parseTimezoneSpec("Etc/UTC"); reg != "UTC" || zn != "UTC" {
+		t.Fatalf("parseTimezoneSpec(Etc/UTC) = (%q, %q), want (UTC, UTC)", reg, zn)
 	}
 }

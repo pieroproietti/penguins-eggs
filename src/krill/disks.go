@@ -739,13 +739,13 @@ func DetectSystemDefaults(liveUser string) SystemDefaults {
 	if target, err := os.Readlink("/etc/localtime"); err == nil {
 		if idx := strings.Index(target, "zoneinfo/"); idx >= 0 {
 			tz := target[idx+len("zoneinfo/"):]
-			if parts := strings.SplitN(tz, "/", 2); len(parts) == 2 {
-				d.Region, d.Zone = parts[0], parts[1]
+			if reg, zn := parseTimezoneSpec(tz); reg != "" && zn != "" {
+				d.Region, d.Zone = reg, zn
 			}
 		}
 	} else if raw, err := os.ReadFile("/etc/timezone"); err == nil {
-		if parts := strings.SplitN(strings.TrimSpace(string(raw)), "/", 2); len(parts) == 2 {
-			d.Region, d.Zone = parts[0], parts[1]
+		if reg, zn := parseTimezoneSpec(strings.TrimSpace(string(raw))); reg != "" && zn != "" {
+			d.Region, d.Zone = reg, zn
 		}
 	}
 
@@ -802,6 +802,21 @@ func DetectSystemDefaults(liveUser string) SystemDefaults {
 	d.NetIfaces = DetectNetworkInterfaces(d.NetIface)
 
 	return d
+}
+
+func parseTimezoneSpec(tz string) (region, zone string) {
+	trimmed := strings.Trim(strings.TrimSpace(tz), "/")
+	if trimmed == "" {
+		return "", ""
+	}
+	switch strings.ToUpper(trimmed) {
+	case "UTC", "ETC/UTC", "UCT", "ETC/UCT", "UNIVERSAL", "GMT", "ETC/GMT":
+		return "UTC", "UTC"
+	}
+	if parts := strings.SplitN(trimmed, "/", 2); len(parts) == 2 && parts[0] != "" && parts[1] != "" {
+		return parts[0], parts[1]
+	}
+	return "", ""
 }
 
 // DetectNetworkInterfaces lists non-loopback network interfaces present on the system,

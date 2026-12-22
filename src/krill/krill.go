@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode"
 
 	"penguins-eggs/src/census"
@@ -107,17 +108,64 @@ func ValidatePlanForArch(plan *InstallPlan, goarch string, isUEFI bool) error {
 	if st, err := os.Stat(plan.UnpackSource); err != nil || st.IsDir() {
 		return fmt.Errorf("SquashFS image not found: %s", plan.UnpackSource)
 	}
+
+	tableType := strings.TrimSpace(plan.TableType)
+	if tableType != "" && tableType != "gpt" && tableType != "msdos" {
+		return fmt.Errorf("invalid partition table type: %q (expected gpt or msdos)", plan.TableType)
+	}
+
+	fsType := strings.TrimSpace(plan.FsType)
+	if fsType == "" {
+		fsType = "ext4"
+	}
+	switch fsType {
+	case "ext4", "btrfs", "xfs":
+	case "f2fs":
+		if !isUEFI && !RequiresUEFIArch(goarch) {
+			return fmt.Errorf("f2fs filesystem is not supported on Legacy BIOS systems (use ext4, btrfs, or xfs)")
+		}
+	default:
+		return fmt.Errorf("unsupported root filesystem: %q (allowed: ext4, btrfs, xfs, f2fs)", plan.FsType)
+	}
+
+	swapChoice := strings.TrimSpace(plan.Swap)
+	if swapChoice == "" {
+		swapChoice = "none"
+	}
+
 	switch plan.Mode {
 	case "", "erase":
 		if strings.TrimSpace(plan.Device) == "" {
 			return fmt.Errorf("no target disk selected")
 		}
+		switch swapChoice {
+		case "none", "small", "suspend", "file":
+		default:
+			return fmt.Errorf("invalid swap mode %q for erase mode (allowed: none, small, suspend, file)", plan.Swap)
+		}
 	case "replace":
-		if strings.TrimSpace(plan.TargetPartition) == "" {
+		targetPart := strings.TrimSpace(plan.TargetPartition)
+		espPart := strings.TrimSpace(plan.EspPartition)
+		homePart := strings.TrimSpace(plan.HomePartition)
+		if targetPart == "" {
 			return fmt.Errorf("no root partition selected for replace mode")
 		}
-		if (isUEFI || RequiresUEFIArch(goarch)) && strings.TrimSpace(plan.EspPartition) == "" {
+		if (isUEFI || RequiresUEFIArch(goarch)) && espPart == "" {
 			return fmt.Errorf("no EFI (ESP) partition selected for UEFI boot")
+		}
+		if espPart != "" && filepath.Clean(espPart) == filepath.Clean(targetPart) {
+			return fmt.Errorf("root partition and ESP partition must be distinct (%s)", targetPart)
+		}
+		if homePart != "" && filepath.Clean(homePart) == filepath.Clean(targetPart) {
+			return fmt.Errorf("root partition and /home partition must be distinct (%s)", targetPart)
+		}
+		if espPart != "" && homePart != "" && filepath.Clean(espPart) == filepath.Clean(homePart) {
+			return fmt.Errorf("ESP partition and /home partition must be distinct (%s)", espPart)
+		}
+		switch swapChoice {
+		case "none", "file":
+		default:
+			return fmt.Errorf("invalid swap mode %q for replace mode (allowed: none, file)", plan.Swap)
 		}
 	default:
 		return fmt.Errorf("invalid partitioning mode: %q", plan.Mode)
@@ -125,11 +173,17 @@ func ValidatePlanForArch(plan *InstallPlan, goarch string, isUEFI bool) error {
 
 	if plan.LiveMeta.Mode == sys.ModeStandard {
 		login := strings.TrimSpace(plan.Login)
-		if login == "" || login == "root" || login == "nobody" {
-			return fmt.Errorf("invalid username: %q", plan.Login)
+		if err := sys.ValidatePosixUsername(login); err != nil {
+			return err
+		}
+		if strings.ContainsAny(plan.Fullname, ":\r\n\x00") {
+			return fmt.Errorf("invalid full name %q: must not contain ':' or control characters", plan.Fullname)
 		}
 		if plan.UserPass == "" {
 			return fmt.Errorf("user password cannot be empty")
+		}
+		if strings.ContainsAny(plan.UserPass, "\r\n\x00") || strings.ContainsAny(plan.RootPass, "\r\n\x00") {
+			return fmt.Errorf("password must not contain newline or null characters")
 		}
 	}
 
@@ -400,11 +454,42 @@ func detectRAMMiB() int {
 	return 2048
 }
 
+func (c *engineCtx) verifyFormattingTools() error {
+	p := c.plan
+	required := []string{"mkfs." + p.FsType}
+	if p.Mode != "replace" {
+		if p.TableType == "gpt" {
+			required = append(required, "mkfs.vfat")
+		}
+		if swapPartitionMiB(p.Swap) > 0 {
+			required = append(required, "mkswap")
+		}
+	}
+	for _, tool := range required {
+		if _, err := lookupSystemBin(tool); err != nil {
+			return fmt.Errorf("required formatting tool %q not found on live system: %w", tool, err)
+		}
+	}
+	return nil
+}
+
 func stepPartition(c *engineCtx) error {
 	p := c.plan
+	if err := ValidatePlan(p); err != nil {
+		return err
+	}
+	if err := c.verifyFormattingTools(); err != nil {
+		return err
+	}
+
 	if p.Mode == "replace" {
-		if err := ensureDeviceNotMounted(p.TargetPartition); err != nil {
-			return err
+		for _, part := range []string{p.TargetPartition, p.EspPartition, p.HomePartition} {
+			if strings.TrimSpace(part) == "" {
+				continue
+			}
+			if err := ensureDeviceNotMounted(part); err != nil {
+				return err
+			}
 		}
 		_ = c.run("wipefs", "-a", p.TargetPartition)
 		if err := c.formatFs(p.TargetPartition, p.FsType); err != nil {
@@ -487,23 +572,148 @@ func (c *engineCtx) formatFs(device, fs string) error {
 }
 
 func ensureDeviceNotMounted(dev string) error {
-	raw, err := os.ReadFile("/proc/mounts")
-	if err != nil {
-		return nil
+	return checkDeviceNotInUse(dev, "/proc/mounts", "/proc/swaps", "/sys/class/block")
+}
+
+func matchesDiskOrPartition(candidateDev, targetDev string) bool {
+	if candidateDev == "" || targetDev == "" {
+		return false
 	}
-	for _, ln := range strings.Split(string(raw), "\n") {
-		fields := strings.Fields(ln)
-		if len(fields) >= 2 {
-			src := fields[0]
-			if src == dev || strings.HasPrefix(src, dev) {
-				// Avoid false positives such as /dev/sda vs /dev/sdaa
-				rest := strings.TrimPrefix(src, dev)
-				if rest == "" || (rest[0] >= '0' && rest[0] <= '9') || (len(rest) > 1 && rest[0] == 'p' && rest[1] >= '0' && rest[1] <= '9') {
-					return fmt.Errorf("device %s (or partition %s on %s) is currently mounted", dev, src, fields[1])
+	if candidateDev == targetDev {
+		return true
+	}
+	if !strings.HasPrefix(candidateDev, targetDev) {
+		return false
+	}
+	rest := strings.TrimPrefix(candidateDev, targetDev)
+	if len(rest) == 0 {
+		return true
+	}
+	// Avoid false positives such as /dev/sda vs /dev/sdaa
+	if rest[0] >= '0' && rest[0] <= '9' {
+		return true
+	}
+	if len(rest) > 1 && rest[0] == 'p' && rest[1] >= '0' && rest[1] <= '9' {
+		return true
+	}
+	return false
+}
+
+func unescapeOctalProcPath(raw string) string {
+	if !strings.ContainsRune(raw, '\\') {
+		return raw
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '\\' && i+3 < len(raw) {
+			if val, err := strconv.ParseUint(raw[i+1:i+4], 8, 8); err == nil {
+				b.WriteByte(byte(val))
+				i += 3
+				continue
+			}
+		}
+		b.WriteByte(raw[i])
+	}
+	return b.String()
+}
+
+func checkDeviceNotInUse(dev, procMountsPath, procSwapsPath, sysClassBlockDir string) error {
+	cleanDev := filepath.Clean(strings.TrimSpace(dev))
+	if cleanDev == "" || cleanDev == "." {
+		return fmt.Errorf("empty device path")
+	}
+
+	targets := []string{cleanDev}
+	if resolved, err := filepath.EvalSymlinks(cleanDev); err == nil {
+		realDev := filepath.Clean(resolved)
+		if realDev != "" && realDev != cleanDev {
+			targets = append(targets, realDev)
+		}
+	}
+
+	matchesAnyTarget := func(src string) bool {
+		cleanSrc := filepath.Clean(unescapeOctalProcPath(src))
+		for _, t := range targets {
+			if matchesDiskOrPartition(cleanSrc, t) {
+				return true
+			}
+		}
+		if resolvedSrc, err := filepath.EvalSymlinks(cleanSrc); err == nil {
+			realSrc := filepath.Clean(resolvedSrc)
+			for _, t := range targets {
+				if matchesDiskOrPartition(realSrc, t) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	// 1. Check active filesystem mounts in /proc/mounts
+	if raw, err := os.ReadFile(procMountsPath); err == nil {
+		for _, ln := range strings.Split(string(raw), "\n") {
+			fields := strings.Fields(ln)
+			if len(fields) >= 2 && strings.HasPrefix(fields[0], "/") {
+				if matchesAnyTarget(fields[0]) {
+					return fmt.Errorf("device %s (or partition %s on %s) is currently mounted", dev, fields[0], unescapeOctalProcPath(fields[1]))
 				}
 			}
 		}
 	}
+
+	// 2. Check active swap devices in /proc/swaps
+	if raw, err := os.ReadFile(procSwapsPath); err == nil {
+		for i, ln := range strings.Split(string(raw), "\n") {
+			fields := strings.Fields(ln)
+			if len(fields) == 0 {
+				continue
+			}
+			if i == 0 && strings.EqualFold(fields[0], "Filename") {
+				continue
+			}
+			if strings.HasPrefix(fields[0], "/") && matchesAnyTarget(fields[0]) {
+				return fmt.Errorf("device %s (or partition %s) is currently active as swap", dev, fields[0])
+			}
+		}
+	}
+
+	// 3. Check active LVM / dm-crypt (LUKS) / mdraid holders in /sys/class/block/*/holders
+	if sysClassBlockDir != "" {
+		entries, err := os.ReadDir(sysClassBlockDir)
+		if err == nil {
+			targetBases := make([]string, 0, len(targets))
+			for _, t := range targets {
+				if strings.HasPrefix(t, "/dev/") {
+					targetBases = append(targetBases, filepath.Base(t))
+				}
+			}
+			for _, e := range entries {
+				name := e.Name()
+				matched := false
+				for _, tb := range targetBases {
+					if matchesDiskOrPartition(name, tb) {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					continue
+				}
+				holdersDir := filepath.Join(sysClassBlockDir, name, "holders")
+				holders, hErr := os.ReadDir(holdersDir)
+				if hErr != nil || len(holders) == 0 {
+					continue
+				}
+				names := make([]string, 0, len(holders))
+				for _, h := range holders {
+					names = append(names, h.Name())
+				}
+				return fmt.Errorf("device %s (/dev/%s) has active device-mapper/RAID holders: %s", dev, name, strings.Join(names, ", "))
+			}
+		}
+	}
+
 	return nil
 }
 
@@ -548,6 +758,7 @@ func stepMount(c *engineCtx) error {
 		if err := c.run("mount", "-o", "subvol=@,"+opts, l.Root, p.TargetRoot); err != nil {
 			return err
 		}
+		_ = syscall.Mount("", p.TargetRoot, "", syscall.MS_PRIVATE, "")
 
 		type subMount struct{ sv, dir string }
 		var mounts []subMount
@@ -574,6 +785,7 @@ func stepMount(c *engineCtx) error {
 		if err := c.run("mount", "-t", p.FsType, l.Root, p.TargetRoot); err != nil {
 			return err
 		}
+		_ = syscall.Mount("", p.TargetRoot, "", syscall.MS_PRIVATE, "")
 	}
 
 	if l.Home != "" {
@@ -599,40 +811,109 @@ func stepMount(c *engineCtx) error {
 }
 
 func (c *engineCtx) ensureChrootVirtualMounts() error {
-	procDir := c.tpath("proc")
-	if isMountedPoint(procDir) {
-		return nil
+	return setupTargetVirtualMounts(
+		c.plan.TargetRoot,
+		func(args ...string) error { return c.run("mount", args...) },
+		func(dir string) error { return syscall.Mount("", dir, "", uintptr(syscall.MS_SLAVE|syscall.MS_REC), "") },
+		func(src, dir string) error {
+			return syscall.Mount(src, dir, "", uintptr(syscall.MS_REMOUNT|syscall.MS_BIND|syscall.MS_RDONLY), "")
+		},
+		c.logf,
+	)
+}
+
+func setupTargetVirtualMounts(
+	targetRoot string,
+	runMount func(args ...string) error,
+	makeRSlave func(dir string) error,
+	remountRO func(src, dir string) error,
+	logWarn func(format string, a ...any),
+) error {
+	if isMountedPoint(targetRoot) {
+		_ = syscall.Mount("", targetRoot, "", syscall.MS_PRIVATE, "")
 	}
-	type vMount struct {
-		args []string
-		dir  string
-	}
-	vms := []vMount{
-		{[]string{"-t", "proc", "proc"}, c.tpath("proc")},
-		{[]string{"-t", "sysfs", "sys"}, c.tpath("sys")},
-		{[]string{"--bind", "/dev"}, c.tpath("dev")},
-		{[]string{"-t", "devpts", "devpts"}, c.tpath("dev/pts")},
-		{[]string{"-t", "tmpfs", "tmpfs"}, c.tpath("run")},
-	}
-	if pathExists("/run/udev") {
-		vms = append(vms, vMount{[]string{"--bind", "/run/udev"}, c.tpath("run/udev")})
-	}
-	if pathExists("/sys/firmware/efi/efivars") {
-		vms = append(vms, vMount{[]string{"-t", "efivarfs", "efivarfs"}, c.tpath("sys/firmware/efi/efivars")})
-	}
-	for _, vm := range vms {
-		if err := os.MkdirAll(vm.dir, 0755); err != nil {
-			return err
+
+	mountOnce := func(dir string, optional bool, args ...string) (bool, error) {
+		if isMountedPoint(dir) {
+			return false, nil
 		}
-		if err := c.run("mount", append(vm.args, vm.dir)...); err != nil {
-			// efivarfs may already be read-only or unmountable in some containers/VMs: tolerate efivarfs only
-			if strings.HasSuffix(vm.dir, "efivars") {
-				c.logf("warning: efivarfs mount skipped: %v", err)
-				continue
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			if optional {
+				return false, nil
 			}
+			return false, err
+		}
+		if err := runMount(append(args, dir)...); err != nil {
+			if optional {
+				if logWarn != nil {
+					logWarn("warning: optional mount %s skipped: %v", dir, err)
+				}
+				return false, nil
+			}
+			return false, err
+		}
+		return true, nil
+	}
+
+	if _, err := mountOnce(filepath.Join(targetRoot, "proc"), false, "-t", "proc", "proc"); err != nil {
+		return err
+	}
+	if _, err := mountOnce(filepath.Join(targetRoot, "sys"), false, "-t", "sysfs", "sys"); err != nil {
+		return err
+	}
+
+	// Bind /dev recursively (--rbind, falling back to --bind) and IMMEDIATELY switch propagation
+	// to MS_SLAVE|MS_REC before mounting devpts so a new devpts instance can never propagate
+	// back onto the live host's /dev/pts when host /dev is MS_SHARED (systemd default).
+	devDir := filepath.Join(targetRoot, "dev")
+	if !isMountedPoint(devDir) {
+		if err := os.MkdirAll(devDir, 0755); err != nil {
 			return err
 		}
+		if err := runMount("--rbind", "/dev", devDir); err != nil {
+			if bindErr := runMount("--bind", "/dev", devDir); bindErr != nil {
+				return bindErr
+			}
+		}
 	}
+	if makeRSlave != nil {
+		_ = makeRSlave(devDir)
+	}
+
+	devPtsDir := filepath.Join(targetRoot, "dev/pts")
+	if !isMountedPoint(devPtsDir) {
+		if _, err := mountOnce(devPtsDir, false, "-t", "devpts", "-o", "gid=5,mode=0620,ptmxmode=0666", "devpts"); err != nil {
+			// Fallback without options for minimal BusyBox mount implementations
+			if _, fbErr := mountOnce(devPtsDir, false, "-t", "devpts", "devpts"); fbErr != nil {
+				return fbErr
+			}
+		}
+	}
+
+	if _, err := mountOnce(filepath.Join(targetRoot, "run"), false, "-t", "tmpfs", "tmpfs"); err != nil {
+		return err
+	}
+
+	if pathExists("/run/udev") {
+		runUdevDir := filepath.Join(targetRoot, "run/udev")
+		mountedNow, err := mountOnce(runUdevDir, true, "--bind", "/run/udev")
+		if err != nil {
+			return err
+		}
+		if mountedNow || isMountedPoint(runUdevDir) {
+			if makeRSlave != nil {
+				_ = makeRSlave(runUdevDir)
+			}
+			if remountRO != nil {
+				_ = remountRO("/run/udev", runUdevDir)
+			}
+		}
+	}
+
+	if pathExists("/sys/firmware/efi/efivars") {
+		_, _ = mountOnce(filepath.Join(targetRoot, "sys/firmware/efi/efivars"), true, "-t", "efivarfs", "efivarfs")
+	}
+
 	return nil
 }
 
@@ -644,7 +925,7 @@ func isMountedPoint(target string) bool {
 	}
 	for _, ln := range strings.Split(string(raw), "\n") {
 		fields := strings.Fields(ln)
-		if len(fields) >= 2 && fields[1] == clean {
+		if len(fields) >= 2 && filepath.Clean(unescapeOctalProcPath(fields[1])) == clean {
 			return true
 		}
 	}
@@ -838,18 +1119,57 @@ func stepLocale(c *engineCtx) error {
 		}
 	}
 
-	if c.plan.Region != "" && c.plan.Zone != "" {
-		tz := c.plan.Region + "/" + c.plan.Zone
-		for _, base := range []string{"usr/share/zoneinfo", "etc/zoneinfo"} {
-			if pathExists(c.tpath(base, c.plan.Region, c.plan.Zone)) {
-				_ = os.Remove(c.tpath("etc/localtime"))
-				_ = os.Symlink("/"+base+"/"+tz, c.tpath("etc/localtime"))
-				_ = os.WriteFile(c.tpath("etc/timezone"), []byte(tz+"\n"), 0644)
-				break
-			}
+	if c.plan.Region != "" || c.plan.Zone != "" {
+		if err := configureTargetTimezone(c.plan.TargetRoot, c.plan.Region, c.plan.Zone); err != nil {
+			c.logf("warning: timezone configuration (%s/%s): %v", c.plan.Region, c.plan.Zone, err)
 		}
 	}
 	return nil
+}
+
+func isRegularOrSymlinkZoneFile(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
+}
+
+func configureTargetTimezone(targetRoot, region, zone string) error {
+	reg := strings.TrimSpace(region)
+	zn := strings.TrimSpace(zone)
+	if reg == "" && zn == "" {
+		return nil
+	}
+
+	var relCandidates []string
+	if (strings.EqualFold(reg, "UTC") && (zn == "" || strings.EqualFold(zn, "UTC"))) ||
+		(strings.EqualFold(reg, "Etc") && strings.EqualFold(zn, "UTC")) ||
+		(reg == "" && strings.EqualFold(zn, "UTC")) {
+		// Never probe zoneinfo/UTC/UTC (UTC is a file in zoneinfo, while Etc/UTC is in Etc/)
+		relCandidates = []string{"Etc/UTC", "UTC"}
+	} else if reg != "" && zn != "" {
+		relCandidates = []string{reg + "/" + zn}
+	} else if reg != "" {
+		relCandidates = []string{reg}
+	}
+
+	for _, base := range []string{"usr/share/zoneinfo", "etc/zoneinfo"} {
+		for _, rel := range relCandidates {
+			cand := filepath.Join(targetRoot, base, filepath.FromSlash(rel))
+			if !isRegularOrSymlinkZoneFile(cand) {
+				continue
+			}
+			etcDir := filepath.Join(targetRoot, "etc")
+			if err := os.MkdirAll(etcDir, 0755); err != nil {
+				return err
+			}
+			localtimePath := filepath.Join(etcDir, "localtime")
+			_ = os.Remove(localtimePath)
+			if err := os.Symlink("/"+base+"/"+rel, localtimePath); err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(etcDir, "timezone"), []byte(rel+"\n"), 0644)
+		}
+	}
+	return fmt.Errorf("zoneinfo not found for %s/%s", reg, zn)
 }
 
 func stepKeyboard(c *engineCtx) error {

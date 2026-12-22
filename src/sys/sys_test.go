@@ -11,11 +11,34 @@ import (
 )
 
 func TestValidateWorkDir(t *testing.T) {
-	invalid := []string{"", "   ", "/", "///", ".", "relative/path", "../eggs"}
+	invalid := []string{
+		"", "   ", "/", "///", ".", "relative/path", "../eggs",
+		"/home", "/var", "/tmp", "/var/tmp", "/opt", "/srv", "/mnt", "/media", "/root", "/run",
+		"/etc", "/etc/penguins-eggs.d", "/usr", "/usr/local/eggs", "/boot", "/boot/efi",
+		"/bin", "/sbin", "/lib", "/lib64", "/dev/shm", "/proc/1", "/sys/fs",
+		"/home/eggs\nevil",
+	}
 	for _, p := range invalid {
 		if _, err := ValidateWorkDir(p); err == nil {
 			t.Errorf("ValidateWorkDir(%q) should have failed but returned nil", p)
 		}
+	}
+
+	// Symlink inside a valid parent pointing to "/" or "/home" must also be rejected
+	tmpBase := t.TempDir()
+	symRoot := filepath.Join(tmpBase, "link-to-root")
+	if err := os.Symlink("/", symRoot); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ValidateWorkDir(symRoot); err == nil {
+		t.Errorf("ValidateWorkDir(%q -> /) should have failed", symRoot)
+	}
+	symHome := filepath.Join(tmpBase, "link-to-home")
+	if err := os.Symlink("/home", symHome); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ValidateWorkDir(symHome); err == nil {
+		t.Errorf("ValidateWorkDir(%q -> /home) should have failed", symHome)
 	}
 
 	got, err := ValidateWorkDir("/home/eggs/build/../")
@@ -24,6 +47,13 @@ func TestValidateWorkDir(t *testing.T) {
 	}
 	if got != "/home/eggs" {
 		t.Errorf("got %q, expected %q", got, "/home/eggs")
+	}
+
+	// Verify OverlayFS option escaping for paths containing ':', ',', or '\'
+	rawOvl := `/home/eggs:v1,test\dir/upper`
+	wantOvl := `/home/eggs\:v1\,test\\dir/upper`
+	if gotEsc := EscapeOverlayOptionPath(rawOvl); gotEsc != wantOvl {
+		t.Errorf("EscapeOverlayOptionPath(%q) = %q, want %q", rawOvl, gotEsc, wantOvl)
 	}
 }
 
@@ -119,6 +149,105 @@ func TestCryptSHA512GlibcVector(t *testing.T) {
 	want := "$6$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBnIFNjnQJuesI68u4OTLiBFdcbYEdFCoEOfaS35inz1"
 	if got != want {
 		t.Fatalf("CryptSHA512 does not match glibc vector:\ngot:  %s\nwant: %s", got, want)
+	}
+}
+
+func TestHashShadowPasswordAndPosixUsername(t *testing.T) {
+	// 1. Plaintext passwords starting with '$' MUST be hashed (not passed through verbatim!)
+	for _, plain := range []string{"$uperSecret1!", "$", "$6$short", "$9$notreal$abcdef", "$y$bad"} {
+		hashed, err := HashShadowPassword(plain)
+		if err != nil {
+			t.Fatalf("HashShadowPassword(%q) unexpected error: %v", plain, err)
+		}
+		if hashed == plain || !strings.HasPrefix(hashed, "$6$") || !IsShadowPasswordHash(hashed) {
+			t.Fatalf("HashShadowPassword(%q) did not produce a valid $6$ hash: got %q", plain, hashed)
+		}
+	}
+
+	// 2. Real recognized crypt(3) hashes must be preserved unchanged
+	validHashes := []string{
+		"$6$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBnIFNjnQJuesI68u4OTLiBFdcbYEdFCoEOfaS35inz1",
+		"$6$rounds=5000$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBnIFNjnQJuesI68u4OTLiBFdcbYEdFCoEOfaS35inz1",
+		"$5$saltstring$5B8vYYiY.CVt1RlTTf8KbXBH3hsxY/GNooZaBBGWEc5",
+		"$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW",
+		"$y$j9T$F5Jx5fExr515/g3s2p7.N.$8f7A2B1C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q7R8S9T0",
+		"$1$deadbeef$0Huu6KHrKLVWfqa4WljDE0",
+	}
+	for _, vh := range validHashes {
+		if !IsShadowPasswordHash(vh) {
+			t.Errorf("IsShadowPasswordHash(%q) = false, want true", vh)
+		}
+		got, err := HashShadowPassword(vh)
+		if err != nil || got != vh {
+			t.Errorf("HashShadowPassword(validHash) = (%q, %v), want (%q, nil)", got, err, vh)
+		}
+	}
+
+	// 3. Control characters in password must error
+	if _, err := HashShadowPassword("bad\npass"); err == nil {
+		t.Error("expected error for newline in password")
+	}
+
+	// 4. POSIX username validation
+	for _, okUser := range []string{"live", "artisan", "_builder", "penguin-01", "a_b-c9"} {
+		if err := ValidatePosixUsername(okUser); err != nil {
+			t.Errorf("ValidatePosixUsername(%q) failed unexpectedly: %v", okUser, err)
+		}
+	}
+	for _, badUser := range []string{
+		"", "root", "nobody", "daemon", "sshd",
+		"../root", "live/../../etc", "-flag", "9user", "UpperCase",
+		"user:name", "user name", "a\nb", strings.Repeat("a", 33),
+	} {
+		if err := ValidatePosixUsername(badUser); err == nil {
+			t.Errorf("ValidatePosixUsername(%q) should have failed", badUser)
+		}
+	}
+}
+
+func TestCompareKernelVersionsOrdering(t *testing.T) {
+	ordered := []string{
+		"5.15.0-9-generic",
+		"5.15.0-101-generic",
+		"6.9.12-amd64",
+		"6.12-amd64",
+		"6.12.0-rc2",
+		"6.12.0-rc10",
+		"6.12.0",
+		"6.12.0-1-amd64",
+		"6.12.4-arch1-1",
+		"6.12.11-arch1-1",
+		"6.12.57-amd64",
+	}
+	for i := 0; i < len(ordered)-1; i++ {
+		a, b := ordered[i], ordered[i+1]
+		if cmp := CompareKernelVersions(a, b); cmp >= 0 {
+			t.Errorf("CompareKernelVersions(%q, %q) = %d, want < 0", a, b, cmp)
+		}
+		if cmp := CompareKernelVersions(b, a); cmp <= 0 {
+			t.Errorf("CompareKernelVersions(%q, %q) = %d, want > 0", b, a, cmp)
+		}
+	}
+
+	// Verify DetectKernel selects 6.12.57 over 6.9.12 (where lexicographic sort picked 6.9.12!)
+	root := t.TempDir()
+	for _, kv := range []string{"6.9.12-deb13-amd64", "6.12.57-deb13-amd64", "5.15.0-9-generic", "5.15.0-101-generic"} {
+		if err := os.MkdirAll(filepath.Join(root, "lib/modules", kv), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(root, "boot"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "boot", "vmlinuz-"+kv), []byte("kernel-"+kv), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	info, err := DetectKernel(root)
+	if err != nil {
+		t.Fatalf("DetectKernel failed: %v", err)
+	}
+	if info.Version != "6.12.57-deb13-amd64" {
+		t.Fatalf("DetectKernel picked %q, want %q", info.Version, "6.12.57-deb13-amd64")
 	}
 }
 

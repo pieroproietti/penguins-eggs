@@ -281,6 +281,12 @@ func installKamikazeSELinuxService(prof *TargetProfile, origTimeout string, out 
 	}
 	root := prof.TargetRoot
 	efiID := sanitizeBootloaderID(prof.DistroID)
+	skipVendorEFIMkconfig := "0"
+	if prof.PkgManagerName == "dnf" {
+		// Fedora 34+ / RHEL 9+ keeps a 4-line forwarding stub in /boot/efi/EFI/<id>/grub.cfg
+		// pointing to /boot/grub2/grub.cfg; regenerating /boot/grub2/grub.cfg alone is sufficient.
+		skipVendorEFIMkconfig = "1"
+	}
 
 	scriptPath := filepath.Join(root, kamikazeScriptRel)
 	if err := os.MkdirAll(filepath.Dir(scriptPath), 0755); err != nil {
@@ -317,12 +323,18 @@ echo "[$(date)] /etc/default/grub updated. Regenerating GRUB configuration..."
 if command -v grub2-mkconfig >/dev/null 2>&1; then
     [ -d /boot/grub2 ] && grub2-mkconfig -o /boot/grub2/grub.cfg
     EFI_ID="%s"
-    if [ -n "$EFI_ID" ] && [ -d "/boot/efi/EFI/$EFI_ID" ]; then
-        grub2-mkconfig -o "/boot/efi/EFI/$EFI_ID/grub.cfg"
+    SKIP_VENDOR_EFI="%s"
+    if [ "$SKIP_VENDOR_EFI" != "1" ] && [ -n "$EFI_ID" ] && [ -d "/boot/efi/EFI/$EFI_ID" ]; then
+        if ! grep -q "configfile " "/boot/efi/EFI/$EFI_ID/grub.cfg" 2>/dev/null; then
+            grub2-mkconfig -o "/boot/efi/EFI/$EFI_ID/grub.cfg"
+        fi
     fi
     for efi_cfg in /boot/efi/EFI/*/grub.cfg; do
         [ -f "$efi_cfg" ] || continue
-        if [ -n "$EFI_ID" ] && [ "$efi_cfg" = "/boot/efi/EFI/$EFI_ID/grub.cfg" ]; then
+        if [ "$SKIP_VENDOR_EFI" != "1" ] && [ -n "$EFI_ID" ] && [ "$efi_cfg" = "/boot/efi/EFI/$EFI_ID/grub.cfg" ]; then
+            continue
+        fi
+        if grep -q "configfile " "$efi_cfg" 2>/dev/null; then
             continue
         fi
         if grep -qE "enforcing=0|autorelabel=1" "$efi_cfg" 2>/dev/null; then
@@ -345,7 +357,7 @@ echo "[$(date)] Kamikaze operation completed. Executing final reboot..."
 wall "Krill: Post-installation and SELinux configuration completed. Final reboot in progress..." 2>/dev/null || true
 sleep 2
 systemctl reboot
-`, origTimeout, efiID)
+`, origTimeout, efiID, skipVendorEFIMkconfig)
 
 	if err := os.WriteFile(scriptPath, []byte(scriptBody), 0755); err != nil {
 		return err
@@ -369,7 +381,7 @@ systemctl reboot
 
 	serviceBody := fmt.Sprintf(`[Unit]
 Description=Krill SELinux Post-Install Cleanup
-%sAfter=local-fs.target multi-user.target
+%sAfter=local-fs.target systemd-user-sessions.service
 
 [Service]
 Type=oneshot
