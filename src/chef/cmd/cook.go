@@ -618,13 +618,22 @@ func defaultElevateChef(cmd *cobra.Command, recipePaths []string) error {
 		return c.Run()
 	}
 
+	envInvoke := []string{"env", "CHEF_ELEVATED=1"}
+	if curUsername != "" {
+		envInvoke = append(envInvoke, "CHEF_USER="+curUsername)
+	}
+	if curHome != "" {
+		envInvoke = append(envInvoke, "CHEF_USER_HOME="+curHome)
+	}
+	envInvoke = append(envInvoke, selfBin)
+	envInvoke = append(envInvoke, childArgs...)
+
 	if sudoPath, err := exec.LookPath("sudo"); err == nil {
 		var sudoArgs []string
 		if !interactive {
 			sudoArgs = append(sudoArgs, "-n")
 		}
-		sudoArgs = append(sudoArgs, selfBin)
-		sudoArgs = append(sudoArgs, childArgs...)
+		sudoArgs = append(sudoArgs, envInvoke...)
 		return runElevated(sudoPath, sudoArgs)
 	}
 
@@ -633,27 +642,17 @@ func defaultElevateChef(cmd *cobra.Command, recipePaths []string) error {
 		if !interactive {
 			doasArgs = append(doasArgs, "-n")
 		}
-		doasArgs = append(doasArgs, selfBin)
-		doasArgs = append(doasArgs, childArgs...)
+		doasArgs = append(doasArgs, envInvoke...)
 		return runElevated(doasPath, doasArgs)
 	}
 
 	if pkPath, err := exec.LookPath("pkexec"); err == nil {
-		pkArgs := []string{"env", "CHEF_ELEVATED=1"}
-		if curUsername != "" {
-			pkArgs = append(pkArgs, "CHEF_USER="+curUsername)
-		}
-		if curHome != "" {
-			pkArgs = append(pkArgs, "CHEF_USER_HOME="+curHome)
-		}
-		pkArgs = append(pkArgs, selfBin)
-		pkArgs = append(pkArgs, childArgs...)
-		return runElevated(pkPath, pkArgs)
+		return runElevated(pkPath, envInvoke)
 	}
 
 	if interactive {
 		if suPath, err := exec.LookPath("su"); err == nil {
-			suArgs := append([]string{"root", "-c", `exec "$@"`, "sh", selfBin}, childArgs...)
+			suArgs := append([]string{"root", "-c", `exec "$@"`, "sh"}, envInvoke...)
 			return runElevated(suPath, suArgs)
 		}
 	}

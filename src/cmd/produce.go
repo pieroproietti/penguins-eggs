@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bufio"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"penguins-eggs/src/config"
 	"penguins-eggs/src/krill"
@@ -61,6 +65,8 @@ func runProduce(args []string) int {
 	dryRun := fs.Bool("dry-run", false, "Run preflight and prerequisites check without mounting or requiring root")
 	keepWork := fs.Bool("keep-work", false, "Keep staging isodir after ISO build")
 	useTmpfs := fs.Bool("tmpfs", true, "Mount tmpfs on liveroot/tmp during build")
+	luksPassStdin := fs.Bool("luks-passphrase-stdin", false, "Read LUKS2 passphrase from first line of stdin (--crypted)")
+	abortOnStdinEOF := fs.Bool("abort-on-stdin-eof", false, "Deliver SIGINT to process group when stdin reaches EOF (used by wizard)")
 
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -87,16 +93,34 @@ func runProduce(args []string) int {
 		mode = sys.ModeCrypted
 	}
 
+	stdinReader := bufio.NewReader(os.Stdin)
 	isAssumeYes := *assumeYes || *assumeYesLong
 	var luksPass string
 	luksCfg := ovary.DefaultLuksCryptoConfig()
 	if *crypted && !*dryRun {
-		var err error
-		luksPass, luksCfg, err = promptLuksSettings(isAssumeYes)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "LUKS configuration error: %v\n", err)
-			return 1
+		if *luksPassStdin {
+			var err error
+			luksPass, err = readLuksPassphraseFromReader(stdinReader)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "LUKS configuration error: %v\n", err)
+				return 1
+			}
+			printLuksProfileSummary(luksCfg)
+		} else {
+			var err error
+			luksPass, luksCfg, err = promptLuksSettings(isAssumeYes)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "LUKS configuration error: %v\n", err)
+				return 1
+			}
 		}
+	}
+
+	if *abortOnStdinEOF && !*dryRun {
+		stopStdinWatch := startStdinEOFAbortWatcher(stdinReader, func() {
+			_ = syscall.Kill(0, syscall.SIGINT)
+		})
+		defer stopStdinWatch()
 	}
 
 	opts := ovary.ProduceOptions{
@@ -180,4 +204,39 @@ func runPrerequisites(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+func readLuksPassphraseFromReader(r *bufio.Reader) (string, error) {
+	line, err := r.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", fmt.Errorf("failed reading LUKS passphrase from stdin: %w", err)
+	}
+	pass := strings.TrimRight(line, "\r\n")
+	if strings.TrimSpace(pass) == "" {
+		return "", fmt.Errorf("LUKS passphrase from stdin cannot be empty")
+	}
+	return pass, nil
+}
+
+func startStdinEOFAbortWatcher(r *bufio.Reader, onEOF func()) func() {
+	done := make(chan struct{})
+	go func() {
+		for {
+			_, err := r.ReadByte()
+			if err != nil {
+				select {
+				case <-done:
+					return
+				default:
+					if onEOF != nil {
+						onEOF()
+					}
+					return
+				}
+			}
+		}
+	}()
+	return func() {
+		close(done)
+	}
 }

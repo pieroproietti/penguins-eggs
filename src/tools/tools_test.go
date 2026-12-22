@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -229,4 +230,101 @@ func itoaTest(n int) string {
 		n /= 10
 	}
 	return string(digits)
+}
+
+func TestSyncSkelFromHomeExcludesSecretsPreservesPermsAndBaseline(t *testing.T) {
+	tmp := t.TempDir()
+	userHome := filepath.Join(tmp, "home", "artisan")
+	skelDir := filepath.Join(tmp, "etc", "skel")
+
+	// Pre-populate /etc/skel with a distro default file that must NOT be lost
+	if err := os.MkdirAll(skelDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skelDir, ".zshrc"), []byte("# distro default zshrc\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	mustWrite := func(rel string, body string, perm os.FileMode) {
+		t.Helper()
+		full := filepath.Join(userHome, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), perm); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(full, perm); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Legitimate desktop config files with distinct permissions
+	mustWrite(".bashrc", "export EDITOR=vim\n", 0644)
+	mustWrite(".config/app/private.conf", "theme=dark\n", 0600)
+	mustWrite(".config/app/shared.ini", "scale=1\n", 0664)
+	mustWrite(".config/autostart/startup.sh", "#!/bin/sh\nexit 0\n", 0750)
+
+	// Sensitive browser / credential / key directories that MUST NEVER be copied
+	mustWrite(".mozilla/firefox/profile/logins.json", `{"passwords":["secret"]}`, 0600)
+	mustWrite(".mozilla/firefox/profile/cookies.sqlite", "COOKIE_DATA", 0600)
+	mustWrite(".thunderbird/profile/key4.db", "MAIL_KEY", 0600)
+	mustWrite(".ssh/id_ed25519", "PRIVATE_SSH_KEY", 0600)
+	mustWrite(".gnupg/private-keys-v1.d/key.key", "GPG_SECRET", 0600)
+	mustWrite(".config/google-chrome/Default/Login Data", "CHROME_SECRETS", 0600)
+	mustWrite(".config/chromium/Default/Cookies", "CHROMIUM_COOKIES", 0600)
+	mustWrite(".config/keepassxc/passwords.kdbx", "KEEPASS_DB", 0600)
+	mustWrite(".local/share/keyrings/login.keyring", "GNOME_KEYRING", 0600)
+	mustWrite(".config/NetworkManager/wifi.nmconnection", "psk=mywifi", 0600)
+
+	// 1. Failing source home must leave existing /etc/skel untouched
+	if err := syncSkelFromHome(filepath.Join(tmp, "nonexistent-home"), skelDir, "gnome", false, io.Discard); err == nil {
+		t.Fatal("expected error for nonexistent source home")
+	}
+	if _, err := os.Stat(filepath.Join(skelDir, ".zshrc")); err != nil {
+		t.Fatalf("existing /etc/skel/.zshrc was destroyed on error: %v", err)
+	}
+
+	// 2. Valid sync merges into staging and swaps atomically
+	if err := syncSkelFromHome(userHome, skelDir, "gnome", false, io.Discard); err != nil {
+		t.Fatalf("syncSkelFromHome failed: %v", err)
+	}
+
+	// Distro default file preserved
+	if _, err := os.Stat(filepath.Join(skelDir, ".zshrc")); err != nil {
+		t.Fatalf("distro default /etc/skel/.zshrc was lost after sync: %v", err)
+	}
+
+	// Sensitive directories/files strictly excluded
+	for _, forbiddenRel := range []string{
+		".mozilla",
+		".thunderbird",
+		".ssh",
+		".gnupg",
+		".config/google-chrome",
+		".config/chromium",
+		".config/keepassxc",
+		".local/share/keyrings",
+		".config/NetworkManager",
+	} {
+		if _, err := os.Lstat(filepath.Join(skelDir, filepath.FromSlash(forbiddenRel))); !os.IsNotExist(err) {
+			t.Errorf("sensitive path %q must NOT exist in /etc/skel (stat err=%v)", forbiddenRel, err)
+		}
+	}
+
+	// Restrictive permissions preserved (0600 stays 0600, 0750 stays 0750, 0664 stripped of g+w -> 0644)
+	checkMode := func(rel string, want os.FileMode) {
+		t.Helper()
+		st, err := os.Stat(filepath.Join(skelDir, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("expected %s in /etc/skel: %v", rel, err)
+		}
+		if got := st.Mode().Perm(); got != want {
+			t.Errorf("%s mode = %04o, want %04o", rel, got, want)
+		}
+	}
+	checkMode(".bashrc", 0644)
+	checkMode(".config/app/private.conf", 0600)
+	checkMode(".config/app/shared.ini", 0644)
+	checkMode(".config/autostart/startup.sh", 0750)
 }

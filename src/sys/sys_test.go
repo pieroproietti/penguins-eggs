@@ -98,6 +98,10 @@ func TestParseWorkDirMounts(t *testing.T) {
 
 func TestEternitGuardCloseIdempotent(t *testing.T) {
 	tmp := t.TempDir()
+	var hookOrder []string
+	RegisterEternitCleanup("luks-1", func() { hookOrder = append(hookOrder, "luks-1") })
+	RegisterEternitCleanup("luks-2", func() { hookOrder = append(hookOrder, "luks-2") })
+
 	guard, err := StartEternitGuard(tmp)
 	if err != nil {
 		t.Fatalf("StartEternitGuard failed: %v", err)
@@ -107,6 +111,10 @@ func TestEternitGuardCloseIdempotent(t *testing.T) {
 	}
 	if err := guard.Close(); err != nil {
 		t.Fatalf("second Close() (idempotency) failed: %v", err)
+	}
+	// Registered emergency LUKS/temp hooks must run once in LIFO order
+	if !reflect.DeepEqual(hookOrder, []string{"luks-2", "luks-1"}) {
+		t.Fatalf("registered Eternit cleanup hooks ran in order %v, want [luks-2 luks-1]", hookOrder)
 	}
 }
 
@@ -443,6 +451,9 @@ func TestDetectLiveMediumSequentialMountpoints(t *testing.T) {
 		{"dracut via /live/filesystem.squashfs", "run/initramfs/live", "live/filesystem.squashfs"},
 		{"archiso via .disk/info", "run/archiso/bootmnt", ".disk/info"},
 		{"miso via .disk/info", "run/miso/bootmnt", ".disk/info"},
+		{"alpine toram via /lib/live/mount/toram.squashfs", "lib/live/mount", "toram.squashfs"},
+		{"dracut rd.live.ram=1 via /run/initramfs/squashed.img", "run/initramfs", "squashed.img"},
+		{"archiso copytoram via /run/archiso/copytoram/airootfs.sfs", "run/archiso/copytoram", "airootfs.sfs"},
 	}
 
 	for _, tc := range cases {

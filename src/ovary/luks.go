@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
 	"penguins-eggs/src/sys"
@@ -381,22 +382,47 @@ func WrapSquashfsInLuks(opts LuksWrapOptions) error {
 	mntDir := fmt.Sprintf("/tmp/eggs-luks-mnt-%d", pid)
 	mapperName := fmt.Sprintf("eggs-luks-build-%d", pid)
 	mapperDev := "/dev/mapper/" + mapperName
+	cleanupID := fmt.Sprintf("luks-wrap-%d", pid)
 
 	fmt.Printf("    [LUKS2] SquashFS: %d MiB -> Container root.img: %d MiB\n",
 		st.Size()/(1024*1024), containerSize/(1024*1024))
 
-	mounted := false
-	opened := false
+	var (
+		stateMu     sync.Mutex
+		mounted     bool
+		opened      bool
+		cleanupOnce sync.Once
+	)
+	setState := func(isMounted, isOpened bool) {
+		stateMu.Lock()
+		mounted = isMounted
+		opened = isOpened
+		stateMu.Unlock()
+	}
+	cleanupFn := func() {
+		cleanupOnce.Do(func() {
+			stateMu.Lock()
+			wasMounted := mounted
+			wasOpened := opened
+			mounted = false
+			opened = false
+			stateMu.Unlock()
+
+			if wasMounted {
+				_ = syscall.Unmount(mntDir, 0)
+				_ = syscall.Unmount(mntDir, syscall.MNT_DETACH)
+			}
+			_ = os.Remove(mntDir)
+			if wasOpened {
+				_ = exec.Command("cryptsetup", "close", mapperName).Run()
+			}
+			_ = os.Remove(tmpImg)
+		})
+	}
+	sys.RegisterEternitCleanup(cleanupID, cleanupFn)
 	defer func() {
-		if mounted {
-			_ = syscall.Unmount(mntDir, 0)
-			_ = syscall.Unmount(mntDir, syscall.MNT_DETACH)
-		}
-		_ = os.Remove(mntDir)
-		if opened {
-			_ = exec.Command("cryptsetup", "close", mapperName).Run()
-		}
-		_ = os.Remove(tmpImg)
+		sys.UnregisterEternitCleanup(cleanupID)
+		cleanupFn()
 	}()
 
 	f, err := os.OpenFile(tmpImg, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0600)
@@ -428,7 +454,7 @@ func WrapSquashfsInLuks(opts LuksWrapOptions) error {
 	if err := luksOpen.Run(); err != nil {
 		return fmt.Errorf("cryptsetup luksOpen failed: %w", err)
 	}
-	opened = true
+	setState(false, true)
 
 	fmt.Println("    [LUKS2] Creating inner ext4 filesystem (label: live-root)...")
 	mkfs := exec.Command("mkfs.ext4", "-q", "-m", "0", "-O", "^has_journal", "-L", "live-root", mapperDev)
@@ -444,7 +470,7 @@ func WrapSquashfsInLuks(opts LuksWrapOptions) error {
 	if err := syscall.Mount(mapperDev, mntDir, "ext4", 0, ""); err != nil {
 		return fmt.Errorf("mount %s on %s failed: %w", mapperDev, mntDir, err)
 	}
-	mounted = true
+	setState(true, true)
 
 	innerTargetDir := filepath.Join(mntDir, innerDir)
 	if err := os.MkdirAll(innerTargetDir, 0755); err != nil {
@@ -460,12 +486,12 @@ func WrapSquashfsInLuks(opts LuksWrapOptions) error {
 	if err := syscall.Unmount(mntDir, 0); err != nil {
 		return fmt.Errorf("unmount LUKS container failed: %w", err)
 	}
-	mounted = false
+	setState(false, true)
 
 	if err := exec.Command("cryptsetup", "close", mapperName).Run(); err != nil {
 		return fmt.Errorf("close LUKS mapper %s failed: %w", mapperName, err)
 	}
-	opened = false
+	setState(false, false)
 
 	if err := os.MkdirAll(filepath.Dir(opts.DestRootImg), 0755); err != nil {
 		return err

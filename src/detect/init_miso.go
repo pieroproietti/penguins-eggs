@@ -39,6 +39,7 @@ func (m *MisoDriver) BootConfig(volumeLabel string) BootParams {
 	return BootParams{
 		LiveDir:       "live",
 		KernelArgs:    fmt.Sprintf("misolabel=%s misobasedir=live cow_spacesize=2G quiet splash", volumeLabel),
+		RamKernelArg:  "copytoram",
 		SquashFSName:  filepath.ToSlash(filepath.Join(sys.LinuxUnameArch(runtime.GOARCH), "livefs.sfs")),
 		InitramfsName: "initramfs.img",
 	}

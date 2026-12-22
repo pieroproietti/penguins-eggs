@@ -226,9 +226,44 @@ func buildRemoteCleanISOCommand(remoteDir, pattern string) (displayTarget string
 	if cleanDir == "" {
 		cleanDir = strings.TrimRight(defaultExportIsoDest, "/")
 	}
-	displayTarget = cleanDir + "/" + pattern
+	// Pattern is a filename glob inside cleanDir: strip any directory separators to prevent path traversal.
+	safePattern := strings.ReplaceAll(strings.TrimSpace(pattern), "/", "_")
+	displayTarget = cleanDir + "/" + safePattern
 	quotedDir := shellQuoteLiteralPath(cleanDir)
-	return displayTarget, "rm -f " + quotedDir + "/" + pattern
+	quotedGlob := shellQuoteGlobFilename(safePattern)
+	return displayTarget, "rm -f " + quotedDir + "/" + quotedGlob
+}
+
+// shellQuoteGlobFilename quotes every literal segment of a filename glob with POSIX single quotes
+// while preserving '*' wildcards unquoted so remote `sh` expands only '*' and never `$()`, backticks, or ';'.
+func shellQuoteGlobFilename(pattern string) string {
+	if pattern == "" || pattern == "." || pattern == ".." {
+		return "''"
+	}
+	if !strings.ContainsRune(pattern, '*') {
+		return shellQuoteLiteralPath(pattern)
+	}
+	parts := strings.Split(pattern, "*")
+	// Reject bare "*" / "**" that would delete every file in remoteDir
+	hasLiteral := false
+	for _, seg := range parts {
+		if seg != "" {
+			hasLiteral = true
+			break
+		}
+	}
+	if !hasLiteral {
+		return "''"
+	}
+	quotedParts := make([]string, len(parts))
+	for i, seg := range parts {
+		if seg == "" {
+			quotedParts[i] = ""
+		} else {
+			quotedParts[i] = shellQuoteLiteralPath(seg)
+		}
+	}
+	return strings.Join(quotedParts, "*")
 }
 
 func shellQuoteLiteralPath(p string) string {
@@ -650,6 +685,17 @@ func transferSetupPackages(targets []pkgBinaryTarget, remoteHost, remoteDir stri
 	return nil
 }
 
+func buildRemoteExportLogsScript(remoteDir string, remoteNames []string) string {
+	var script strings.Builder
+	qDir := shellQuoteLiteralPath(remoteDir)
+	fmt.Fprintf(&script, "mkdir -p -- %s && cd -- %s || exit 1\n", qDir, qDir)
+	for _, rawName := range remoteNames {
+		qName := shellQuoteLiteralPath(filepath.Base(rawName))
+		fmt.Fprintf(&script, "rm -f -- %s\nread size\ndd bs=1 count=\"$size\" 2>/dev/null | base64 -d > %s\nread dummy\n", qName, qName)
+	}
+	return script.String()
+}
+
 func exportLogs(remoteHost, remoteDir string) error {
 	candidates := []struct {
 		localPath  string
@@ -664,9 +710,11 @@ func exportLogs(remoteHost, remoteDir string) error {
 		localPath  string
 		remoteName string
 	}
+	var remoteNames []string
 	for _, c := range candidates {
 		if st, err := os.Stat(c.localPath); err == nil && !st.IsDir() {
 			valid = append(valid, c)
+			remoteNames = append(remoteNames, c.remoteName)
 			fmt.Printf("==> Found: %s -> %s\n", c.localPath, c.remoteName)
 		}
 	}
@@ -674,13 +722,7 @@ func exportLogs(remoteHost, remoteDir string) error {
 		return fmt.Errorf("no log or configuration files found to export")
 	}
 
-	var script strings.Builder
-	fmt.Fprintf(&script, "mkdir -p %q && cd %q || exit 1\n", remoteDir, remoteDir)
-	for _, f := range valid {
-		fmt.Fprintf(&script, "rm -f %q\nread size\ndd bs=1 count=\"$size\" 2>/dev/null | base64 -d > %q\nread dummy\n", f.remoteName, f.remoteName)
-	}
-
-	sshCmd := exec.Command("ssh", remoteHost, script.String())
+	sshCmd := exec.Command("ssh", remoteHost, buildRemoteExportLogsScript(remoteDir, remoteNames))
 	sshCmd.Stderr = os.Stderr
 	stdin, err := sshCmd.StdinPipe()
 	if err != nil {

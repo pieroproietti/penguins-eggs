@@ -26,8 +26,9 @@ type LiveUserOptions struct {
 
 // WriteSquashfsExcludeFile generates the exclusion file (-ef) for mksquashfs inside workDir,
 // excluding pseudo-filesystems, unique host identities, package/container caches,
-// and the workspace itself to prevent infinite recursion.
-func WriteSquashfsExcludeFile(workDir string, mode sys.RemasterMode) (string, error) {
+// the workspace itself, and any external build paths (e.g. --target-dir / --output under /home)
+// to prevent infinite recursion when packing liveroot.
+func WriteSquashfsExcludeFile(workDir string, mode sys.RemasterMode, extraBuildPaths ...string) (string, error) {
 	cleanWork, err := sys.ValidateWorkDir(workDir)
 	if err != nil {
 		return "", err
@@ -115,6 +116,10 @@ func WriteSquashfsExcludeFile(workDir string, mode sys.RemasterMode) (string, er
 		"snap/*",
 	}
 
+	// Exclude external --target-dir / isodir / --output paths when located under /home
+	// (or other trees visible inside liveroot) to prevent recursive SquashFS packing in --clone/--crypted mode.
+	excludes = append(excludes, collectExternalBuildExcludes(cleanWork, extraBuildPaths...)...)
+
 	// Additional swap files declared in the host's /etc/fstab
 	excludes = append(excludes, detectHostSwapFiles("/etc/fstab")...)
 
@@ -140,6 +145,61 @@ func WriteSquashfsExcludeFile(workDir string, mode sys.RemasterMode) (string, er
 		return "", err
 	}
 	return outPath, nil
+}
+
+func collectExternalBuildExcludes(cleanWork string, extraBuildPaths ...string) []string {
+	seen := make(map[string]bool)
+	var extra []string
+	addExclude := func(rel string) {
+		rel = strings.TrimPrefix(filepath.ToSlash(filepath.Clean(rel)), "/")
+		if rel == "" || rel == "." || seen[rel] {
+			return
+		}
+		seen[rel] = true
+		extra = append(extra, rel)
+	}
+
+	for _, raw := range extraBuildPaths {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		absPath := trimmed
+		if !filepath.IsAbs(absPath) {
+			if resolved, err := filepath.Abs(absPath); err == nil {
+				absPath = resolved
+			}
+		}
+		cleanP := filepath.Clean(absPath)
+		if cleanP == "/" || cleanP == cleanWork || strings.HasPrefix(cleanP, cleanWork+"/") {
+			continue
+		}
+		if !strings.HasPrefix(cleanP, "/home/") {
+			continue
+		}
+
+		relP := strings.TrimPrefix(cleanP, "/")
+		// Do not wipe a user's entire /home/<user> directory in --clone mode if --target-dir=/home/<user>;
+		// instead exclude its isodir staging subdirectory while specific .iso output files are excluded directly.
+		relParts := strings.Split(relP, "/")
+		isDirectUserHome := len(relParts) == 2 && !strings.HasSuffix(strings.ToLower(relP), ".iso")
+		if isDirectUserHome {
+			isoSub := filepath.ToSlash(filepath.Join(relP, "isodir"))
+			addExclude(isoSub)
+			addExclude(isoSub + "/*")
+			continue
+		}
+
+		addExclude(relP)
+		isFileLike := strings.HasSuffix(strings.ToLower(relP), ".iso")
+		if st, err := os.Stat(cleanP); err == nil {
+			isFileLike = !st.IsDir()
+		}
+		if !isFileLike {
+			addExclude(relP + "/*")
+		}
+	}
+	return extra
 }
 
 func detectHostSwapFiles(fstabPath string) []string {

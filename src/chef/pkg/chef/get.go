@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"penguins-eggs/src/chef/pkg/utils"
@@ -218,25 +219,27 @@ func fixChefOwnership(root string) {
 	if os.Geteuid() != 0 {
 		return
 	}
-	username := os.Getenv("SUDO_USER")
-	if username == "" {
-		if out, err := exec.Command("logname").Output(); err == nil {
-			login := strings.TrimSpace(string(out))
-			if login != "" && login != "root" {
-				username = login
-			}
-		}
+	username, _ := resolveRealChefUser()
+	if username == "" || username == "root" {
+		return
 	}
-	if username == "" {
-		if u := firstHumanUser(); u != nil {
-			username = u.Username
-		}
+	u, err := user.Lookup(username)
+	if err != nil || u.Uid == "" || u.Gid == "" {
+		return
 	}
-	if username != "" {
-		ownerSpec := username + ":" + username
-		if u, err := user.Lookup(username); err == nil && u.Uid != "" && u.Gid != "" {
-			ownerSpec = u.Uid + ":" + u.Gid
-		}
-		_ = exec.Command("chown", "-R", ownerSpec, root).Run()
+	uid, uErr := strconv.Atoi(u.Uid)
+	gid, gErr := strconv.Atoi(u.Gid)
+	if uErr != nil || gErr != nil || uid <= 0 {
+		return
 	}
+	info, err := os.Lstat(root)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return
+	}
+	_ = filepath.WalkDir(root, func(path string, _ os.DirEntry, walkErr error) error {
+		if walkErr == nil {
+			_ = os.Lchown(path, uid, gid)
+		}
+		return nil
+	})
 }

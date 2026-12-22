@@ -88,6 +88,8 @@ const (
 	fieldPrefix = iota
 	fieldCompression
 	fieldMode
+	fieldLuksPass
+	fieldLuksConfirm
 	fieldAnonymous
 	fieldActions
 	fieldCount
@@ -136,12 +138,14 @@ type Model struct {
 	bannerInfo string
 	quitting   bool
 
-	focus       int
-	actionIdx   int
-	prefixInput textinput.Model
-	compIdx     int
-	modeIdx     int
-	anonymous   bool
+	focus            int
+	actionIdx        int
+	prefixInput      textinput.Model
+	luksPassInput    textinput.Model
+	luksConfirmInput textinput.Model
+	compIdx          int
+	modeIdx          int
+	anonymous        bool
 
 	runner RunnerState
 }
@@ -203,6 +207,22 @@ func newModelWithState(opts Options, sys SystemStatus, cfg EggsConfig) Model {
 	ti.Placeholder = resolveAutoPrefixPlaceholder(sys, cfg)
 	ti.SetValue(cfg.ISOPrefix)
 
+	luksPass := textinput.New()
+	luksPass.Prompt = ""
+	luksPass.CharLimit = 128
+	luksPass.Width = 44
+	luksPass.Placeholder = "required for --crypted (never uses default)"
+	luksPass.EchoMode = textinput.EchoPassword
+	luksPass.EchoCharacter = '*'
+
+	luksConfirm := textinput.New()
+	luksConfirm.Prompt = ""
+	luksConfirm.CharLimit = 128
+	luksConfirm.Width = 44
+	luksConfirm.Placeholder = "re-enter LUKS2 passphrase"
+	luksConfirm.EchoMode = textinput.EchoPassword
+	luksConfirm.EchoCharacter = '*'
+
 	compIdx := 0
 	for i, c := range produceCompressions {
 		if c.Algo == cfg.CompressionAlgo {
@@ -212,18 +232,20 @@ func newModelWithState(opts Options, sys SystemStatus, cfg EggsConfig) Model {
 	}
 
 	m := Model{
-		opts:        opts,
-		sys:         sys,
-		cfg:         cfg,
-		termWidth:   90,
-		termHeight:  26,
-		focus:       fieldPrefix,
-		actionIdx:   actionProduce,
-		prefixInput: ti,
-		compIdx:     compIdx,
-		modeIdx:     0,
-		anonymous:   cfg.Anonymous,
-		runner:      newRunnerState(),
+		opts:             opts,
+		sys:              sys,
+		cfg:              cfg,
+		termWidth:        90,
+		termHeight:       26,
+		focus:            fieldPrefix,
+		actionIdx:        actionProduce,
+		prefixInput:      ti,
+		luksPassInput:    luksPass,
+		luksConfirmInput: luksConfirm,
+		compIdx:          compIdx,
+		modeIdx:          0,
+		anonymous:        cfg.Anonymous,
+		runner:           newRunnerState(),
 	}
 	m.runner.syncViewportSize(m.innerWidth(), m.logViewportHeight())
 	m.syncFocus()
@@ -399,9 +421,55 @@ func readOSReleasePretty(paths ...string) string {
 	return ""
 }
 
+func (m Model) isCryptedMode() bool {
+	return m.modeIdx >= 0 && m.modeIdx < len(produceModes) && produceModes[m.modeIdx].Flag == "--crypted"
+}
+
+func (m Model) activeFields() []int {
+	if m.isCryptedMode() {
+		return []int{
+			fieldPrefix,
+			fieldCompression,
+			fieldMode,
+			fieldLuksPass,
+			fieldLuksConfirm,
+			fieldAnonymous,
+			fieldActions,
+		}
+	}
+	return []int{
+		fieldPrefix,
+		fieldCompression,
+		fieldMode,
+		fieldAnonymous,
+		fieldActions,
+	}
+}
+
+func (m Model) validateBeforeLaunch(dryRun bool) (errMsg string, errField int) {
+	if dryRun || !m.isCryptedMode() {
+		return "", -1
+	}
+	pass := m.luksPassInput.Value()
+	if strings.TrimSpace(pass) == "" {
+		return "Enter a LUKS2 passphrase for --crypted mode (will not fall back to default).", fieldLuksPass
+	}
+	if strings.ContainsAny(pass, "\r\n\x00") {
+		return "LUKS2 passphrase must not contain newline or null characters.", fieldLuksPass
+	}
+	if pass != m.luksConfirmInput.Value() {
+		return "LUKS2 passphrases do not match.", fieldLuksConfirm
+	}
+	return "", -1
+}
+
 // BuildProduceSpec builds the `eggs produce ...` CommandSpec matching the selected parameters.
+// When `--crypted` is selected, `-y` is NEVER emitted on its own without an explicit TUI passphrase
+// piped via `--luks-passphrase-stdin`, preventing silent fallback to the public "evolution" passphrase.
 func (m Model) BuildProduceSpec(dryRun bool) CommandSpec {
 	args := []string{"produce"}
+	var execOnlyArgs []string
+	var stdinPayload string
 
 	if prefix := strings.TrimSpace(m.prefixInput.Value()); prefix != "" {
 		args = append(args, "--prefix", prefix)
@@ -420,8 +488,17 @@ func (m Model) BuildProduceSpec(dryRun bool) CommandSpec {
 
 	if dryRun {
 		args = append(args, "--dry-run")
+	} else if m.isCryptedMode() {
+		// In --crypted mode, omit -y from the visible CLI preview so copying the command prompts
+		// interactively for a passphrase; during TUI execution, pass the TUI passphrase via stdin.
+		if pass := m.luksPassInput.Value(); strings.TrimSpace(pass) != "" {
+			execOnlyArgs = append(execOnlyArgs, "--luks-passphrase-stdin", "-y")
+			stdinPayload = pass + "\n"
+		}
+		execOnlyArgs = append(execOnlyArgs, "--abort-on-stdin-eof")
 	} else {
 		args = append(args, "-y")
+		execOnlyArgs = append(execOnlyArgs, "--abort-on-stdin-eof")
 	}
 
 	title := "Live ISO Production (eggs produce)"
@@ -430,10 +507,13 @@ func (m Model) BuildProduceSpec(dryRun bool) CommandSpec {
 	}
 
 	return CommandSpec{
-		Title:     title,
-		Binary:    "eggs",
-		Args:      args,
-		NeedsRoot: !dryRun,
+		Title:             title,
+		Binary:            "eggs",
+		Args:              args,
+		ExecOnlyArgs:      execOnlyArgs,
+		StdinPayload:      stdinPayload,
+		KeepStdinLifeline: !dryRun,
+		NeedsRoot:         !dryRun,
 	}
 }
 
@@ -442,19 +522,48 @@ func (m Model) currentPreviewSpec() CommandSpec {
 }
 
 func (m *Model) syncFocus() tea.Cmd {
-	if m.runner.stage == runnerRunning || m.focus != fieldPrefix {
-		m.prefixInput.Blur()
+	m.prefixInput.Blur()
+	m.luksPassInput.Blur()
+	m.luksConfirmInput.Blur()
+	if m.runner.stage == runnerRunning {
 		return nil
 	}
-	return m.prefixInput.Focus()
+	switch m.focus {
+	case fieldPrefix:
+		return m.prefixInput.Focus()
+	case fieldLuksPass:
+		if m.isCryptedMode() {
+			return m.luksPassInput.Focus()
+		}
+	case fieldLuksConfirm:
+		if m.isCryptedMode() {
+			return m.luksConfirmInput.Focus()
+		}
+	}
+	return nil
 }
 
 func (m Model) isTextFocused() bool {
-	return m.runner.stage != runnerRunning && m.focus == fieldPrefix
+	if m.runner.stage == runnerRunning {
+		return false
+	}
+	if m.focus == fieldPrefix {
+		return true
+	}
+	return m.isCryptedMode() && (m.focus == fieldLuksPass || m.focus == fieldLuksConfirm)
 }
 
 func (m *Model) moveFocus(delta int) tea.Cmd {
-	m.focus = wrapIdx(m.focus+delta, fieldCount)
+	fields := m.activeFields()
+	curIdx := 0
+	for i, f := range fields {
+		if f == m.focus {
+			curIdx = i
+			break
+		}
+	}
+	nextIdx := wrapIdx(curIdx+delta, len(fields))
+	m.focus = fields[nextIdx]
 	return m.syncFocus()
 }
 
@@ -523,6 +632,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		key := msg.String()
 		if key == "ctrl+c" {
 			if m.runner.stage == runnerRunning {
+				if m.runner.proc != nil {
+					m.runner.proc.closeCancel()
+				}
 				m.runner.interruptProcess()
 			}
 			m.quitting = true
@@ -614,6 +726,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 
+		case fieldLuksPass:
+			if key == "enter" {
+				return m, m.moveFocus(1)
+			}
+			var cmd tea.Cmd
+			m.luksPassInput, cmd = m.luksPassInput.Update(msg)
+			return m, cmd
+
+		case fieldLuksConfirm:
+			if key == "enter" {
+				return m, m.moveFocus(1)
+			}
+			var cmd tea.Cmd
+			m.luksConfirmInput, cmd = m.luksConfirmInput.Update(msg)
+			return m, cmd
+
 		case fieldAnonymous:
 			switch key {
 			case " ", "left", "right", "h", "l":
@@ -630,7 +758,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "right", "l":
 				m.actionIdx = wrapIdx(m.actionIdx+1, actionCount)
 			case "enter", " ":
-				return m, m.launchCommand(m.currentPreviewSpec())
+				isDryRun := m.actionIdx == actionDryRun
+				if errMsg, errField := m.validateBeforeLaunch(isDryRun); errMsg != "" {
+					m.bannerErr = errMsg
+					if errField >= 0 {
+						m.focus = errField
+						return m, m.syncFocus()
+					}
+					return m, nil
+				}
+				return m, m.launchCommand(m.BuildProduceSpec(isDryRun))
 			}
 			return m, nil
 		}
@@ -732,6 +869,14 @@ func (m Model) renderProduceForm() string {
 		inputRow(!running && m.focus == fieldPrefix, lw, "ISO Prefix", m.prefixInput.View()),
 		selectorRow(!running && m.focus == fieldCompression, lw, "Compression", produceCompressions[m.compIdx].Desc),
 		selectorRow(!running && m.focus == fieldMode, lw, "Mode", produceModes[m.modeIdx].Desc),
+	)
+	if m.isCryptedMode() {
+		rows = append(rows,
+			inputRow(!running && m.focus == fieldLuksPass, lw, "LUKS Passphrase", m.luksPassInput.View()),
+			inputRow(!running && m.focus == fieldLuksConfirm, lw, "Confirm Passphrase", m.luksConfirmInput.View()),
+		)
+	}
+	rows = append(rows,
 		checkboxRow(!running && m.focus == fieldAnonymous, lw, "Anonymous", m.anonymous, "telemetry opt-out (--anonymous)"),
 	)
 

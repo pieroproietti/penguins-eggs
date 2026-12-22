@@ -701,10 +701,12 @@ func TestDefaultElevateChefUsesSudoAndGuardsRecursion(t *testing.T) {
 		t.Fatalf("expected fake sudo to run: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(recorded)), "\n")
-	if len(lines) != 4 {
-		t.Fatalf("unexpected sudo args (%d): %v", len(lines), lines)
+	// Expected: env, CHEF_ELEVATED=1, [CHEF_USER=...,] [CHEF_USER_HOME=...,] <selfBin>, --, r1, r2
+	if len(lines) < 6 || lines[0] != "env" || lines[1] != "CHEF_ELEVATED=1" {
+		t.Fatalf("expected sudo to invoke 'env CHEF_ELEVATED=1 ...' so env_reset cannot strip variables; got (%d): %v", len(lines), lines)
 	}
-	if lines[1] != "--" || lines[2] != r1 || lines[3] != r2 {
+	tail := lines[len(lines)-3:]
+	if tail[0] != "--" || tail[1] != r1 || tail[2] != r2 {
 		t.Fatalf("unexpected forwarded args to elevated chef: %v", lines)
 	}
 }

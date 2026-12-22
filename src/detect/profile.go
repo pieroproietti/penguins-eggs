@@ -7,6 +7,7 @@ import "fmt"
 type BootParams struct {
 	LiveDir       string // e.g., "live", "casper", "arch", "manjaro", "LiveOS"
 	KernelArgs    string // e.g., "boot=live components quiet splash"
+	RamKernelArg  string // RAM-boot kernel flag ("toram", "rd.live.ram=1", or "copytoram")
 	SquashFSName  string // e.g., "filesystem.squashfs" or "airootfs.sfs"
 	InitramfsName string // e.g., "initrd.img" or "initramfs-linux.img"
 }

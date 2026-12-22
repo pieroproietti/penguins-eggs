@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"io"
@@ -679,5 +680,64 @@ func TestDispatchDetectRISCV64Diagnostics(t *testing.T) {
 	}
 	if !strings.Contains(textOut, "RISC-V ISA:") || !strings.Contains(textOut, "RVA23U64") || !strings.Contains(textOut, "UEFI / BRS") {
 		t.Fatalf("expected RISC-V ISA and UEFI/BRS lines in detect output, got:\n%s", textOut)
+	}
+}
+
+func TestExportRemoteShellQuotingAndProduceStdinHelpers(t *testing.T) {
+	// 1. buildRemoteCleanISOCommand must single-quote literal segments while keeping '*' glob wildcards
+	_, rmCmd := buildRemoteCleanISOCommand("/var/lib/vz/template/iso", "my iso; $(reboot)`id`'x'*-amd64-*.iso")
+	wantRm := `rm -f /var/lib/vz/template/iso/'my iso; $(reboot)` + "`id`" + `'\''x'\'''*-amd64-*.iso`
+	if rmCmd != wantRm {
+		t.Fatalf("buildRemoteCleanISOCommand injection not properly quoted:\ngot:  %s\nwant: %s", rmCmd, wantRm)
+	}
+
+	// Bare '*' or path traversal '/' in pattern must never wipe remoteDir or traverse upward
+	_, bareStar := buildRemoteCleanISOCommand("/var/lib/vz/template/iso", "*")
+	if bareStar != "rm -f /var/lib/vz/template/iso/''" {
+		t.Fatalf("bare '*' pattern was not neutralized: %s", bareStar)
+	}
+	_, slashTraversal := buildRemoteCleanISOCommand("/var/lib/vz/template/iso", "../../etc/*.conf")
+	if strings.Contains(slashTraversal, "../../") {
+		t.Fatalf("directory separator in pattern allowed path traversal: %s", slashTraversal)
+	}
+
+	// 2. buildRemoteExportLogsScript must use POSIX single quotes (never Go %q double quotes)
+	logScript := buildRemoteExportLogsScript("/tmp/$(whoami)/`pwn`/'dir'", []string{"penguins-eggs.log", "custom.yaml"})
+	if strings.Contains(logScript, `"/tmp/$(whoami)`) {
+		t.Fatalf("exportLogs script used double quotes allowing command substitution:\n%s", logScript)
+	}
+	wantDirQuoted := `'/tmp/$(whoami)/` + "`pwn`" + `/'\''dir'\'''`
+	if !strings.Contains(logScript, "mkdir -p -- "+wantDirQuoted+" && cd -- "+wantDirQuoted) {
+		t.Fatalf("exportLogs script missing POSIX single-quoted remoteDir:\n%s", logScript)
+	}
+
+	// 3. --luks-passphrase-stdin + --abort-on-stdin-eof streaming protocol
+	rPipe, wPipe, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rPipe.Close()
+
+	if _, err := wPipe.WriteString("MyStr0ng$Pass!\n"); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(rPipe)
+	gotPass, err := readLuksPassphraseFromReader(br)
+	if err != nil || gotPass != "MyStr0ng$Pass!" {
+		t.Fatalf("readLuksPassphraseFromReader = (%q, %v), want (%q, nil)", gotPass, err, "MyStr0ng$Pass!")
+	}
+
+	eofTriggered := make(chan struct{}, 1)
+	stopWatch := startStdinEOFAbortWatcher(br, func() {
+		eofTriggered <- struct{}{}
+	})
+	defer stopWatch()
+
+	// Closing the writer (as wizard does on Ctrl+X) must immediately fire the EOF abort callback
+	_ = wPipe.Close()
+	select {
+	case <-eofTriggered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for stdin EOF abort watcher")
 	}
 }

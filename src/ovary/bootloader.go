@@ -19,7 +19,8 @@ type BootMenuParams struct {
 	LiveDir       string // e.g., "live", "casper"
 	InitramfsName string // e.g., "initrd.img", "initramfs-linux.img"
 	KernelArgs    string // Initramfs driver-specific kernel parameters
-	EnableRamMode bool   // Adds "toram" menu entry
+	RamKernelArg  string // RAM mode kernel flag ("toram" default, "rd.live.ram=1", "copytoram")
+	EnableRamMode bool   // Adds "(RAM mode)" menu entry
 }
 
 // StagedBootloaders reports the relative/absolute paths staged for xorriso.
@@ -313,20 +314,24 @@ func writeBootMenus(p BootMenuParams, prettyName string) error {
 	grubRam := ""
 	isolinuxRam := ""
 	if p.EnableRamMode {
+		ramArg := strings.TrimSpace(p.RamKernelArg)
+		if ramArg == "" {
+			ramArg = "toram"
+		}
 		grubRam = fmt.Sprintf(`
 menuentry "%s (RAM mode)" {
-    linux %s %s toram
+    linux %s %s %s
     initrd %s
 }
-`, bootPrompt, vmlinuzRel, fullArgs, initrdRel)
+`, bootPrompt, vmlinuzRel, fullArgs, ramArg, initrdRel)
 
 		isolinuxRam = fmt.Sprintf(`
 LABEL ram
     MENU LABEL %s (RAM mode)
     LINUX %s
-    APPEND %s toram
+    APPEND %s %s
     INITRD %s
-`, bootPrompt, vmlinuzRel, fullArgs, initrdRel)
+`, bootPrompt, vmlinuzRel, fullArgs, ramArg, initrdRel)
 	}
 
 	grubCfg := fmt.Sprintf(`set timeout=5
@@ -361,6 +366,15 @@ menuentry "%s (Live)" {
 }
 %s`, p.IsoUUID, bootPrompt, vmlinuzRel, fullArgs, initrdRel, grubRam)
 
+	for _, d := range []string{
+		filepath.Join(p.IsoDir, "boot/grub"),
+		filepath.Join(p.IsoDir, "isolinux"),
+		filepath.Join(p.IsoDir, "EFI/BOOT"),
+	} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			return err
+		}
+	}
 	if err := os.WriteFile(filepath.Join(p.IsoDir, "boot/grub/grub.cfg"), []byte(grubCfg), 0644); err != nil {
 		return err
 	}

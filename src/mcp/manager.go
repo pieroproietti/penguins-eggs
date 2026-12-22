@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
+
+	"penguins-eggs/src/sys"
 )
 
 // ClientConfigTarget describes a supported MCP client JSON configuration file.
@@ -55,9 +58,15 @@ var defaultClientTargets = []ClientConfigTarget{
 
 const mcpSudoersPath = "/etc/sudoers.d/penguins-eggs-mcp"
 
-// buildSudoersContent generates the contents of /etc/sudoers.d/penguins-eggs-mcp,
-// deduplicating standard paths and excluding temporary (e.g. /tmp/go-build*) or unsafe binaries.
-func buildSudoersContent(extraBins ...string) string {
+// buildSudoersContent generates the contents of /etc/sudoers.d/penguins-eggs-mcp
+// scoped strictly to targetUser (validated POSIX non-root username), deduplicating standard paths
+// and excluding temporary (e.g. /tmp/go-build*) or unsafe binaries.
+func buildSudoersContent(targetUser string, extraBins ...string) (string, error) {
+	userClean := strings.TrimSpace(targetUser)
+	if err := sys.ValidatePosixUsername(userClean); err != nil {
+		return "", fmt.Errorf("refusing to generate MCP sudoers rule for %q: %w", targetUser, err)
+	}
+
 	candidates := []string{
 		"/usr/bin/eggs",
 		"/usr/local/bin/eggs",
@@ -81,9 +90,83 @@ func buildSudoersContent(extraBins ...string) string {
 	}
 
 	return fmt.Sprintf(
-		"# penguins-eggs MCP passwordless sudo access\nALL ALL=(ALL) NOPASSWD: %s\n",
+		"# penguins-eggs MCP passwordless sudo access for %s\n%s ALL=(root) NOPASSWD: %s\n",
+		userClean,
+		userClean,
 		strings.Join(allowed, ", "),
-	)
+	), nil
+}
+
+func resolveVisudoBinary() (string, error) {
+	for _, cand := range []string{"/usr/sbin/visudo", "/sbin/visudo", "/usr/local/sbin/visudo", "/usr/bin/visudo"} {
+		if sys.RegularFileExists(cand) {
+			return cand, nil
+		}
+	}
+	if p, err := exec.LookPath("visudo"); err == nil {
+		return p, nil
+	}
+	return "", fmt.Errorf("visudo binary not found (install sudo to validate sudoers syntax)")
+}
+
+func validateSudoersFileWithVisudo(path string) error {
+	visudoBin, err := resolveVisudoBinary()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(visudoBin, "-cf", path)
+	cmd.Env = append(os.Environ(), sys.SafeSystemPath)
+	out, runErr := cmd.CombinedOutput()
+	if runErr != nil {
+		return fmt.Errorf("visudo syntax validation failed: %w (%s)", runErr, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func writeAndValidateSudoersAtomic(destPath, content string, validator func(string) error) (retErr error) {
+	dir := filepath.Dir(destPath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("prepare sudoers directory %s: %w", dir, err)
+	}
+
+	// Leading '.' ensures sudo ignores the temporary file until validation passes and rename completes.
+	tmpFile, err := os.CreateTemp(dir, ".penguins-eggs-mcp-*")
+	if err != nil {
+		return fmt.Errorf("create temporary sudoers file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = tmpFile.Close()
+		}
+		if retErr != nil {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmpFile.Chmod(0440); err != nil {
+		return err
+	}
+	if _, err := tmpFile.WriteString(content); err != nil {
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		return err
+	}
+	closed = true
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+
+	if validator == nil {
+		validator = validateSudoersFileWithVisudo
+	}
+	if err := validator(tmpPath); err != nil {
+		return err
+	}
+
+	return os.Rename(tmpPath, destPath)
 }
 
 func isSafeSudoersBinaryPath(p string) bool {
@@ -131,21 +214,28 @@ func ensureAntigravityConfigDir(homeDir string, isPrimaryUser bool, uid, gid int
 	}
 }
 
-// Enable configures the NOPASSWD sudoers rule and registers the MCP server in detected AI clients.
+// Enable configures the NOPASSWD sudoers rule (scoped to the invoking non-root user and
+// validated atomically via visudo -cf) and registers the MCP server in detected AI clients.
 func Enable(out io.Writer) error {
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("mcp enable requires root privileges (run: sudo eggs mcp enable)")
 	}
 
+	targetUser, targetHome, uid, gid := detectTargetUserHome()
+	if err := sys.ValidatePosixUsername(targetUser); err != nil {
+		return fmt.Errorf("cannot determine a valid non-root user for MCP sudoers rule (run 'sudo eggs mcp enable' from your user session): %w", err)
+	}
+
 	eggsBin := ResolveEggsBinaryPath()
 	chefBin := ResolveChefBinaryPath()
-	sudoersContent := buildSudoersContent(eggsBin, chefBin)
-	if err := os.WriteFile(mcpSudoersPath, []byte(sudoersContent), 0440); err != nil {
-		return fmt.Errorf("failed to write %s: %w", mcpSudoersPath, err)
+	sudoersContent, err := buildSudoersContent(targetUser, eggsBin, chefBin)
+	if err != nil {
+		return err
 	}
-	fmt.Fprintf(out, "==> Created sudoers rule: %s\n", mcpSudoersPath)
-
-	targetUser, targetHome, uid, gid := detectTargetUserHome()
+	if err := writeAndValidateSudoersAtomic(mcpSudoersPath, sudoersContent, validateSudoersFileWithVisudo); err != nil {
+		return fmt.Errorf("failed to install %s: %w", mcpSudoersPath, err)
+	}
+	fmt.Fprintf(out, "==> Validated and installed sudoers rule for %s: %s\n", targetUser, mcpSudoersPath)
 
 	homes := []string{targetHome}
 	if targetHome != "/root" {
@@ -259,11 +349,20 @@ func Stop(out io.Writer) error {
 }
 
 func detectTargetUserHome() (string, string, int, int) {
-	if sudoUser := strings.TrimSpace(os.Getenv("SUDO_USER")); sudoUser != "" && sudoUser != "root" {
-		if u, err := user.Lookup(sudoUser); err == nil {
+	for _, envKey := range []string{"SUDO_USER", "DOAS_USER"} {
+		if cand := strings.TrimSpace(os.Getenv(envKey)); cand != "" && cand != "root" {
+			if u, err := user.Lookup(cand); err == nil {
+				uid, _ := strconv.Atoi(u.Uid)
+				gid, _ := strconv.Atoi(u.Gid)
+				return u.Username, u.HomeDir, uid, gid
+			}
+		}
+	}
+	if pkUID := strings.TrimSpace(os.Getenv("PKEXEC_UID")); pkUID != "" && pkUID != "0" {
+		if u, err := user.LookupId(pkUID); err == nil && u.Username != "root" {
 			uid, _ := strconv.Atoi(u.Uid)
 			gid, _ := strconv.Atoi(u.Gid)
-			return sudoUser, u.HomeDir, uid, gid
+			return u.Username, u.HomeDir, uid, gid
 		}
 	}
 	if cur, err := user.Current(); err == nil {

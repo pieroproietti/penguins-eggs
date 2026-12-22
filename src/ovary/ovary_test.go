@@ -1097,3 +1097,95 @@ func TestConfigureStandardLiveUserScrubsGroupsAndValidatesInput(t *testing.T) {
 		t.Fatalf("$-prefixed password was not SHA-512 hashed in /etc/shadow:\n%s", string(shadowRaw))
 	}
 }
+
+func TestRamModeKernelArgsAndExternalTargetDirExcludes(t *testing.T) {
+	// 1. Verify writeBootMenus uses driver-specific RamKernelArg (rd.live.ram=1, copytoram, toram)
+	cases := []struct {
+		name       string
+		ramArg     string
+		wantInMenu string
+	}{
+		{"dracut", "rd.live.ram=1", "rd.live.ram=1"},
+		{"archiso", "copytoram", "copytoram"},
+		{"default-live-boot", "", "toram"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			isoDir := t.TempDir()
+			err := writeBootMenus(BootMenuParams{
+				IsoDir:        isoDir,
+				VolumeLabel:   "TEST_LIVE",
+				LiveDir:       "live",
+				InitramfsName: "initrd.img",
+				KernelArgs:    "quiet",
+				RamKernelArg:  tc.ramArg,
+				EnableRamMode: true,
+			}, "Test Linux")
+			if err != nil {
+				t.Fatalf("writeBootMenus(%s): %v", tc.name, err)
+			}
+			for _, rel := range []string{"boot/grub/grub.cfg", "isolinux/isolinux.cfg"} {
+				raw, rErr := os.ReadFile(filepath.Join(isoDir, rel))
+				if rErr != nil {
+					t.Fatal(rErr)
+				}
+				if !strings.Contains(string(raw), "udev.log_priority=3 "+tc.wantInMenu+"\n") {
+					t.Errorf("%s (%s) missing %q:\n%s", rel, tc.name, tc.wantInMenu, string(raw))
+				}
+			}
+		})
+	}
+
+	// 2. Verify WriteSquashfsExcludeFile excludes external --target-dir / --output inside /home
+	workDir := filepath.Join(t.TempDir(), "eggs")
+	if err := os.MkdirAll(workDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	exPath, err := WriteSquashfsExcludeFile(
+		workDir,
+		sys.ModeClone,
+		"/home/artisan/my-isos",
+		"/home/artisan/my-isos/isodir",
+		"/home/artisan/custom-output.iso",
+	)
+	if err != nil {
+		t.Fatalf("WriteSquashfsExcludeFile(external target-dir): %v", err)
+	}
+	raw, err := os.ReadFile(exPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(raw), "\n")
+	for _, want := range []string{
+		"home/artisan/my-isos",
+		"home/artisan/my-isos/*",
+		"home/artisan/my-isos/isodir",
+		"home/artisan/my-isos/isodir/*",
+		"home/artisan/custom-output.iso",
+	} {
+		if !slices.Contains(lines, want) {
+			t.Errorf("excludes.list missing external /home build path %q", want)
+		}
+	}
+
+	// If --target-dir points directly to /home/artisan, only home/artisan/isodir and the .iso file
+	// must be excluded — NEVER home/artisan/* (which would wipe user data in --clone mode).
+	exDirectHome, err := WriteSquashfsExcludeFile(
+		workDir,
+		sys.ModeClone,
+		"/home/artisan",
+		"/home/artisan/isodir",
+		"/home/artisan/egg-of-debian.iso",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawDirect, _ := os.ReadFile(exDirectHome)
+	directLines := strings.Split(string(rawDirect), "\n")
+	if slices.Contains(directLines, "home/artisan/*") || slices.Contains(directLines, "home/artisan") {
+		t.Fatalf("excludes.list must NOT exclude entire home/artisan in --clone mode:\n%s", string(rawDirect))
+	}
+	if !slices.Contains(directLines, "home/artisan/isodir") || !slices.Contains(directLines, "home/artisan/egg-of-debian.iso") {
+		t.Fatalf("excludes.list missing home/artisan/isodir or output .iso:\n%s", string(rawDirect))
+	}
+}

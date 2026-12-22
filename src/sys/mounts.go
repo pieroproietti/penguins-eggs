@@ -633,9 +633,89 @@ func EternitDecontaminate(workDir string) error {
 	return nil
 }
 
+type registeredCleanup struct {
+	id string
+	fn func()
+}
+
+var (
+	eternitCleanupMu    sync.Mutex
+	eternitCleanupHooks []registeredCleanup
+)
+
+// RegisterEternitCleanup registers a process-level emergency cleanup callback (such as
+// unmounting /tmp/eggs-luks-mnt-<pid>, closing /dev/mapper/eggs-luks-build-<pid>, and removing
+// temporary LUKS images in /var/tmp) so StartEternitGuard executes it in LIFO order before os.Exit on SIGINT/SIGTERM.
+func RegisterEternitCleanup(id string, fn func()) {
+	if id == "" || fn == nil {
+		return
+	}
+	eternitCleanupMu.Lock()
+	defer eternitCleanupMu.Unlock()
+	for i := range eternitCleanupHooks {
+		if eternitCleanupHooks[i].id == id {
+			eternitCleanupHooks[i].fn = fn
+			return
+		}
+	}
+	eternitCleanupHooks = append(eternitCleanupHooks, registeredCleanup{id: id, fn: fn})
+}
+
+// UnregisterEternitCleanup removes a previously registered emergency cleanup callback once normal teardown succeeds.
+func UnregisterEternitCleanup(id string) {
+	if id == "" {
+		return
+	}
+	eternitCleanupMu.Lock()
+	defer eternitCleanupMu.Unlock()
+	for i := range eternitCleanupHooks {
+		if eternitCleanupHooks[i].id == id {
+			eternitCleanupHooks = append(eternitCleanupHooks[:i], eternitCleanupHooks[i+1:]...)
+			return
+		}
+	}
+}
+
+func runRegisteredEternitCleanups() {
+	eternitCleanupMu.Lock()
+	hooks := make([]registeredCleanup, len(eternitCleanupHooks))
+	copy(hooks, eternitCleanupHooks)
+	eternitCleanupHooks = nil
+	eternitCleanupMu.Unlock()
+
+	for i := len(hooks) - 1; i >= 0; i-- {
+		hooks[i].fn()
+	}
+}
+
+// CleanupLuksTempArtifactsForPID detaches and removes any temporary LUKS2 build mount,
+// dm-crypt mapper, and /var/tmp image file associated with pid.
+func CleanupLuksTempArtifactsForPID(pid int) {
+	if pid <= 0 {
+		return
+	}
+	mntDir := fmt.Sprintf("/tmp/eggs-luks-mnt-%d", pid)
+	mapperName := fmt.Sprintf("eggs-luks-build-%d", pid)
+	mapperDev := "/dev/mapper/" + mapperName
+	tmpImg := fmt.Sprintf("/var/tmp/eggs-root-luks-%d.img", pid)
+
+	if mounted, err := IsMountPoint(mntDir); err == nil && mounted {
+		_ = umountPath(mntDir)
+	} else if _, stErr := os.Lstat(mntDir); stErr == nil {
+		_ = syscall.Unmount(mntDir, 0)
+		_ = syscall.Unmount(mntDir, syscall.MNT_DETACH)
+	}
+	_ = os.Remove(mntDir)
+
+	if _, err := os.Lstat(mapperDev); err == nil {
+		_ = RunCmd("/", "cryptsetup", "close", mapperName)
+	}
+	_ = os.Remove(tmpImg)
+}
+
 // EternitGuard intercepts termination signals (SIGINT, SIGTERM, SIGHUP)
-// and guarantees that EternitDecontaminate runs once on either
-// normal/error/panic exit (via defer Close()) or kill/Ctrl+C.
+// and guarantees that EternitDecontaminate (plus any registered LUKS/temp cleanup hooks)
+// runs once on either normal/error/panic exit (via defer Close()) or kill/Ctrl+C.
 type EternitGuard struct {
 	workDir string
 	sigCh   chan os.Signal
@@ -691,6 +771,8 @@ func (g *EternitGuard) teardown() error {
 	g.once.Do(func() {
 		signal.Stop(g.sigCh)
 		close(g.doneCh)
+		runRegisteredEternitCleanups()
+		CleanupLuksTempArtifactsForPID(os.Getpid())
 		g.lastErr = EternitDecontaminate(g.workDir)
 	})
 	return g.lastErr

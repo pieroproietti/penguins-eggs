@@ -1,8 +1,10 @@
 package chef
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -288,5 +290,65 @@ func TestLegacyPenguinsChefDetectionAndCustomRepo(t *testing.T) {
 	wantDir := filepath.Join(chefRoot, "recipes")
 	if got := ResolveRecipesDir(chefRoot); got != wantDir {
 		t.Fatalf("ResolveRecipesDir(custom) = %q, want %q", got, wantDir)
+	}
+}
+
+func TestResolveRealChefUserElevationEnvVars(t *testing.T) {
+	usersByName := map[string]*user.User{
+		"alice": {Username: "alice", Uid: "1001", Gid: "1001", HomeDir: "/home/alice"},
+		"bob":   {Username: "bob", Uid: "1002", Gid: "1002", HomeDir: "/home/bob"},
+		"carol": {Username: "carol", Uid: "1003", Gid: "1003", HomeDir: "/home/carol"},
+	}
+	usersByUID := map[string]*user.User{
+		"1003": usersByName["carol"],
+	}
+	lookupUser := func(name string) (*user.User, error) {
+		if u, ok := usersByName[name]; ok {
+			return u, nil
+		}
+		return nil, fmt.Errorf("unknown user %s", name)
+	}
+	lookupUID := func(uid string) (*user.User, error) {
+		if u, ok := usersByUID[uid]; ok {
+			return u, nil
+		}
+		return nil, fmt.Errorf("unknown uid %s", uid)
+	}
+	fallbackHuman := func() *user.User {
+		return &user.User{Username: "first", HomeDir: "/home/first"}
+	}
+	rootHome := func() (string, error) { return "/root", nil }
+
+	// 1. CHEF_USER takes top priority when elevated
+	u, h := resolveRealChefUserWith(0, func(k string) string {
+		if k == "CHEF_USER" {
+			return "alice"
+		}
+		return ""
+	}, lookupUser, lookupUID, func() string { return "" }, fallbackHuman, rootHome)
+	if u != "alice" || h != "/home/alice" {
+		t.Fatalf("CHEF_USER resolution = (%q, %q), want (alice, /home/alice)", u, h)
+	}
+
+	// 2. DOAS_USER resolved when SUDO_USER and CHEF_USER are absent
+	u, h = resolveRealChefUserWith(0, func(k string) string {
+		if k == "DOAS_USER" {
+			return "bob"
+		}
+		return ""
+	}, lookupUser, lookupUID, func() string { return "" }, fallbackHuman, rootHome)
+	if u != "bob" || h != "/home/bob" {
+		t.Fatalf("DOAS_USER resolution = (%q, %q), want (bob, /home/bob)", u, h)
+	}
+
+	// 3. PKEXEC_UID resolved via numeric UID lookup
+	u, h = resolveRealChefUserWith(0, func(k string) string {
+		if k == "PKEXEC_UID" {
+			return "1003"
+		}
+		return ""
+	}, lookupUser, lookupUID, func() string { return "" }, fallbackHuman, rootHome)
+	if u != "carol" || h != "/home/carol" {
+		t.Fatalf("PKEXEC_UID resolution = (%q, %q), want (carol, /home/carol)", u, h)
 	}
 }

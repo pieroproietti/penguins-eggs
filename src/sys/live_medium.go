@@ -11,20 +11,27 @@ import (
 var LiveMediumMountPoints = []string{
 	"/run/live/medium",       // Debian, Devuan, openKylin, Ubuntu/Mint (live-boot / casper)
 	"/lib/live/mount/medium", // live-boot legacy
+	"/lib/live/mount",        // Alpine live RAM mode (/lib/live/mount/toram.squashfs)
 	"/run/initramfs/live",    // Fedora, openSUSE, Garuda, EndeavourOS (dracut dmsquash-live)
+	"/run/initramfs",         // dracut rd.live.ram=1 (/run/initramfs/squashed.img)
 	"/run/archiso/bootmnt",   // Arch Linux and derivatives (archiso)
+	"/run/archiso/copytoram", // Arch Linux copytoram
 	"/run/miso/bootmnt",      // Manjaro / BigLinux (miso)
+	"/run/miso/copytoram",    // Manjaro copytoram
 	"/cdrom",                 // Ubuntu / Mint (casper)
 	"/mnt",                   // Alpine live
 }
 
 var liveMediumSquashCandidates = []string{
 	"live/filesystem.squashfs",
+	"toram.squashfs",
+	"squashed.img",
 	"casper/filesystem.squashfs",
 	"live/x86_64/airootfs.sfs",
 	"live/aarch64/airootfs.sfs",
 	"live/riscv64/airootfs.sfs",
 	"live/airootfs.sfs",
+	"airootfs.sfs",
 	"live/x86_64/livefs.sfs",
 	"live/x86_64/rootfs.sfs",
 	"live/aarch64/livefs.sfs",
@@ -33,6 +40,8 @@ var liveMediumSquashCandidates = []string{
 	"live/riscv64/rootfs.sfs",
 	"live/livefs.sfs",
 	"live/rootfs.sfs",
+	"livefs.sfs",
+	"rootfs.sfs",
 	// Compatibility with upstream/legacy layouts
 	"LiveOS/squashfs.img",
 	"arch/x86_64/airootfs.sfs",

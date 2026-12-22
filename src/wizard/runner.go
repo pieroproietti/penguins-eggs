@@ -1,10 +1,12 @@
 package wizard
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -20,10 +22,13 @@ const maxRunnerLogLines = 4000
 
 // CommandSpec describes an `eggs` command to execute via os/exec.
 type CommandSpec struct {
-	Title     string
-	Binary    string // "eggs" (default)
-	Args      []string
-	NeedsRoot bool
+	Title             string
+	Binary            string   // "eggs" (default)
+	Args              []string // Public CLI arguments shown in preview
+	ExecOnlyArgs      []string // Internal execution flags (e.g. --luks-passphrase-stdin, --abort-on-stdin-eof)
+	StdinPayload      string   // Optional initial stdin data (e.g. LUKS passphrase line)
+	KeepStdinLifeline bool     // Keep stdin pipe open during run so closing it on Ctrl+X triggers root self-SIGINT
+	NeedsRoot         bool
 }
 
 // ResolvedCommand represents the resolved invocation ready for os/exec (including sudo/pkexec if needed).
@@ -65,29 +70,129 @@ type sudoPreAuthDoneMsg struct {
 }
 
 type processHandle struct {
-	mu   sync.Mutex
-	proc *os.Process
+	mu          sync.Mutex
+	proc        *os.Process
+	elevatedVia string
+	elevBinPath string
+	stdinPipe   io.Closer
+	cancelCh    chan struct{}
+	cancelOnce  sync.Once
 }
 
-func (h *processHandle) set(p *os.Process) {
+func (h *processHandle) attach(p *os.Process, elevatedVia, elevBinPath string, stdinPipe io.Closer, cancelCh chan struct{}) {
 	if h == nil {
 		return
 	}
 	h.mu.Lock()
 	h.proc = p
+	h.elevatedVia = elevatedVia
+	h.elevBinPath = elevBinPath
+	h.stdinPipe = stdinPipe
+	h.cancelCh = cancelCh
+	h.cancelOnce = sync.Once{}
 	h.mu.Unlock()
 }
 
-func (h *processHandle) interrupt() {
+func (h *processHandle) clear() {
 	if h == nil {
 		return
 	}
 	h.mu.Lock()
-	p := h.proc
-	h.mu.Unlock()
-	if p != nil {
-		_ = p.Signal(syscall.SIGINT)
+	if h.stdinPipe != nil {
+		_ = h.stdinPipe.Close()
+		h.stdinPipe = nil
 	}
+	h.proc = nil
+	h.elevatedVia = ""
+	h.elevBinPath = ""
+	h.mu.Unlock()
+}
+
+func (h *processHandle) closeCancel() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	ch := h.cancelCh
+	h.mu.Unlock()
+	if ch != nil {
+		h.cancelOnce.Do(func() {
+			close(ch)
+		})
+	}
+}
+
+// interrupt terminates the active child process group reliably across unprivileged, sudo, and pkexec runs:
+//  1. closes the stdin lifeline pipe so root `eggs --abort-on-stdin-eof` self-delivers SIGINT to its process group
+//     (works even under pkexec or after sudo's credential cache expires);
+//  2. sends SIGINT directly to the dedicated process group (-pid) and process (pid);
+//  3. when direct signaling returns EPERM (elevated setuid sudo/pkexec child), falls back to `sudo -n kill -INT`
+//     targeting both the process group (-pid) and immediate PID.
+func (h *processHandle) interrupt() error {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	p := h.proc
+	elevVia := h.elevatedVia
+	elevBin := h.elevBinPath
+	stdin := h.stdinPipe
+	h.stdinPipe = nil
+	h.mu.Unlock()
+
+	if stdin != nil {
+		_ = stdin.Close()
+	}
+	if p == nil {
+		return nil
+	}
+
+	pid := p.Pid
+	sendGroupSignal := func(sig syscall.Signal, sigName string) error {
+		pgErr := syscall.Kill(-pid, sig)
+		if pgErr == nil || errors.Is(pgErr, syscall.ESRCH) {
+			return nil
+		}
+		sigErr := p.Signal(sig)
+		if sigErr == nil || errors.Is(sigErr, os.ErrProcessDone) || errors.Is(sigErr, syscall.ESRCH) {
+			return nil
+		}
+		if (errors.Is(pgErr, syscall.EPERM) || errors.Is(sigErr, syscall.EPERM)) && elevVia == "sudo" {
+			sudoBin := elevBin
+			if sudoBin == "" {
+				if resolved, err := exec.LookPath("sudo"); err == nil {
+					sudoBin = resolved
+				} else {
+					sudoBin = "sudo"
+				}
+			}
+			pidStr := strconv.Itoa(pid)
+			if err := exec.Command(sudoBin, "-n", "kill", "-"+sigName, "--", "-"+pidStr).Run(); err == nil {
+				return nil
+			}
+			if err := exec.Command(sudoBin, "-n", "kill", "-"+sigName, pidStr).Run(); err == nil {
+				return nil
+			}
+		}
+		return pgErr
+	}
+
+	firstErr := sendGroupSignal(syscall.SIGINT, "INT")
+
+	// POSIX non-interactive /bin/sh scripts set SIG_IGN on SIGINT for backgrounded (`&`) children
+	// (e.g. inside initramfs hooks), keeping stdout/stderr pipes open after the parent exits.
+	// Escalate to SIGTERM on the process group after a brief grace window so Eternit finishes SIGINT cleanup first.
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		if syscall.Kill(-pid, 0) == nil || errors.Is(syscall.Kill(-pid, 0), syscall.EPERM) {
+			_ = sendGroupSignal(syscall.SIGTERM, "TERM")
+		}
+	}()
+
+	if firstErr == nil || stdin != nil {
+		return nil
+	}
+	return firstErr
 }
 
 // RunnerState manages direct process execution and real-time stdout/stderr streaming in the viewport.
@@ -195,12 +300,15 @@ func ResolveInvocation(spec CommandSpec, sys SystemStatus) (ResolvedCommand, err
 
 	binPath := sys.EggsPath
 	displayBin := "eggs"
+	fullExecArgs := make([]string, 0, len(spec.Args)+len(spec.ExecOnlyArgs))
+	fullExecArgs = append(fullExecArgs, spec.Args...)
+	fullExecArgs = append(fullExecArgs, spec.ExecOnlyArgs...)
 
 	if !spec.NeedsRoot || sys.EUID == 0 {
 		return ResolvedCommand{
 			Spec:        spec,
 			ExecPath:    binPath,
-			ExecArgs:    append([]string(nil), spec.Args...),
+			ExecArgs:    fullExecArgs,
 			DisplayLine: FormatCommandLine(displayBin, spec.Args),
 		}, nil
 	}
@@ -211,7 +319,7 @@ func ResolveInvocation(spec CommandSpec, sys SystemStatus) (ResolvedCommand, err
 		if err != nil {
 			sudoPath = "sudo"
 		}
-		execArgs := append([]string{binPath}, spec.Args...)
+		execArgs := append([]string{binPath}, fullExecArgs...)
 		dispArgs := append([]string{displayBin}, spec.Args...)
 		return ResolvedCommand{
 			Spec:        spec,
@@ -226,7 +334,7 @@ func ResolveInvocation(spec CommandSpec, sys SystemStatus) (ResolvedCommand, err
 		if err != nil {
 			pkPath = "pkexec"
 		}
-		execArgs := append([]string{binPath}, spec.Args...)
+		execArgs := append([]string{binPath}, fullExecArgs...)
 		dispArgs := append([]string{displayBin}, spec.Args...)
 		return ResolvedCommand{
 			Spec:        spec,
@@ -294,6 +402,8 @@ func (m *Model) launchCommand(spec CommandSpec) tea.Cmd {
 	}
 	m.bannerErr = ""
 	m.prefixInput.Blur()
+	m.luksPassInput.Blur()
+	m.luksConfirmInput.Blur()
 
 	m.runner.active = resolved
 	m.runner.startedAt = time.Now()
@@ -326,6 +436,7 @@ func sudoNeedsPasswordPrompt(sudoPath string) bool {
 
 func (m *Model) startStreamingProcess(rc ResolvedCommand) tea.Cmd {
 	ch := make(chan tea.Msg, 256)
+	cancelCh := make(chan struct{})
 	m.runner.msgCh = ch
 
 	if m.runner.proc == nil {
@@ -337,44 +448,80 @@ func (m *Model) startStreamingProcess(rc ResolvedCommand) tea.Cmd {
 		defer close(ch)
 		start := time.Now()
 		cmd := exec.Command(rc.ExecPath, rc.ExecArgs...)
+		// Place the process (and all descendants like mksquashfs/xorriso) in its own process group
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+
+		var stdinWriter io.WriteCloser
+		if rc.Spec.StdinPayload != "" || rc.Spec.KeepStdinLifeline {
+			var err error
+			stdinWriter, err = cmd.StdinPipe()
+			if err != nil {
+				ch <- runnerExitMsg{exitCode: 1, duration: time.Since(start), err: err}
+				return
+			}
+		}
 
 		stdoutPipe, err := cmd.StdoutPipe()
 		if err != nil {
+			if stdinWriter != nil {
+				_ = stdinWriter.Close()
+			}
 			ch <- runnerExitMsg{exitCode: 1, duration: time.Since(start), err: err}
 			return
 		}
 		stderrPipe, err := cmd.StderrPipe()
 		if err != nil {
+			if stdinWriter != nil {
+				_ = stdinWriter.Close()
+			}
 			ch <- runnerExitMsg{exitCode: 1, duration: time.Since(start), err: err}
 			return
 		}
 
 		if err := cmd.Start(); err != nil {
+			if stdinWriter != nil {
+				_ = stdinWriter.Close()
+			}
 			ch <- runnerExitMsg{exitCode: 127, duration: time.Since(start), err: err}
 			return
 		}
 
-		procHolder.set(cmd.Process)
-		defer procHolder.set(nil)
+		if stdinWriter != nil && rc.Spec.StdinPayload != "" {
+			_, _ = io.WriteString(stdinWriter, rc.Spec.StdinPayload)
+			if !rc.Spec.KeepStdinLifeline {
+				_ = stdinWriter.Close()
+				stdinWriter = nil
+			}
+		}
+
+		var lifeline io.Closer
+		if rc.Spec.KeepStdinLifeline && stdinWriter != nil {
+			lifeline = stdinWriter
+		}
+		procHolder.attach(cmd.Process, rc.ElevatedVia, rc.ExecPath, lifeline, cancelCh)
+		defer procHolder.clear()
 
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			streamLines(stdoutPipe, false, ch)
+			streamLines(stdoutPipe, false, ch, cancelCh)
 		}()
 		go func() {
 			defer wg.Done()
-			streamLines(stderrPipe, true, ch)
+			streamLines(stderrPipe, true, ch, cancelCh)
 		}()
 
 		wg.Wait()
 		waitErr := cmd.Wait()
 		code := extractExitCode(waitErr)
-		ch <- runnerExitMsg{
+		select {
+		case ch <- runnerExitMsg{
 			exitCode: code,
 			duration: time.Since(start),
 			err:      waitErr,
+		}:
+		case <-cancelCh:
 		}
 	}()
 
@@ -383,24 +530,34 @@ func (m *Model) startStreamingProcess(rc ResolvedCommand) tea.Cmd {
 
 func (r *RunnerState) interruptProcess() {
 	if r.proc != nil {
-		r.proc.interrupt()
+		if err := r.proc.interrupt(); err != nil {
+			r.appendLog(LogEntry{
+				Text:     fmt.Sprintf("interrupt warning: %v", err),
+				IsStderr: true,
+			})
+		}
 	}
 }
 
 // streamLines reads both '\n'-terminated lines and '\r' progress updates (e.g. mksquashfs/xorriso),
-// forwarding them in real time to the output viewport.
-func streamLines(rd io.Reader, isStderr bool, ch chan<- tea.Msg) {
+// forwarding them in real time to the output viewport without blocking if canceled.
+func streamLines(rd io.Reader, isStderr bool, ch chan<- tea.Msg, cancelCh <-chan struct{}) {
 	buf := make([]byte, 2048)
 	var line strings.Builder
 
-	emit := func() {
+	emit := func() bool {
 		txt := strings.TrimRight(line.String(), "\r\n")
 		line.Reset()
 		txt = stripANSICodes(txt)
 		if strings.TrimSpace(txt) == "" {
-			return
+			return true
 		}
-		ch <- runnerLogMsg{entry: LogEntry{Text: txt, IsStderr: isStderr}}
+		select {
+		case ch <- runnerLogMsg{entry: LogEntry{Text: txt, IsStderr: isStderr}}:
+			return true
+		case <-cancelCh:
+			return false
+		}
 	}
 
 	for {
@@ -410,7 +567,9 @@ func streamLines(rd io.Reader, isStderr bool, ch chan<- tea.Msg) {
 			for _, b := range chunk {
 				if b == '\n' || b == '\r' {
 					if line.Len() > 0 {
-						emit()
+						if !emit() {
+							return
+						}
 					}
 				} else {
 					line.WriteByte(b)
@@ -419,7 +578,7 @@ func streamLines(rd io.Reader, isStderr bool, ch chan<- tea.Msg) {
 		}
 		if err != nil {
 			if line.Len() > 0 {
-				emit()
+				_ = emit()
 			}
 			return
 		}

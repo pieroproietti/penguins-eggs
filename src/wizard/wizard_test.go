@@ -197,16 +197,34 @@ func TestProduceModesAndPrivilegeResolution(t *testing.T) {
 		t.Fatalf("unexpected --clone preview: %q", prevClone)
 	}
 
-	// 3. --crypted mode
+	// 3. --crypted mode: preview omits -y so copying never silently uses public "evolution" passphrase;
+	//    when a passphrase is entered in the TUI, execution pipes it via --luks-passphrase-stdin.
 	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRight})
 	m = next.(Model)
-	specCrypted := m.BuildProduceSpec(false)
-	rcUser, err := ResolveInvocation(specCrypted, sysUserSudo)
+	specCryptedNoPass := m.BuildProduceSpec(false)
+	rcUser, err := ResolveInvocation(specCryptedNoPass, sysUserSudo)
 	if err != nil {
 		t.Fatalf("ResolveInvocation(user+sudo) failed: %v", err)
 	}
-	if rcUser.DisplayLine != "sudo eggs produce --prefix my-iso --compression zstd --crypted --anonymous -y" {
+	if rcUser.DisplayLine != "sudo eggs produce --prefix my-iso --compression zstd --crypted --anonymous" {
 		t.Fatalf("unexpected --crypted DisplayLine: %q", rcUser.DisplayLine)
+	}
+
+	m.luksPassInput.SetValue("S3cur3LuksPass!")
+	m.luksConfirmInput.SetValue("S3cur3LuksPass!")
+	specCrypted := m.BuildProduceSpec(false)
+	if specCrypted.StdinPayload != "S3cur3LuksPass!\n" {
+		t.Fatalf("expected StdinPayload with passphrase, got %q", specCrypted.StdinPayload)
+	}
+	rcUserWithPass, err := ResolveInvocation(specCrypted, sysUserSudo)
+	if err != nil {
+		t.Fatalf("ResolveInvocation(crypted+pass) failed: %v", err)
+	}
+	if strings.Contains(rcUserWithPass.DisplayLine, "S3cur3LuksPass!") {
+		t.Fatalf("LUKS passphrase must never appear in DisplayLine: %q", rcUserWithPass.DisplayLine)
+	}
+	if !strings.Contains(strings.Join(rcUserWithPass.ExecArgs, " "), "--luks-passphrase-stdin") {
+		t.Fatalf("expected --luks-passphrase-stdin in ExecArgs, got %v", rcUserWithPass.ExecArgs)
 	}
 
 	// Running directly as root must not prepend sudo
@@ -352,5 +370,116 @@ esac
 	rendered := m.View()
 	if !strings.Contains(rendered, "eggs produce --compression xz -y") {
 		t.Fatalf("expected preview command to use --compression xz:\n%s", rendered)
+	}
+}
+
+func TestWizardCryptedPassphrasePromptAndCtrlXInterrupt(t *testing.T) {
+	tmpDir := t.TempDir()
+	passOutFile := filepath.Join(tmpDir, "received-pass.txt")
+	childPidFile := filepath.Join(tmpDir, "child.pid")
+
+	fakeEggs := writeFakeScript(t, tmpDir, "eggs", `#!/bin/sh
+if [ "$1" = "detect" ]; then
+  printf '%s\n' '{"distro":"Debian","arch":"amd64","has_display":false}'
+  exit 0
+fi
+if [ "$1" = "config" ]; then
+  printf '%s\n' '{"compression_algo":"zstd","anonymous":false}'
+  exit 0
+fi
+if [ "$1" = "produce" ]; then
+  for arg in "$@"; do
+    if [ "$arg" = "--luks-passphrase-stdin" ]; then
+      IFS= read -r luks_pw
+      printf '%s' "$luks_pw" > '`+passOutFile+`'
+      echo "==> LUKS passphrase received via stdin"
+      exit 0
+    fi
+  done
+  # Long-running job with child process to test Ctrl+X process-group / lifeline termination
+  sleep 30 &
+  echo $! > '`+childPidFile+`'
+  echo "==> Long produce running"
+  wait
+  exit 0
+fi
+exit 0
+`)
+
+	m := NewModel(Options{AppVersion: "v-test", EggsBin: fakeEggs})
+	m.sys.EUID = 0 // run directly against fakeEggs without host sudo prompt
+	m.sys.Elevator = ""
+
+	// 1. Switch to --crypted mode: passphrase inputs must appear and block launch if empty or mismatched
+	m.modeIdx = 2 // --crypted
+	viewCrypted := m.View()
+	if !strings.Contains(viewCrypted, "LUKS Passphrase") || !strings.Contains(viewCrypted, "Confirm Passphrase") {
+		t.Fatalf("expected LUKS Passphrase inputs in --crypted TUI:\n%s", viewCrypted)
+	}
+
+	m.focus = fieldActions
+	m.actionIdx = actionProduce
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = next.(Model)
+	if cmd != nil && m.runner.stage == runnerRunning {
+		t.Fatal("expected empty LUKS passphrase to block launch")
+	}
+	if m.bannerErr == "" || m.focus != fieldLuksPass {
+		t.Fatalf("expected bannerErr and focus on fieldLuksPass, got err=%q focus=%d", m.bannerErr, m.focus)
+	}
+
+	m.luksPassInput.SetValue("VaultKey#2026")
+	m.luksConfirmInput.SetValue("Mismatch")
+	m.focus = fieldActions
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = next.(Model)
+	if m.runner.stage == runnerRunning || m.focus != fieldLuksConfirm {
+		t.Fatalf("expected mismatched passphrase to block launch and focus confirm, stage=%v focus=%d", m.runner.stage, m.focus)
+	}
+
+	// 2. Matching passphrase launches produce and delivers passphrase over stdin
+	m.luksConfirmInput.SetValue("VaultKey#2026")
+	m.focus = fieldActions
+	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = next.(Model)
+	if cmd == nil || m.runner.stage != runnerRunning {
+		t.Fatalf("expected launch with valid LUKS passphrase, stage=%v", m.runner.stage)
+	}
+	drainRunnerChannel(t, &m)
+	if m.runner.exitCode != 0 {
+		t.Fatalf("expected exit 0 from crypted produce, got %d (%v)", m.runner.exitCode, m.runner.runErr)
+	}
+	gotPass, err := os.ReadFile(passOutFile)
+	if err != nil || string(gotPass) != "VaultKey#2026" {
+		t.Fatalf("received stdin passphrase = %q (%v), want %q", string(gotPass), err, "VaultKey#2026")
+	}
+
+	// 3. Ctrl+X during a running multi-process job terminates the entire process group
+	m.modeIdx = 0 // standard mode (long-running branch in fakeEggs)
+	m.focus = fieldActions
+	m.actionIdx = actionProduce
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = next.(Model)
+	if m.runner.stage != runnerRunning {
+		t.Fatal("expected long-running job to start")
+	}
+
+	// Wait for "==> Long produce running" log line so child process is active
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		msg := <-m.runner.msgCh
+		next, _ = m.Update(msg)
+		m = next.(Model)
+		if len(m.runner.logs) >= 2 {
+			break
+		}
+	}
+
+	// Send Ctrl+X
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlX})
+	m = next.(Model)
+	drainRunnerChannel(t, &m)
+	if m.runner.stage != runnerFinished {
+		t.Fatalf("expected Ctrl+X to finish process promptly, stage=%v", m.runner.stage)
 	}
 }

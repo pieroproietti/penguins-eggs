@@ -11,62 +11,97 @@ import (
 	"strings"
 )
 
-// GetChefRoot returns ~/.chef for the "real" user behind this
-// elevated process.
+// GetChefRoot returns ~/.chef for the "real" user behind this elevated process.
 //
-// Priority order:
-// 1. SUDO_USER  -- set by sudo, identifies the calling user reliably.
-// 2. logname    -- reads the kernel audit loginuid; survives any number
-//                  of 'su' invocations, unlike environment variables that
-//                  each elevation mechanism may or may not preserve.
-//                  Needed for distros without sudo (e.g. Quirinux/Devuan)
-//                  where 'su' is the normal way to become root and
-//                  os.UserHomeDir() returns /root instead of the real home.
-// 3. firstHumanUser -- scan /etc/passwd for the first UID 1000-59999 with
-//                       a valid login shell, last resort before giving up.
-// 4. os.UserHomeDir() -- process HOME, works when not elevated at all.
+// Priority order when running as root:
+// 1. CHEF_USER / CHEF_USER_HOME -- forwarded across sudo/doas/pkexec/su via `env`.
+// 2. SUDO_USER                  -- set by sudo.
+// 3. DOAS_USER                  -- set by OpenDoas.
+// 4. PKEXEC_UID                 -- numeric UID set by polkit pkexec.
+// 5. logname                    -- kernel audit loginuid (survives `su`).
+// 6. firstHumanUser             -- scan /etc/passwd for first UID 1000-59999 with a login shell.
+// 7. os.UserHomeDir()           -- process HOME when unprivileged.
 func GetChefRoot() (string, error) {
-	var homeDir string
+	_, homeDir := resolveRealChefUser()
+	if homeDir == "" {
+		return "", fmt.Errorf("unable to determine home directory for chef catalog")
+	}
+	return filepath.Join(homeDir, ".chef"), nil
+}
 
-	if os.Geteuid() == 0 {
-		if sudoUser := os.Getenv("SUDO_USER"); sudoUser != "" {
-			if u, err := user.Lookup(sudoUser); err == nil {
-				homeDir = u.HomeDir
+func resolveRealChefUser() (username string, homeDir string) {
+	return resolveRealChefUserWith(
+		os.Geteuid(),
+		os.Getenv,
+		user.Lookup,
+		user.LookupId,
+		func() string {
+			if out, err := exec.Command("logname").Output(); err == nil {
+				return strings.TrimSpace(string(out))
 			}
+			return ""
+		},
+		firstHumanUser,
+		os.UserHomeDir,
+	)
+}
+
+func resolveRealChefUserWith(
+	euid int,
+	getenv func(string) string,
+	lookupUser func(string) (*user.User, error),
+	lookupUID func(string) (*user.User, error),
+	lognameFn func() string,
+	firstHumanFn func() *user.User,
+	userHomeFn func() (string, error),
+) (username string, homeDir string) {
+	if euid == 0 {
+		if chefUser := strings.TrimSpace(getenv("CHEF_USER")); chefUser != "" && chefUser != "root" {
+			if u, err := lookupUser(chefUser); err == nil && u != nil && u.HomeDir != "" {
+				return u.Username, u.HomeDir
+			}
+			if explicitHome := strings.TrimSpace(getenv("CHEF_USER_HOME")); explicitHome != "" && filepath.IsAbs(explicitHome) && filepath.Clean(explicitHome) != "/root" {
+				return chefUser, filepath.Clean(explicitHome)
+			}
+		} else if explicitHome := strings.TrimSpace(getenv("CHEF_USER_HOME")); explicitHome != "" && filepath.IsAbs(explicitHome) && filepath.Clean(explicitHome) != "/root" {
+			return "", filepath.Clean(explicitHome)
 		}
 
-		if homeDir == "" {
-			if out, err := exec.Command("logname").Output(); err == nil {
-				login := strings.TrimSpace(string(out))
-				if login != "" && login != "root" {
-					if u, err := user.Lookup(login); err == nil {
-						homeDir = u.HomeDir
-					}
+		for _, envKey := range []string{"SUDO_USER", "DOAS_USER"} {
+			if cand := strings.TrimSpace(getenv(envKey)); cand != "" && cand != "root" {
+				if u, err := lookupUser(cand); err == nil && u != nil && u.HomeDir != "" {
+					return u.Username, u.HomeDir
 				}
 			}
 		}
 
-		if homeDir == "" {
-			if u := firstHumanUser(); u != nil {
-				homeDir = u.HomeDir
+		if pkUID := strings.TrimSpace(getenv("PKEXEC_UID")); pkUID != "" && pkUID != "0" {
+			if u, err := lookupUID(pkUID); err == nil && u != nil && u.Username != "root" && u.HomeDir != "" {
+				return u.Username, u.HomeDir
 			}
+		}
+
+		if login := strings.TrimSpace(lognameFn()); login != "" && login != "root" {
+			if u, err := lookupUser(login); err == nil && u != nil && u.HomeDir != "" {
+				return u.Username, u.HomeDir
+			}
+		}
+
+		if u := firstHumanFn(); u != nil && u.HomeDir != "" {
+			return u.Username, u.HomeDir
 		}
 	}
 
-	if homeDir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			if u := firstHumanUser(); u != nil {
-				homeDir = u.HomeDir
-			} else {
-				return "", fmt.Errorf("unable to determine home directory: %v", err)
-			}
-		} else {
-			homeDir = home
+	if home, err := userHomeFn(); err == nil && home != "" {
+		if cur, uErr := user.Current(); uErr == nil && cur != nil {
+			username = cur.Username
 		}
+		return username, home
 	}
-
-	return filepath.Join(homeDir, ".chef"), nil
+	if u := firstHumanFn(); u != nil && u.HomeDir != "" {
+		return u.Username, u.HomeDir
+	}
+	return "", ""
 }
 
 // firstHumanUser scans /etc/passwd for the first real (non-system) user:

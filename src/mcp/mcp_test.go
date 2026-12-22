@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -149,7 +150,23 @@ func TestEnsureAntigravityConfigDirAndSudoers(t *testing.T) {
 		t.Fatalf("should not have created /root/.gemini when absent")
 	}
 
-	sudoers := buildSudoersContent("/usr/local/bin/eggs", "/tmp/go-build12345/b001/exe/cmd", "/opt/custom/eggs", "/path with spaces/eggs")
+	// Reject root, ALL, empty, or malformed usernames for MCP sudoers
+	for _, badUser := range []string{"", "root", "ALL", "nobody", "bad user", "../artisan"} {
+		if _, err := buildSudoersContent(badUser, "/usr/local/bin/eggs"); err == nil {
+			t.Errorf("buildSudoersContent(%q) should have been rejected", badUser)
+		}
+	}
+
+	sudoers, err := buildSudoersContent("artisan", "/usr/local/bin/eggs", "/tmp/go-build12345/b001/exe/cmd", "/opt/custom/eggs", "/path with spaces/eggs")
+	if err != nil {
+		t.Fatalf("buildSudoersContent(artisan) failed: %v", err)
+	}
+	if strings.Contains(sudoers, "ALL ALL=") {
+		t.Fatalf("sudoers rule must be scoped to target user, not ALL:\n%s", sudoers)
+	}
+	if !strings.Contains(sudoers, "artisan ALL=(root) NOPASSWD:") {
+		t.Errorf("expected 'artisan ALL=(root) NOPASSWD:' in sudoers:\n%s", sudoers)
+	}
 	if strings.Count(sudoers, "/usr/local/bin/eggs") != 1 {
 		t.Errorf("duplicate /usr/local/bin/eggs in sudoers:\n%s", sudoers)
 	}
@@ -158,6 +175,39 @@ func TestEnsureAntigravityConfigDirAndSudoers(t *testing.T) {
 	}
 	if !strings.Contains(sudoers, "/opt/custom/eggs") || !strings.Contains(sudoers, "/usr/local/bin/chef") {
 		t.Errorf("missing /opt/custom/eggs or /usr/local/bin/chef in sudoers:\n%s", sudoers)
+	}
+
+	// Verify atomic visudo validation: failed validation must never create/overwrite destination
+	sudoersDest := filepath.Join(t.TempDir(), "sudoers.d", "penguins-eggs-mcp")
+	err = writeAndValidateSudoersAtomic(sudoersDest, "BROKEN SUDOERS\n", func(string) error {
+		return fmt.Errorf("visudo syntax error")
+	})
+	if err == nil {
+		t.Fatal("expected writeAndValidateSudoersAtomic to fail when validator fails")
+	}
+	if _, statErr := os.Lstat(sudoersDest); !os.IsNotExist(statErr) {
+		t.Fatalf("invalid sudoers file was installed despite failing validation")
+	}
+
+	// Validated content must be installed atomically with 0440 permissions
+	var validatedPath string
+	err = writeAndValidateSudoersAtomic(sudoersDest, sudoers, func(tmpPath string) error {
+		validatedPath = tmpPath
+		st, sErr := os.Stat(tmpPath)
+		if sErr != nil {
+			return sErr
+		}
+		if st.Mode().Perm() != 0440 {
+			return fmt.Errorf("temp file perm = %04o, want 0440", st.Mode().Perm())
+		}
+		return nil
+	})
+	if err != nil || validatedPath == "" {
+		t.Fatalf("writeAndValidateSudoersAtomic valid install failed: %v", err)
+	}
+	st, err := os.Stat(sudoersDest)
+	if err != nil || st.Mode().Perm() != 0440 {
+		t.Fatalf("installed sudoers stat = (%v, %v), want perm 0440", st, err)
 	}
 }
 

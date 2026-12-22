@@ -334,6 +334,7 @@ func Produce(opts ProduceOptions) error {
 		LiveDir:       report.Boot.LiveDir,
 		InitramfsName: report.Boot.InitramfsName,
 		KernelArgs:    report.Boot.KernelArgs,
+		RamKernelArg:  report.Boot.RamKernelArg,
 		EnableRamMode: !opts.DisableRamMode,
 	})
 	if err != nil {
@@ -352,7 +353,7 @@ func Produce(opts ProduceOptions) error {
 
 	squashDest := filepath.Join(liveMediaDir, report.Boot.SquashFSName)
 	fmt.Printf("==> [6/7] Compressing SquashFS (%s) -> %s...\n", opts.Compression, squashDest)
-	excludesPath, err := WriteSquashfsExcludeFile(report.WorkDir, opts.Mode)
+	excludesPath, err := WriteSquashfsExcludeFile(report.WorkDir, opts.Mode, opts.TargetDir, report.IsoDir, report.OutputISO)
 	if err != nil {
 		return fmt.Errorf("generate excludes.list: %w", err)
 	}

@@ -203,6 +203,7 @@ func (d *DracutDriver) BootConfig(volumeLabel string) BootParams {
 	return BootParams{
 		LiveDir:       "live",
 		KernelArgs:    fmt.Sprintf("root=live:CDLABEL=%s rd.live.image rd.live.dir=live rd.live.squashimg=filesystem.squashfs rd.live.overlay.overlayfs=1 cow_spacesize=2G quiet splash", volumeLabel),
+		RamKernelArg:  "rd.live.ram=1",
 		SquashFSName:  "filesystem.squashfs",
 		InitramfsName: "initrd.img",
 	}
