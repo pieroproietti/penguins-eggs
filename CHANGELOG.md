@@ -2,6 +2,20 @@ See AI context: https://penguins-eggs.net/llms.txt
 
 # Changelog
 
+## Release Notes: penguins-eggs v26.12.22-2017 - 2026-12-22
+
+This release hardens bootloader normalization (Arch UKI presets, `systemd-boot`, and stale UEFI NVRAM pruning), filesystem/mount isolation, and privilege boundaries across `ovary`, `krill`, `chef`, `wizard`, and `mcp`, while modularizing the core `sys` and `krill` packages and expanding automated GitHub Actions & multi-arch Furnace CI (`amd64`, `arm64`, `riscv64`).
+
+### 🛡️ Installer, Bootloader & Live Pipeline Hardening
+* **Arch UKI Normalization, `systemd-boot` & UEFI NVRAM Pruning (`src/krill/finalizer_*.go`)**: Normalized Arch Linux `mkinitcpio` UKI `.preset` configurations and `/etc/grub.d` hooks for clean installed GRUB boot, added `systemd-boot` handling, and pruned stale/duplicate UEFI NVRAM boot entries (`efibootmgr`) during installation.
+* **Ephemeral File Tolerance & Mount Isolation (`src/sys/mounts.go`, `src/sys/kernel.go`)**: Hardened mount propagation isolation, switched kernel discovery to natural version sorting, and updated `CopyTreePreserving` to skip ephemeral resolver tempfiles and vanished (`ENOENT`) entries during live filesystem staging.
+* **Security, Validation & LUKS/Wizard Resilience (`src/ovary/`, `src/krill/`, `src/tools/skel.go`, `src/cmd/`, `src/chef/`, `src/mcp/`, `src/wizard/`)**: Hardened account/hostname/path validation, `/etc/skel` synchronization, `eggs export`, MCP config updates, `chef` privilege elevation, RAM/LUKS2 preflight & container cleanup, and `wizard` `--crypted` / `SIGINT` handling.
+* **Boot Menu Branding & Architecture Display (`src/ovary/bootloader.go`, `src/krill/`)**: Prefixed live ISO boot menu entries with `chick of ` and added target system architecture reporting in Krill's installation UI.
+
+### 🏗️ Modular Architecture & Multi-Arch CI
+* **Core Package Modularization (`src/krill/`, `src/sys/`, `build.sh`)**: Split `finalizer.go` (`bootloader`, `initramfs`, `nvram`, `clean`) and `sys/exec.go` (`crypt_sha512`, `efi`, `kernel`, `real_user`), deduplicated shared helpers, pruned dead code, and restored multi-arch `make release` as the default in `build.sh`.
+* **GitHub Actions CI & Multi-Arch Furnace Matrix (`.github/workflows/ci.yml`, `furnace.yml`, `furnace-all.yml`)**: Added standard GitHub Actions CI (`go vet`, `go test -race`, and `amd64`/`arm64`/`riscv64` static `eggs-setup` builds) and expanded Proxmox Furnace CI with `debian-arm64`, `debian-riscv64` (detached SSH QEMU launch), and `pkg_source` selection.
+
 ## Release Notes: penguins-eggs v26.12.20-1843 - 2026-12-20
 
 This release completes first-class **`riscv64` Pure-UEFI / GPT / RVA23 (BRS)** support across ISO production (`ovary`), system diagnostics (`eggs detect`), and disk installation (`krill` / `calamares`), while expanding the automated Proxmox Furnace CI matrix to 11 distributions with Deepin.
