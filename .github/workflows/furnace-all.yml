@@ -406,30 +406,43 @@ jobs:
           echo "🚀 Starting debian-riscv64 via ~/riscv-lab/start furnace..."
           if [ -d "$HOME/riscv-lab" ]; then
             (cd ~/riscv-lab && ./stop >/dev/null 2>&1 || true)
-            (unset RUNNER_TRACKING_ID; cd ~/riscv-lab && nohup ./start furnace > /tmp/riscv-ci.log 2>&1 </dev/null &)
+            for _ in $(seq 1 15); do pgrep -f "[q]emu-system-riscv64" >/dev/null 2>&1 || break; sleep 1; done
+            (
+              unset RUNNER_TRACKING_ID
+              cd ~/riscv-lab
+              setsid nohup ./start furnace > /tmp/riscv-ci.log 2>&1 < /dev/null &
+            ) >/dev/null 2>&1 </dev/null
           else
-            sshpass -e ssh $SSH_OPTS "${VM_USER}@${FAB_HOST}" \
-              'cd ~/riscv-lab && (./stop >/dev/null 2>&1 || true) && nohup ./start furnace > /tmp/riscv-ci.log 2>&1 </dev/null &'
+            sshpass -e ssh -n $SSH_OPTS "${VM_USER}@${FAB_HOST}" '
+              set -e
+              cd ~/riscv-lab
+              ./stop >/dev/null 2>&1 || true
+              for _ in $(seq 1 15); do pgrep -f "[q]emu-system-riscv64" >/dev/null 2>&1 || break; sleep 1; done
+              (setsid nohup ./start furnace > /tmp/riscv-ci.log 2>&1 < /dev/null &) >/dev/null 2>&1 </dev/null
+            '
           fi
 
           echo "⏳ Waiting for QEMU TCG RISC-V boot on ${VM_USER}@${FAB_HOST}:${RISCV_PORT} (up to 900s)..."
-          WAITED=0
-          while ! sshpass -e ssh -p "$RISCV_PORT" -o ConnectTimeout=5 $SSH_OPTS -q "${VM_USER}@${FAB_HOST}" "true" 2>/dev/null; do
+          START_TS=$(date +%s)
+          LAST_LOG=0
+          while ! sshpass -e ssh -n -p "$RISCV_PORT" -o ConnectTimeout=10 $SSH_OPTS -q "${VM_USER}@${FAB_HOST}" "true" 2>/dev/null; do
             sleep 5
-            WAITED=$((WAITED + 5))
-            if [ $((WAITED % 30)) -eq 0 ]; then
+            WAITED=$(( $(date +%s) - START_TS ))
+            if [ $((WAITED - LAST_LOG)) -ge 30 ]; then
               echo "   ... still booting QEMU TCG (${WAITED}s elapsed)"
+              LAST_LOG=$WAITED
             fi
             if [ "$WAITED" -ge 900 ]; then
               echo "❌ Timed out waiting for SSH on ${VM_USER}@${FAB_HOST}:${RISCV_PORT}!" >&2
               if [ -f /tmp/riscv-ci.log ]; then
                 tail -n 50 /tmp/riscv-ci.log >&2 || true
               else
-                sshpass -e ssh $SSH_OPTS "${VM_USER}@${FAB_HOST}" 'tail -n 50 /tmp/riscv-ci.log' >&2 || true
+                sshpass -e ssh -n $SSH_OPTS "${VM_USER}@${FAB_HOST}" 'tail -n 50 /tmp/riscv-ci.log' >&2 || true
               fi
               exit 1
             fi
           done
+          WAITED=$(( $(date +%s) - START_TS ))
           echo "✅ SSH ready on ${VM_USER}@${FAB_HOST}:${RISCV_PORT} after ${WAITED}s!"
 
       - name: 📦 Upgrade Packages, Install eggs-setup, and Reboot (debian-riscv64)
@@ -579,34 +592,41 @@ jobs:
             "printf '%s\n' '$VM_PASS' | sudo -S reboot" || true
           sleep 20
 
-          WAITED=0
+          START_TS=$(date +%s)
+          LAST_LOG=0
           RESTARTED_ONCE=0
           while true; do
-            POST_BOOT_ID=$(sshpass -e ssh -o ConnectTimeout=5 $SSH_OPTS "${VM_USER}@${FAB_HOST}" "cat /proc/sys/kernel/random/boot_id" 2>/dev/null || true)
+            POST_BOOT_ID=$(sshpass -e ssh -n -o ConnectTimeout=10 $SSH_OPTS "${VM_USER}@${FAB_HOST}" "cat /proc/sys/kernel/random/boot_id" 2>/dev/null || true)
             if [ -n "$POST_BOOT_ID" ] && [ "$POST_BOOT_ID" != "$PRE_BOOT_ID" ]; then
               break
             fi
+            WAITED=$(( $(date +%s) - START_TS ))
             # Handle QEMU scripts configured with -no-reboot (where guest reboot exits QEMU cleanly)
             if [ "$RESTARTED_ONCE" -eq 0 ] && [ "$WAITED" -ge 30 ]; then
               if [ -d "$HOME/riscv-lab" ]; then
-                if ! pgrep -f "qemu-system-riscv64" >/dev/null 2>&1; then
+                if ! pgrep -f "[q]emu-system-riscv64" >/dev/null 2>&1; then
                   echo "🔄 QEMU exited on reboot (-no-reboot); relaunching ~/riscv-lab/start furnace..."
-                  (unset RUNNER_TRACKING_ID; cd ~/riscv-lab && nohup ./start furnace >> /tmp/riscv-ci.log 2>&1 </dev/null &)
+                  (
+                    unset RUNNER_TRACKING_ID
+                    cd ~/riscv-lab
+                    setsid nohup ./start furnace >> /tmp/riscv-ci.log 2>&1 < /dev/null &
+                  ) >/dev/null 2>&1 </dev/null
                   RESTARTED_ONCE=1
                 fi
               else
-                if ! sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "${VM_USER}@${FAB_HOST}" 'pgrep -f "qemu-system-riscv64" >/dev/null 2>&1'; then
+                if ! sshpass -e ssh -n -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "${VM_USER}@${FAB_HOST}" 'pgrep -f "[q]emu-system-riscv64" >/dev/null 2>&1'; then
                   echo "🔄 QEMU exited on reboot (-no-reboot); relaunching ~/riscv-lab/start furnace on ${FAB_HOST}..."
-                  sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "${VM_USER}@${FAB_HOST}" \
-                    'cd ~/riscv-lab && nohup ./start furnace >> /tmp/riscv-ci.log 2>&1 </dev/null &'
+                  sshpass -e ssh -n -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "${VM_USER}@${FAB_HOST}" \
+                    'cd ~/riscv-lab && (setsid nohup ./start furnace >> /tmp/riscv-ci.log 2>&1 < /dev/null &) >/dev/null 2>&1 </dev/null'
                   RESTARTED_ONCE=1
                 fi
               fi
             fi
             sleep 5
-            WAITED=$((WAITED + 5))
-            if [ $((WAITED % 30)) -eq 0 ]; then
+            WAITED=$(( $(date +%s) - START_TS ))
+            if [ $((WAITED - LAST_LOG)) -ge 30 ]; then
               echo "   ... waiting for QEMU TCG post-reboot (${WAITED}s elapsed)"
+              LAST_LOG=$WAITED
             fi
             if [ "$WAITED" -ge 900 ]; then
               echo "❌ Timed out waiting for post-reboot SSH on ${VM_USER}@${FAB_HOST}:${RISCV_PORT}!" >&2
@@ -660,6 +680,6 @@ jobs:
           if [ -d "$HOME/riscv-lab" ]; then
             cd ~/riscv-lab && ./stop || true
           else
-            sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "${VM_USER:-artisan}@${FAB_HOST:-fabrica}" \
+            sshpass -e ssh -n -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "${VM_USER:-artisan}@${FAB_HOST:-fabrica}" \
               'cd ~/riscv-lab && ./stop' || true
           fi
