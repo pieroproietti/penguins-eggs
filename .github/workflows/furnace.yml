@@ -6,20 +6,20 @@ on:
       os:
         description: 'Target distribution to boot on Proxmox'
         required: true
-        default: 'debian'
+        default: 'debian-amd64'
         type: choice
         options:
-          - alpine
-          - arch
-          - debian
-          - deepin
-          - devuan
-          - fedora
-          - manjaro
-          - openeuler
-          - openkylin
-          - opensuse
-          - ubuntu
+          - alpine-amd64
+          - arch-amd64
+          - debian-amd64
+          - deepin-amd64
+          - devuan-amd64
+          - fedora-amd64
+          - manjaro-amd64
+          - openeuler-amd64
+          - openkylin-amd64
+          - opensuse-amd64
+          - ubuntu-amd64
           - debian-arm64
           - debian-riscv64
       pkg_source:
@@ -117,17 +117,17 @@ jobs:
                 VMID="$INPUT_VMID"
               else
                 case "$TARGET_OS" in
-                  alpine)    VMID=301 ;;
-                  arch)      VMID=302 ;;
-                  debian)    VMID=303 ;;
-                  deepin)    VMID=304 ;;
-                  devuan)    VMID=305 ;;
-                  fedora)    VMID=306 ;;
-                  manjaro)   VMID=307 ;;
-                  openeuler) VMID=308 ;;
-                  openkylin) VMID=309 ;;
-                  opensuse)  VMID=310 ;;
-                  ubuntu)    VMID=311 ;;
+                  alpine-amd64)    VMID=301 ;;
+                  arch-amd64)      VMID=302 ;;
+                  debian-amd64)    VMID=303 ;;
+                  deepin-amd64)    VMID=304 ;;
+                  devuan-amd64)    VMID=305 ;;
+                  fedora-amd64)    VMID=306 ;;
+                  manjaro-amd64)   VMID=307 ;;
+                  openeuler-amd64) VMID=308 ;;
+                  openkylin-amd64) VMID=309 ;;
+                  opensuse-amd64)  VMID=310 ;;
+                  ubuntu-amd64)    VMID=311 ;;
                   *)
                     echo "❌ Unrecognized distro '${TARGET_OS}' and no vmid specified!" >&2
                     exit 1

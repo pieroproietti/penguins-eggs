@@ -22,42 +22,20 @@ jobs:
       max-parallel: 2 # Increase if Proxmox can handle more concurrent VMs, or set to 1 for a strictly sequential queue
       matrix:
         os:
-          - alpine
-          - arch
-          - debian
-          - deepin
-          - devuan
-          - fedora
-          - manjaro
-          - openeuler
-          - openkylin
-          - opensuse
-          - ubuntu
+          - alpine-amd64
+          - arch-amd64
+          - debian-amd64
+          - deepin-amd64
+          - devuan-amd64
+          - fedora-amd64
+          - manjaro-amd64
+          - openeuler-amd64
+          - openkylin-amd64
+          - opensuse-amd64
+          - ubuntu-amd64
+          - debian-arm64
+          - debian-riscv64
     with:
       os: ${{ matrix.os }}
-      arch: 'amd64'
       subnet: '192.168.1'
-      pkg_source: ${{ inputs.pkg_source || 'github' }}
-
-  furnace-debian-arm64:
-    name: "🏭 debian-arm64"
-    needs: bake-all
-    if: ${{ always() && !cancelled() }}
-    uses: ./.github/workflows/furnace.yml
-    secrets: inherit
-    with:
-      os: 'debian-arm64'
-      arch: 'arm64'
-      subnet: '192.168.1'
-      pkg_source: ${{ inputs.pkg_source || 'github' }}
-
-  furnace-debian-riscv64:
-    name: "🏭 debian-riscv64"
-    needs: furnace-debian-arm64
-    if: ${{ always() && !cancelled() }}
-    uses: ./.github/workflows/furnace.yml
-    secrets: inherit
-    with:
-      os: 'debian-riscv64'
-      arch: 'riscv64'
       pkg_source: ${{ inputs.pkg_source || 'github' }}
