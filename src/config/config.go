@@ -224,6 +224,10 @@ func DefaultExcludeTemplate() string {
 		"# One path or wildcard per line, e.g.:",
 		"# opt/large-sdk/*",
 		"# var/log/*.old",
+		"# Uncomment below to exclude Snap packages for a leaner ISO:",
+		"# var/lib/snapd/*",
+		"# var/snap/*",
+		"# snap/*",
 		"",
 	}, "\n")
 }

@@ -78,6 +78,33 @@ func TestWriteSquashfsExcludeFileExcludesTopLevelMountpoints(t *testing.T) {
 	}
 }
 
+func TestWriteSquashfsExcludeFilePreservesSnapPackages(t *testing.T) {
+	workDir := filepath.Join(t.TempDir(), "eggs")
+	if err := os.MkdirAll(workDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	exPath, err := WriteSquashfsExcludeFile(workDir, sys.ModeStandard)
+	if err != nil {
+		t.Fatalf("WriteSquashfsExcludeFile failed: %v", err)
+	}
+
+	raw, err := os.ReadFile(exPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+
+	if !slices.Contains(lines, "var/lib/snapd/cache/*") {
+		t.Errorf("excludes.list must exclude %q; got:\n%s", "var/lib/snapd/cache/*", string(raw))
+	}
+	for _, mustNotHave := range []string{"var/lib/snapd/*", "var/snap/*", "snap/*"} {
+		if slices.Contains(lines, mustNotHave) {
+			t.Errorf("excludes.list must not exclude %q so Snap packages are preserved; got:\n%s", mustNotHave, string(raw))
+		}
+	}
+}
+
 func TestBuildSquashfsSinglePassWithPopulatedMountpoints(t *testing.T) {
 	if _, err := exec.LookPath("mksquashfs"); err != nil {
 		t.Skip("mksquashfs not installed")

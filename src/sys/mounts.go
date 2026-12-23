@@ -99,7 +99,7 @@ func BootstrapLiveRoot(opts BootstrapOptions) (liveRoot string, err error) {
 	}
 
 	// 3. Usrmerge symlinks or isolated read-only slave bind mounts
-	for _, entry := range []string{"bin", "sbin", "lib", "lib64", "opt", "root", "srv"} {
+	for _, entry := range []string{"bin", "sbin", "lib", "lib64", "opt", "root", "srv", "snap"} {
 		src := filepath.Join("/", entry)
 		dst := filepath.Join(liveRoot, entry)
 

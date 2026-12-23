@@ -111,9 +111,7 @@ func WriteSquashfsExcludeFile(workDir string, mode sys.RemasterMode, extraBuildP
 		"var/lib/lxd/*",
 		"var/lib/machines/*",
 		"var/lib/libvirt/images/*",
-		"var/lib/snapd/*",
-		"var/snap/*",
-		"snap/*",
+		"var/lib/snapd/cache/*",
 	}
 
 	// Exclude external --target-dir / isodir / --output paths when located under /home
