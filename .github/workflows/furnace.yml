@@ -12,6 +12,8 @@ on:
           - alpine
           - arch
           - debian
+          - debian-arm64
+          - debian-riscv64
           - deepin
           - devuan
           - fedora
@@ -53,6 +55,7 @@ on:
 jobs:
   bake:
     name: "🏭 Build ISO on ${{ inputs.os }}"
+    if: ${{ inputs.os != 'debian-arm64' && inputs.os != 'debian-riscv64' }}
     runs-on: self-hosted
     concurrency:
       group: proxmox-furnace-${{ inputs.os }}
@@ -400,4 +403,652 @@ jobs:
           if [ -n "${VMID:-}" ]; then
             sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER:-root}@${PVE_HOST:-192.168.1.2}" \
               "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH; qm shutdown ${VMID} --timeout 30 || qm stop ${VMID} || true"
+          fi
+
+  furnace-debian-arm64:
+    name: "🏭 debian-arm64"
+    if: ${{ inputs.os == 'debian-arm64' }}
+    runs-on: self-hosted
+    concurrency:
+      group: proxmox-furnace-debian-arm64
+      cancel-in-progress: false
+
+    steps:
+      - name: 🔐 Air-gapped Secrets & VM Mapping (debian-arm64)
+        run: |
+          set -euo pipefail
+          source /etc/p4/secrets.env
+          echo "::add-mask::$SSH_PASSWD"
+          echo "::add-mask::$PROXMOX_PASSWD"
+          if [ -n "${PROXMOX_HOST:-}" ]; then
+            PVE_HOST="$PROXMOX_HOST"
+          elif getent hosts fabrica >/dev/null 2>&1; then
+            PVE_HOST="fabrica"
+          else
+            PVE_HOST="192.168.1.2"
+          fi
+
+          PVE_USER="${PROXMOX_USER:-root}"
+          INPUT_VMID="${{ inputs.vmid }}"
+          if [ -n "$INPUT_VMID" ] && [ "$INPUT_VMID" != "0" ]; then
+            VMID="$INPUT_VMID"
+          else
+            VMID=$(SSHPASS="$PROXMOX_PASSWD" sshpass -e ssh -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER}@${PVE_HOST}" '
+              export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+              DETECTED=$(qm list | awk "\$1 >= 300 && \$1 <= 320 && tolower(\$2) ~ /(arm64|aarch64)/ {print \$1; exit}")
+              if [ -n "$DETECTED" ]; then
+                echo "$DETECTED"
+              else
+                echo "320"
+              fi
+            ')
+          fi
+
+          echo "🎯 Target Proxmox VMID for debian-arm64: ${VMID}"
+          echo "VMID=$VMID" >> "$GITHUB_ENV"
+          echo "TARGET_ARCH=${{ inputs.arch || 'arm64' }}" >> "$GITHUB_ENV"
+          echo "PKG_SOURCE=${{ inputs.pkg_source || 'github' }}" >> "$GITHUB_ENV"
+          echo "SUBNET=${{ inputs.subnet || '192.168.1' }}" >> "$GITHUB_ENV"
+          echo "VM_USER=${SSH_USER:-artisan}" >> "$GITHUB_ENV"
+          echo "VM_PASS=$SSH_PASSWD" >> "$GITHUB_ENV"
+          echo "PVE_USER=$PVE_USER" >> "$GITHUB_ENV"
+          echo "PVE_PASS=$PROXMOX_PASSWD" >> "$GITHUB_ENV"
+          echo "PVE_HOST=$PVE_HOST" >> "$GITHUB_ENV"
+
+      - name: 🔄 Boot VM and Wait for SSH (debian-arm64)
+        env:
+          SSHPASS_PVE: ${{ env.PVE_PASS }}
+          SSHPASS_VM: ${{ env.VM_PASS }}
+          PVE_USER: ${{ env.PVE_USER }}
+          PVE_HOST: ${{ env.PVE_HOST }}
+          VM_USER: ${{ env.VM_USER }}
+          VMID: ${{ env.VMID }}
+          SUBNET: ${{ env.SUBNET }}
+        run: |
+          set -euo pipefail
+          IP=$(SSHPASS="$SSHPASS_PVE" sshpass -e ssh -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER}@${PVE_HOST}" \
+            "env VMID='$VMID' SUBNET='$SUBNET' bash -s" << 'EOF'
+          set -euo pipefail
+          export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+
+          qm stop "$VMID" --timeout 30 >/dev/null 2>&1 || true
+          for _ in $(seq 1 15); do
+            qm status "$VMID" 2>/dev/null | grep -q "stopped" && break
+            sleep 2
+          done
+
+          # Eject any stale ISO attached to virtual CD-ROM drives
+          for DRIVE in $(qm config "$VMID" --current | awk -F: '/^(ide|sata|scsi)[0-9]+:.*media=cdrom/ {print $1}'); do
+            if ! qm config "$VMID" --current | grep -q "^${DRIVE}:[[:space:]]*none,"; then
+              echo "💿 Ejecting ISO from CD-ROM drive (${DRIVE}) on VM ${VMID}..." >&2
+              qm set "$VMID" "--${DRIVE}" "none,media=cdrom" >&2
+            fi
+          done
+
+          qm start "$VMID" >&2
+
+          MAC=$(qm config "$VMID" | grep "net0" | grep -oE "([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}" | tr "[:upper:]" "[:lower:]")
+          echo "Detecting IP for arm64 VM ${VMID} (MAC ${MAC}) on ${SUBNET}.x..." >&2
+
+          for _ in $(seq 1 180); do
+            if qm agent "$VMID" ping >/dev/null 2>&1; then
+              AGENT_IP=$(qm agent "$VMID" network-get-interfaces 2>/dev/null \
+                | tr -d ' \n' | grep -oE '"ip-address":"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"' \
+                | cut -d'"' -f4 | grep "^${SUBNET}\." | head -n 1 || true)
+              if [ -n "$AGENT_IP" ]; then
+                echo "$AGENT_IP"
+                exit 0
+              fi
+            fi
+            for i in $(seq 1 254); do ping -c 1 -W 1 "${SUBNET}.${i}" >/dev/null 2>&1 & done
+            wait
+            FOUND=$(ip -4 neigh show | grep -i "$MAC" | cut -d" " -f1 | head -n 1 || true)
+            if [ -n "$FOUND" ]; then
+              echo "$FOUND"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "❌ Timed out detecting IP for arm64 VM ${VMID}!" >&2
+          exit 1
+          EOF
+          )
+          echo "✅ VM IP (${VMID}): $IP"
+          echo "VM_IP=$IP" >> "$GITHUB_ENV"
+
+          WAITED=0
+          while ! SSHPASS="$SSHPASS_VM" sshpass -e ssh -o ConnectTimeout=5 -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q "${VM_USER}@${IP}" exit; do
+            sleep 5
+            WAITED=$((WAITED + 5))
+            if [ "$WAITED" -ge 600 ]; then
+              echo "❌ Timed out waiting for initial SSH on ${IP}!" >&2
+              exit 1
+            fi
+          done
+          echo "✅ SSH ready on debian-arm64 (${IP})!"
+
+      - name: 📦 Upgrade Packages, Install eggs-setup, and Reboot (debian-arm64)
+        env:
+          SSHPASS: ${{ env.VM_PASS }}
+          VM_PASS: ${{ env.VM_PASS }}
+          VM_USER: ${{ env.VM_USER }}
+          VM_IP: ${{ env.VM_IP }}
+          PVE_PASS: ${{ env.PVE_PASS }}
+          PKG_SOURCE: ${{ env.PKG_SOURCE }}
+          REPO: ${{ github.repository }}
+          TARGET_ARCH: ${{ env.TARGET_ARCH }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          PRE_BOOT_ID=$(sshpass -e ssh -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${VM_USER}@${VM_IP}" "cat /proc/sys/kernel/random/boot_id")
+
+          sshpass -e ssh -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${VM_USER}@${VM_IP}" \
+            "VM_PASS='$VM_PASS' PVE_PASS='$PVE_PASS' PKG_SOURCE='$PKG_SOURCE' REPO='$REPO' TARGET_ARCH='$TARGET_ARCH' GH_TOKEN='$GH_TOKEN' sh -s" << 'EOF'
+          set -eu
+          run_sudo() { printf '%s\n' "$VM_PASS" | sudo -S "$@"; }
+
+          echo "📦 Upgrading Debian arm64 packages..."
+          run_sudo rm -f /etc/apt/sources.list.d/penguins-*
+          run_sudo sh -c '
+            set -eu
+            export DEBIAN_FRONTEND=noninteractive
+            if { [ -e /etc/kernel/postinst.d/kdump-tools ] || [ -L /etc/kernel/postinst.d/kdump-tools ]; } && [ -z "$(dpkg-divert --list /etc/kernel/postinst.d/kdump-tools)" ]; then
+              dpkg-divert --quiet --local --rename --divert /etc/kernel/kdump-tools.postinst.disabled --add /etc/kernel/postinst.d/kdump-tools
+              printf "#!/bin/sh\nexit 0\n" > /etc/kernel/postinst.d/kdump-tools
+              chmod 0755 /etc/kernel/postinst.d/kdump-tools
+              rm -rf /var/lib/kdump/initrd.img-* /var/lib/kdump/initramfs-tools
+            fi
+            if [ -f /etc/default/kdump-tools ]; then
+              sed -i "s/^USE_KDUMP=.*/USE_KDUMP=0/" /etc/default/kdump-tools
+            fi
+            dpkg --configure -a
+            apt-get update
+            apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade -y
+            apt-get install -y sshpass curl ca-certificates
+          '
+
+          REPO="${REPO:-pieroproietti/penguins-eggs}"
+          TARGET_ARCH="${TARGET_ARCH:-arm64}"
+
+          if [ "${PKG_SOURCE:-github}" != "github" ]; then
+            case "$PKG_SOURCE" in
+              *:*)
+                REMOTE_PKG_HOST="${PKG_SOURCE%%:*}"
+                REMOTE_PKG_DIR="${PKG_SOURCE#*:}"
+                ;;
+              *)
+                REMOTE_PKG_HOST="root@192.168.1.2"
+                REMOTE_PKG_DIR="/eggs"
+                ;;
+            esac
+            REMOTE_PKG_DIR="${REMOTE_PKG_DIR%/}"
+            [ -z "$REMOTE_PKG_DIR" ] && REMOTE_PKG_DIR="/eggs"
+
+            echo "📥 Resolving latest eggs-setup (${TARGET_ARCH}) from ${REMOTE_PKG_HOST}:${REMOTE_PKG_DIR}..."
+            REMOTE_SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+            REMOTE_FILE=$(SSHPASS="$PVE_PASS" sshpass -e ssh -n $REMOTE_SSH_OPTS "$REMOTE_PKG_HOST" \
+              "ls -1t '${REMOTE_PKG_DIR}'/eggs-setup-*-'${TARGET_ARCH}' '${REMOTE_PKG_DIR}'/eggs-setup-'${TARGET_ARCH}' 2>/dev/null | head -n 1" || true)
+            if [ -z "$REMOTE_FILE" ]; then
+              echo "❌ No eggs-setup package for '${TARGET_ARCH}' found in ${REMOTE_PKG_HOST}:${REMOTE_PKG_DIR}!" >&2
+              exit 1
+            fi
+
+            ASSET_NAME="${REMOTE_FILE##*/}"
+            echo "📥 Downloading ${ASSET_NAME} from ${REMOTE_PKG_HOST}:${REMOTE_FILE}..."
+            rm -f /tmp/eggs-setup
+            SSHPASS="$PVE_PASS" sshpass -e ssh -n $REMOTE_SSH_OPTS "$REMOTE_PKG_HOST" "cat '$REMOTE_FILE'" > /tmp/eggs-setup
+          else
+            echo "📥 Resolving latest eggs-setup (including pre-releases, ${TARGET_ARCH}) from GitHub (${REPO})..."
+            gh_api() {
+              if [ -n "${GH_TOKEN:-}" ]; then
+                curl -fsSL \
+                  -H "Accept: application/vnd.github+json" \
+                  -H "User-Agent: penguins-eggs-furnace" \
+                  -H "Authorization: Bearer ${GH_TOKEN}" \
+                  "https://api.github.com/repos/${REPO}$1" 2>/dev/null && return 0
+              fi
+              curl -fsSL \
+                -H "Accept: application/vnd.github+json" \
+                -H "User-Agent: penguins-eggs-furnace" \
+                "https://api.github.com/repos/${REPO}$1" 2>/dev/null
+            }
+
+            pick_url() {
+              tr -d '\r' | tr '"' '\n' | awk -v arch="$TARGET_ARCH" '
+                prev == "draft" { is_draft = ($0 ~ /true/) ? 1 : 0 }
+                !found && !is_draft && prev == "browser_download_url" && $0 ~ ("^https://.*/releases/download/.*/eggs-setup.*-" arch "$") {
+                  print $0
+                  found = 1
+                }
+                $0 !~ /^[[:space:]]*:[[:space:]]*$/ { prev = $0 }
+              '
+            }
+
+            ASSET_URL=""
+            for endpoint in "/releases?per_page=10" "/releases/latest"; do
+              ASSET_URL=$(gh_api "$endpoint" | pick_url || true)
+              [ -n "$ASSET_URL" ] && break
+            done
+
+            if [ -z "$ASSET_URL" ]; then
+              LATEST_URL=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)
+              LATEST_TAG="${LATEST_URL##*/}"
+              if [ -n "$LATEST_TAG" ] && [ "$LATEST_TAG" != "latest" ] && [ "$LATEST_TAG" != "releases" ]; then
+                LATEST_VER="${LATEST_TAG#setup-}"
+                LATEST_VER="${LATEST_VER#v}"
+                ASSET_URL="https://github.com/${REPO}/releases/download/${LATEST_TAG}/eggs-setup-${LATEST_VER}-${TARGET_ARCH}"
+              fi
+            fi
+
+            if [ -z "$ASSET_URL" ]; then
+              echo "❌ Failed to resolve latest eggs-setup asset for '${TARGET_ARCH}' on ${REPO}!" >&2
+              exit 1
+            fi
+
+            ASSET_NAME="${ASSET_URL##*/}"
+            echo "📥 Downloading ${ASSET_NAME} directly from GitHub..."
+            rm -f /tmp/eggs-setup
+            curl -fsSL --retry 3 -o /tmp/eggs-setup "$ASSET_URL"
+          fi
+
+          ELF_MAGIC=$(od -An -tx1 -N4 /tmp/eggs-setup 2>/dev/null | tr -d ' \n' || true)
+          if [ "$ELF_MAGIC" != "7f454c46" ]; then
+            echo "❌ Downloaded /tmp/eggs-setup is not a valid ELF binary (magic: ${ELF_MAGIC:-empty})!" >&2
+            rm -f /tmp/eggs-setup
+            exit 1
+          fi
+
+          echo "⚙️ Updating penguins-eggs via ${ASSET_NAME} (--usr-bin -y)..."
+          run_sudo rm -f /usr/local/bin/eggs /usr/local/bin/chef /usr/local/bin/wizard
+          chmod 0755 /tmp/eggs-setup
+          run_sudo /tmp/eggs-setup --usr-bin -y
+          rm -f /tmp/eggs-setup
+          eggs --version
+          EOF
+
+          echo "🔄 Rebooting debian-arm64 VM..."
+          sshpass -e ssh -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${VM_USER}@${VM_IP}" \
+            "printf '%s\n' '$VM_PASS' | sudo -S reboot" || true
+          sleep 15
+
+          WAITED=0
+          while true; do
+            POST_BOOT_ID=$(sshpass -e ssh -o ConnectTimeout=5 -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${VM_USER}@${VM_IP}" "cat /proc/sys/kernel/random/boot_id" 2>/dev/null || true)
+            if [ -n "$POST_BOOT_ID" ] && [ "$POST_BOOT_ID" != "$PRE_BOOT_ID" ]; then
+              break
+            fi
+            sleep 5
+            WAITED=$((WAITED + 5))
+            if [ "$WAITED" -ge 600 ]; then
+              echo "❌ Timed out waiting for post-reboot SSH on ${VM_IP}!" >&2
+              exit 1
+            fi
+          done
+          echo "✅ debian-arm64 VM rebooted and ready!"
+
+      - name: 💿 Destroy, Clean, Produce, and Export ISO (debian-arm64)
+        env:
+          SSHPASS: ${{ env.VM_PASS }}
+          VM_PASS: ${{ env.VM_PASS }}
+          VM_USER: ${{ env.VM_USER }}
+          VM_IP: ${{ env.VM_IP }}
+          PVE_PASS: ${{ env.PVE_PASS }}
+        run: |
+          sshpass -e ssh -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${VM_USER}@${VM_IP}" \
+            "VM_PASS='$VM_PASS' VM_USER='$VM_USER' PVE_PASS='$PVE_PASS' sh -s" << 'EOF'
+          set -eu
+          run_sudo() { printf '%s\n' "$VM_PASS" | sudo -S "$@"; }
+
+          echo "🧹 Cleaning workspace (sudo eggs destroy)..."
+          run_sudo eggs destroy
+
+          echo "🧼 Cleaning caches and logs (sudo eggs tools clean)..."
+          run_sudo eggs tools clean
+
+          echo "💿 Producing Live ISO (sudo eggs produce -y)..."
+          run_sudo eggs produce -y
+
+          echo "🚀 Exporting ISO to Proxmox (eggs export iso --clean)..."
+          mkdir -p "/home/${VM_USER}/.ssh"
+          printf 'Host *\n    StrictHostKeyChecking no\n    UserKnownHostsFile /dev/null\n' > "/home/${VM_USER}/.ssh/config"
+          chmod 600 "/home/${VM_USER}/.ssh/config"
+          SSHPASS="$PVE_PASS" sshpass -e eggs export iso --clean
+
+          echo "🧹 Removing workspace post-export (sudo eggs destroy)..."
+          run_sudo eggs destroy
+          EOF
+
+      - name: 🛑 VM Shutdown (debian-arm64)
+        if: always()
+        env:
+          SSHPASS: ${{ env.PVE_PASS }}
+          PVE_USER: ${{ env.PVE_USER }}
+          PVE_HOST: ${{ env.PVE_HOST }}
+          VMID: ${{ env.VMID }}
+        run: |
+          if [ -n "${VMID:-}" ]; then
+            sshpass -e ssh -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER:-root}@${PVE_HOST:-192.168.1.2}" \
+              "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH; qm stop ${VMID} || true"
+          fi
+
+  furnace-debian-riscv64:
+    name: "🏭 debian-riscv64"
+    if: ${{ inputs.os == 'debian-riscv64' }}
+    runs-on: self-hosted
+    concurrency:
+      group: proxmox-furnace-debian-riscv64
+      cancel-in-progress: false
+
+    steps:
+      - name: 🔐 Air-gapped Secrets & Environment (debian-riscv64)
+        run: |
+          set -euo pipefail
+          source /etc/p4/secrets.env
+          echo "::add-mask::$SSH_PASSWD"
+          echo "::add-mask::$PROXMOX_PASSWD"
+          if getent hosts fabrica >/dev/null 2>&1; then
+            FAB_HOST="fabrica"
+          elif [ -n "${PROXMOX_HOST:-}" ]; then
+            FAB_HOST="$PROXMOX_HOST"
+          else
+            FAB_HOST="192.168.1.2"
+          fi
+
+          echo "TARGET_ARCH=${{ inputs.arch || 'riscv64' }}" >> "$GITHUB_ENV"
+          echo "PKG_SOURCE=${{ inputs.pkg_source || 'github' }}" >> "$GITHUB_ENV"
+          echo "VM_USER=${SSH_USER:-artisan}" >> "$GITHUB_ENV"
+          echo "VM_PASS=$SSH_PASSWD" >> "$GITHUB_ENV"
+          echo "PVE_PASS=$PROXMOX_PASSWD" >> "$GITHUB_ENV"
+          echo "FAB_HOST=$FAB_HOST" >> "$GITHUB_ENV"
+          echo "RISCV_PORT=2222" >> "$GITHUB_ENV"
+
+      - name: 🔄 Boot RISC-V QEMU VM and Wait for SSH (debian-riscv64)
+        env:
+          SSHPASS: ${{ env.VM_PASS }}
+          VM_USER: ${{ env.VM_USER }}
+          FAB_HOST: ${{ env.FAB_HOST }}
+          RISCV_PORT: ${{ env.RISCV_PORT }}
+        run: |
+          set -euo pipefail
+          SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+
+          echo "🚀 Starting debian-riscv64 via ~/riscv-lab/start furnace..."
+          if [ -d "$HOME/riscv-lab" ]; then
+            (cd ~/riscv-lab && ./stop >/dev/null 2>&1 || true)
+            for _ in $(seq 1 15); do pgrep -f "[q]emu-system-riscv64" >/dev/null 2>&1 || break; sleep 1; done
+            (
+              unset RUNNER_TRACKING_ID
+              cd ~/riscv-lab
+              setsid nohup ./start furnace > /tmp/riscv-ci.log 2>&1 < /dev/null &
+            ) >/dev/null 2>&1 </dev/null
+          else
+            sshpass -e ssh -n $SSH_OPTS "${VM_USER}@${FAB_HOST}" '
+              set -e
+              cd ~/riscv-lab
+              ./stop >/dev/null 2>&1 || true
+              for _ in $(seq 1 15); do pgrep -f "[q]emu-system-riscv64" >/dev/null 2>&1 || break; sleep 1; done
+              (setsid nohup ./start furnace > /tmp/riscv-ci.log 2>&1 < /dev/null &) >/dev/null 2>&1 </dev/null
+            '
+          fi
+
+          echo "⏳ Waiting for QEMU TCG RISC-V boot on ${VM_USER}@${FAB_HOST}:${RISCV_PORT} (up to 900s)..."
+          START_TS=$(date +%s)
+          LAST_LOG=0
+          while ! sshpass -e ssh -n -p "$RISCV_PORT" -o ConnectTimeout=10 $SSH_OPTS -q "${VM_USER}@${FAB_HOST}" "true" 2>/dev/null; do
+            sleep 5
+            WAITED=$(( $(date +%s) - START_TS ))
+            if [ $((WAITED - LAST_LOG)) -ge 30 ]; then
+              echo "   ... still booting QEMU TCG (${WAITED}s elapsed)"
+              LAST_LOG=$WAITED
+            fi
+            if [ "$WAITED" -ge 900 ]; then
+              echo "❌ Timed out waiting for SSH on ${VM_USER}@${FAB_HOST}:${RISCV_PORT}!" >&2
+              if [ -f /tmp/riscv-ci.log ]; then
+                tail -n 50 /tmp/riscv-ci.log >&2 || true
+              else
+                sshpass -e ssh -n $SSH_OPTS "${VM_USER}@${FAB_HOST}" 'tail -n 50 /tmp/riscv-ci.log' >&2 || true
+              fi
+              exit 1
+            fi
+          done
+          WAITED=$(( $(date +%s) - START_TS ))
+          echo "✅ SSH ready on ${VM_USER}@${FAB_HOST}:${RISCV_PORT} after ${WAITED}s!"
+
+      - name: 📦 Upgrade Packages, Install eggs-setup, and Reboot (debian-riscv64)
+        env:
+          SSHPASS: ${{ env.VM_PASS }}
+          VM_PASS: ${{ env.VM_PASS }}
+          VM_USER: ${{ env.VM_USER }}
+          FAB_HOST: ${{ env.FAB_HOST }}
+          RISCV_PORT: ${{ env.RISCV_PORT }}
+          PVE_PASS: ${{ env.PVE_PASS }}
+          PKG_SOURCE: ${{ env.PKG_SOURCE }}
+          REPO: ${{ github.repository }}
+          TARGET_ARCH: ${{ env.TARGET_ARCH }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          SSH_OPTS="-p ${RISCV_PORT} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+
+          PRE_BOOT_ID=$(sshpass -e ssh $SSH_OPTS "${VM_USER}@${FAB_HOST}" "cat /proc/sys/kernel/random/boot_id")
+
+          sshpass -e ssh $SSH_OPTS "${VM_USER}@${FAB_HOST}" \
+            "VM_PASS='$VM_PASS' PVE_PASS='$PVE_PASS' PKG_SOURCE='$PKG_SOURCE' REPO='$REPO' TARGET_ARCH='$TARGET_ARCH' GH_TOKEN='$GH_TOKEN' sh -s" << 'EOF'
+          set -eu
+          run_sudo() { printf '%s\n' "$VM_PASS" | sudo -S "$@"; }
+
+          echo "📦 Upgrading Debian riscv64 packages..."
+          run_sudo rm -f /etc/apt/sources.list.d/penguins-*
+          run_sudo sh -c '
+            set -eu
+            export DEBIAN_FRONTEND=noninteractive
+            if { [ -e /etc/kernel/postinst.d/kdump-tools ] || [ -L /etc/kernel/postinst.d/kdump-tools ]; } && [ -z "$(dpkg-divert --list /etc/kernel/postinst.d/kdump-tools)" ]; then
+              dpkg-divert --quiet --local --rename --divert /etc/kernel/kdump-tools.postinst.disabled --add /etc/kernel/postinst.d/kdump-tools
+              printf "#!/bin/sh\nexit 0\n" > /etc/kernel/postinst.d/kdump-tools
+              chmod 0755 /etc/kernel/postinst.d/kdump-tools
+              rm -rf /var/lib/kdump/initrd.img-* /var/lib/kdump/initramfs-tools
+            fi
+            if [ -f /etc/default/kdump-tools ]; then
+              sed -i "s/^USE_KDUMP=.*/USE_KDUMP=0/" /etc/default/kdump-tools
+            fi
+            dpkg --configure -a
+            apt-get update
+            apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade -y
+            apt-get install -y sshpass curl ca-certificates
+          '
+
+          REPO="${REPO:-pieroproietti/penguins-eggs}"
+          TARGET_ARCH="${TARGET_ARCH:-riscv64}"
+
+          if [ "${PKG_SOURCE:-github}" != "github" ]; then
+            case "$PKG_SOURCE" in
+              *:*)
+                REMOTE_PKG_HOST="${PKG_SOURCE%%:*}"
+                REMOTE_PKG_DIR="${PKG_SOURCE#*:}"
+                ;;
+              *)
+                REMOTE_PKG_HOST="root@192.168.1.2"
+                REMOTE_PKG_DIR="/eggs"
+                ;;
+            esac
+            REMOTE_PKG_DIR="${REMOTE_PKG_DIR%/}"
+            [ -z "$REMOTE_PKG_DIR" ] && REMOTE_PKG_DIR="/eggs"
+
+            echo "📥 Resolving latest eggs-setup (${TARGET_ARCH}) from ${REMOTE_PKG_HOST}:${REMOTE_PKG_DIR}..."
+            REMOTE_SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+            REMOTE_FILE=$(SSHPASS="$PVE_PASS" sshpass -e ssh -n $REMOTE_SSH_OPTS "$REMOTE_PKG_HOST" \
+              "ls -1t '${REMOTE_PKG_DIR}'/eggs-setup-*-'${TARGET_ARCH}' '${REMOTE_PKG_DIR}'/eggs-setup-'${TARGET_ARCH}' 2>/dev/null | head -n 1" || true)
+            if [ -z "$REMOTE_FILE" ]; then
+              echo "❌ No eggs-setup package for '${TARGET_ARCH}' found in ${REMOTE_PKG_HOST}:${REMOTE_PKG_DIR}!" >&2
+              exit 1
+            fi
+
+            ASSET_NAME="${REMOTE_FILE##*/}"
+            echo "📥 Downloading ${ASSET_NAME} from ${REMOTE_PKG_HOST}:${REMOTE_FILE}..."
+            rm -f /tmp/eggs-setup
+            SSHPASS="$PVE_PASS" sshpass -e ssh -n $REMOTE_SSH_OPTS "$REMOTE_PKG_HOST" "cat '$REMOTE_FILE'" > /tmp/eggs-setup
+          else
+            echo "📥 Resolving latest eggs-setup (including pre-releases, ${TARGET_ARCH}) from GitHub (${REPO})..."
+            gh_api() {
+              if [ -n "${GH_TOKEN:-}" ]; then
+                curl -fsSL \
+                  -H "Accept: application/vnd.github+json" \
+                  -H "User-Agent: penguins-eggs-furnace" \
+                  -H "Authorization: Bearer ${GH_TOKEN}" \
+                  "https://api.github.com/repos/${REPO}$1" 2>/dev/null && return 0
+              fi
+              curl -fsSL \
+                -H "Accept: application/vnd.github+json" \
+                -H "User-Agent: penguins-eggs-furnace" \
+                "https://api.github.com/repos/${REPO}$1" 2>/dev/null
+            }
+
+            pick_url() {
+              tr -d '\r' | tr '"' '\n' | awk -v arch="$TARGET_ARCH" '
+                prev == "draft" { is_draft = ($0 ~ /true/) ? 1 : 0 }
+                !found && !is_draft && prev == "browser_download_url" && $0 ~ ("^https://.*/releases/download/.*/eggs-setup.*-" arch "$") {
+                  print $0
+                  found = 1
+                }
+                $0 !~ /^[[:space:]]*:[[:space:]]*$/ { prev = $0 }
+              '
+            }
+
+            ASSET_URL=""
+            for endpoint in "/releases?per_page=10" "/releases/latest"; do
+              ASSET_URL=$(gh_api "$endpoint" | pick_url || true)
+              [ -n "$ASSET_URL" ] && break
+            done
+
+            if [ -z "$ASSET_URL" ]; then
+              LATEST_URL=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)
+              LATEST_TAG="${LATEST_URL##*/}"
+              if [ -n "$LATEST_TAG" ] && [ "$LATEST_TAG" != "latest" ] && [ "$LATEST_TAG" != "releases" ]; then
+                LATEST_VER="${LATEST_TAG#setup-}"
+                LATEST_VER="${LATEST_VER#v}"
+                ASSET_URL="https://github.com/${REPO}/releases/download/${LATEST_TAG}/eggs-setup-${LATEST_VER}-${TARGET_ARCH}"
+              fi
+            fi
+
+            if [ -z "$ASSET_URL" ]; then
+              echo "❌ Failed to resolve latest eggs-setup asset for '${TARGET_ARCH}' on ${REPO}!" >&2
+              exit 1
+            fi
+
+            ASSET_NAME="${ASSET_URL##*/}"
+            echo "📥 Downloading ${ASSET_NAME} directly from GitHub..."
+            rm -f /tmp/eggs-setup
+            curl -fsSL --retry 3 -o /tmp/eggs-setup "$ASSET_URL"
+          fi
+
+          ELF_MAGIC=$(od -An -tx1 -N4 /tmp/eggs-setup 2>/dev/null | tr -d ' \n' || true)
+          if [ "$ELF_MAGIC" != "7f454c46" ]; then
+            echo "❌ Downloaded /tmp/eggs-setup is not a valid ELF binary (magic: ${ELF_MAGIC:-empty})!" >&2
+            rm -f /tmp/eggs-setup
+            exit 1
+          fi
+
+          echo "⚙️ Updating penguins-eggs via ${ASSET_NAME} (--usr-bin -y)..."
+          run_sudo rm -f /usr/local/bin/eggs /usr/local/bin/chef /usr/local/bin/wizard
+          chmod 0755 /tmp/eggs-setup
+          run_sudo /tmp/eggs-setup --usr-bin -y
+          rm -f /tmp/eggs-setup
+          eggs --version
+          EOF
+
+          echo "🔄 Rebooting debian-riscv64 VM..."
+          sshpass -e ssh $SSH_OPTS "${VM_USER}@${FAB_HOST}" \
+            "printf '%s\n' '$VM_PASS' | sudo -S reboot" || true
+          sleep 20
+
+          START_TS=$(date +%s)
+          LAST_LOG=0
+          RESTARTED_ONCE=0
+          while true; do
+            POST_BOOT_ID=$(sshpass -e ssh -n -o ConnectTimeout=10 $SSH_OPTS "${VM_USER}@${FAB_HOST}" "cat /proc/sys/kernel/random/boot_id" 2>/dev/null || true)
+            if [ -n "$POST_BOOT_ID" ] && [ "$POST_BOOT_ID" != "$PRE_BOOT_ID" ]; then
+              break
+            fi
+            WAITED=$(( $(date +%s) - START_TS ))
+            # Handle QEMU scripts configured with -no-reboot (where guest reboot exits QEMU cleanly)
+            if [ "$RESTARTED_ONCE" -eq 0 ] && [ "$WAITED" -ge 30 ]; then
+              if [ -d "$HOME/riscv-lab" ]; then
+                if ! pgrep -f "[q]emu-system-riscv64" >/dev/null 2>&1; then
+                  echo "🔄 QEMU exited on reboot (-no-reboot); relaunching ~/riscv-lab/start furnace..."
+                  (
+                    unset RUNNER_TRACKING_ID
+                    cd ~/riscv-lab
+                    setsid nohup ./start furnace >> /tmp/riscv-ci.log 2>&1 < /dev/null &
+                  ) >/dev/null 2>&1 </dev/null
+                  RESTARTED_ONCE=1
+                fi
+              else
+                if ! sshpass -e ssh -n -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "${VM_USER}@${FAB_HOST}" 'pgrep -f "[q]emu-system-riscv64" >/dev/null 2>&1'; then
+                  echo "🔄 QEMU exited on reboot (-no-reboot); relaunching ~/riscv-lab/start furnace on ${FAB_HOST}..."
+                  sshpass -e ssh -n -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "${VM_USER}@${FAB_HOST}" \
+                    'cd ~/riscv-lab && (setsid nohup ./start furnace >> /tmp/riscv-ci.log 2>&1 < /dev/null &) >/dev/null 2>&1 </dev/null'
+                  RESTARTED_ONCE=1
+                fi
+              fi
+            fi
+            sleep 5
+            WAITED=$(( $(date +%s) - START_TS ))
+            if [ $((WAITED - LAST_LOG)) -ge 30 ]; then
+              echo "   ... waiting for QEMU TCG post-reboot (${WAITED}s elapsed)"
+              LAST_LOG=$WAITED
+            fi
+            if [ "$WAITED" -ge 900 ]; then
+              echo "❌ Timed out waiting for post-reboot SSH on ${VM_USER}@${FAB_HOST}:${RISCV_PORT}!" >&2
+              exit 1
+            fi
+          done
+          echo "✅ debian-riscv64 VM rebooted and ready!"
+
+      - name: 💿 Destroy, Clean, Produce, and Export ISO (debian-riscv64)
+        env:
+          SSHPASS: ${{ env.VM_PASS }}
+          VM_PASS: ${{ env.VM_PASS }}
+          VM_USER: ${{ env.VM_USER }}
+          FAB_HOST: ${{ env.FAB_HOST }}
+          RISCV_PORT: ${{ env.RISCV_PORT }}
+          PVE_PASS: ${{ env.PVE_PASS }}
+        run: |
+          SSH_OPTS="-p ${RISCV_PORT} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+          sshpass -e ssh $SSH_OPTS "${VM_USER}@${FAB_HOST}" \
+            "VM_PASS='$VM_PASS' VM_USER='$VM_USER' PVE_PASS='$PVE_PASS' sh -s" << 'EOF'
+          set -eu
+          run_sudo() { printf '%s\n' "$VM_PASS" | sudo -S "$@"; }
+
+          echo "🧹 Cleaning workspace (sudo eggs destroy)..."
+          run_sudo eggs destroy
+
+          echo "🧼 Cleaning caches and logs (sudo eggs tools clean)..."
+          run_sudo eggs tools clean
+
+          echo "💿 Producing Live ISO (sudo eggs produce -y)..."
+          run_sudo eggs produce -y
+
+          echo "🚀 Exporting ISO to Proxmox (eggs export iso --clean)..."
+          mkdir -p "/home/${VM_USER}/.ssh"
+          printf 'Host *\n    StrictHostKeyChecking no\n    UserKnownHostsFile /dev/null\n' > "/home/${VM_USER}/.ssh/config"
+          chmod 600 "/home/${VM_USER}/.ssh/config"
+          SSHPASS="$PVE_PASS" sshpass -e eggs export iso --clean
+
+          echo "🧹 Removing workspace post-export (sudo eggs destroy)..."
+          run_sudo eggs destroy
+          EOF
+
+      - name: 🛑 VM Shutdown (debian-riscv64)
+        if: always()
+        env:
+          SSHPASS: ${{ env.VM_PASS }}
+          VM_USER: ${{ env.VM_USER }}
+          FAB_HOST: ${{ env.FAB_HOST }}
+        run: |
+          echo "🛑 Stopping debian-riscv64 via ~/riscv-lab/stop..."
+          if [ -d "$HOME/riscv-lab" ]; then
+            cd ~/riscv-lab && ./stop || true
+          else
+            sshpass -e ssh -n -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "${VM_USER:-artisan}@${FAB_HOST:-fabrica}" \
+              'cd ~/riscv-lab && ./stop' || true
           fi
