@@ -2,6 +2,16 @@ See AI context: https://penguins-eggs.net/llms.txt
 
 # Changelog
 
+## Release Notes: penguins-eggs v26.12.23-1952 - 2026-12-23
+
+This release preserves Snap packages by default in produced live ISOs (critical for Ubuntu and Snap-enabled distributions) and unifies the 13-target multi-arch Proxmox Furnace CI pipeline (`amd64`, `arm64`, `riscv64`) into a single streamlined workflow job and matrix.
+
+### 🥚 Live ISO & Snap Preservation
+* **Snap Package Preservation in Live ISOs (`src/ovary/bleach.go`, `src/sys/mounts.go`, `src/config/config.go`, `src/ovary/squashfs_test.go`)**: Preserved installed Snap packages (`var/lib/snapd/*`, `var/snap/*`, `snap/*`) during SquashFS staging—excluding only `var/lib/snapd/cache/*` by default—added `/snap` to `BootstrapLiveRoot` isolated read-only bind mounts, and documented commented-out Snap exclusion lines in `DefaultExcludeTemplate` for users who prefer leaner Snap-free ISOs.
+
+### 🏭 Multi-Arch Furnace CI
+* **Unified 13-Target `<distro>-<arch>` Matrix & Single-Job Pipeline (`.github/workflows/furnace.yml`, `.github/workflows/furnace-all.yml`)**: Centralized `debian-arm64` and `debian-riscv64` alongside all 11 `amd64` distributions into a single job in `furnace.yml` (eliminating duplicate workflow code and skipped GitHub Actions graph nodes) and standardized explicit `<distro>-<arch>` target identifiers (`alpine-amd64` through `ubuntu-amd64`, `debian-arm64`, `debian-riscv64`) across `furnace.yml` and `furnace-all.yml`.
+
 ## Release Notes: penguins-eggs v26.12.22-2017 - 2026-12-22
 
 This release hardens bootloader normalization (Arch UKI presets, `systemd-boot`, and stale UEFI NVRAM pruning), filesystem/mount isolation, and privilege boundaries across `ovary`, `krill`, `chef`, `wizard`, and `mcp`, while modularizing the core `sys` and `krill` packages and expanding automated GitHub Actions & multi-arch Furnace CI (`amd64`, `arm64`, `riscv64`).
