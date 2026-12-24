@@ -1,0 +1,31 @@
+# Penguins' Eggs `{{TAG}}`
+
+[![Downloads](https://img.shields.io/github/downloads/pieroproietti/penguins-eggs/{{TAG}}/total?style=for-the-badge&logo=github&logoColor=white&label=Downloads&color=2ea44f)](https://github.com/pieroproietti/penguins-eggs/releases/tag/{{TAG}})
+
+Universal static pure-Go suite (`eggs`, `chef`, `wizard` — `{{APP_VERSION}}`) packaged as self-contained `eggs-setup` installers for **`amd64`**, **`arm64`**, and **`riscv64`** (`glibc` and `musl` compatible, zero runtime dependencies).
+
+---
+
+{{HIGHLIGHTS_HEADING}}
+
+{{RELEASE_NOTES}}
+
+---
+
+### Quick Installation (`eggs-update.sh`)
+
+The easiest way to install or upgrade to the latest release (supports `amd64`, `arm64`, and `riscv64`, with SHA-256 verification):
+
+```bash
+curl -fsSL https://github.com/pieroproietti/penguins-eggs/releases/latest/download/eggs-update.sh -o eggs-update.sh
+chmod +x eggs-update.sh
+./eggs-update.sh
+```
+
+*(Pass any `eggs-setup` options such as `-y` to auto-install missing prerequisites or `--usr-bin` to force `/usr/bin`; set `FORCE=1` to reinstall the current version.)*
+
+Alternatively, you can download the static `eggs-setup-<version>-<arch>` binary directly from the Assets below and run it with `sudo`. To remove the suite, run `sudo eggs uninstall` (or `sudo eggs uninstall --purge`).
+
+---
+
+{{FULL_CHANGELOG}}

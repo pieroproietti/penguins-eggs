@@ -43,3 +43,5 @@ jobs:
             done
             test -x "dist/eggs-setup-ci-${arch}"
           done
+          test -x "dist/eggs-update.sh"
+          bash -n "dist/eggs-update.sh"
