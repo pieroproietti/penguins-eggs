@@ -26,6 +26,13 @@ chmod +x eggs-update.sh
 
 Alternatively, you can download the static `eggs-setup-<version>-<arch>` binary directly from the Assets below and run it with `sudo`. To remove the suite, run `sudo eggs uninstall` (or `sudo eggs uninstall --purge`).
 
+### Naked ISOs
+
+The `naked` ISOs are minimal, installable, and reproducible CLI systems built with this same `penguins-eggs` release and updated up to the build date.
+
+- **Install:** boot the ISO and run `sudo eggs sysinstall`
+- **Customize (optional):** after installation, dress up your system with `sudo chef colibri` (lightweight Xfce4 setup) or run `sudo chef` to choose another recipe
+
 ---
 
 {{FULL_CHANGELOG}}
