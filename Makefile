@@ -72,8 +72,8 @@ release: $(LINUX_TARGETS)
 		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/eggs-setup-$(PKG_VERSION)-$$arch ./src/cmd/eggs-setup; \
 		rm -f $(PAYLOAD_DIR)/eggs $(PAYLOAD_DIR)/chef $(PAYLOAD_DIR)/wizard; \
 	done; \
-	install -m 0755 eggs-update.sh $(DIST_DIR)/eggs-update.sh; \
-	echo "==> Release assets ready in $(DIST_DIR)/eggs-setup-$(PKG_VERSION)-{amd64,arm64,riscv64} and $(DIST_DIR)/eggs-update.sh ($(APP_VERSION))"
+	install -m 0755 fresh-eggs.sh $(DIST_DIR)/fresh-eggs.sh; \
+	echo "==> Release assets ready in $(DIST_DIR)/eggs-setup-$(PKG_VERSION)-{amd64,arm64,riscv64} and $(DIST_DIR)/fresh-eggs.sh ($(APP_VERSION))"
 
 test:
 	CGO_ENABLED=0 go test ./...

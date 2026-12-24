@@ -89,8 +89,8 @@ jobs:
           for arch in amd64 arm64 riscv64; do
             test -x "dist/eggs-setup-${PKG_VERSION}-${arch}"
           done
-          test -x "dist/eggs-update.sh"
-          bash -n "dist/eggs-update.sh"
+          test -x "dist/fresh-eggs.sh"
+          bash -n "dist/fresh-eggs.sh"
 
       - name: Render release notes from template
         env:
@@ -178,7 +178,7 @@ jobs:
             "dist/eggs-setup-${PKG_VERSION}-amd64"
             "dist/eggs-setup-${PKG_VERSION}-arm64"
             "dist/eggs-setup-${PKG_VERSION}-riscv64"
-            "dist/eggs-update.sh"
+            "dist/fresh-eggs.sh"
           )
 
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

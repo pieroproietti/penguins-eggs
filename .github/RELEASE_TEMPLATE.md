@@ -12,14 +12,14 @@ Universal static pure-Go suite (`eggs`, `chef`, `wizard` — `{{APP_VERSION}}`) 
 
 ---
 
-### Quick Installation (`eggs-update.sh`)
+### Quick Installation (`fresh-eggs.sh`)
 
 The easiest way to install or upgrade to the latest release (supports `amd64`, `arm64`, and `riscv64`, with SHA-256 verification):
 
 ```bash
-curl -fsSL https://github.com/pieroproietti/penguins-eggs/releases/latest/download/eggs-update.sh -o eggs-update.sh
-chmod +x eggs-update.sh
-./eggs-update.sh
+curl -fsSL https://github.com/pieroproietti/penguins-eggs/releases/latest/download/fresh-eggs.sh -o fresh-eggs.sh
+chmod +x fresh-eggs.sh
+./fresh-eggs.sh
 ```
 
 *(Pass any `eggs-setup` options such as `-y` to auto-install missing prerequisites or `--usr-bin` to force `/usr/bin`; set `FORCE=1` to reinstall the current version.)*

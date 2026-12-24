@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# eggs-update.sh - install or upgrade to the newest penguins-eggs release.
-# Usage: ./eggs-update.sh [eggs-setup options, e.g. -y or --usr-bin]
+# fresh-eggs.sh - install or upgrade to the newest penguins-eggs release.
+# Usage: ./fresh-eggs.sh [eggs-setup options, e.g. -y or --usr-bin]
 # Set FORCE=1 to reinstall the version you already have.
 set -euo pipefail
 
 REPO="pieroproietti/penguins-eggs"
 API="https://api.github.com/repos/$REPO/releases?per_page=10"
 
-die() { echo "eggs-update: $*" >&2; exit 1; }
+die() { echo "fresh-eggs: $*" >&2; exit 1; }
 
 case "$(uname -m)" in
   x86_64|amd64)  arch=amd64 ;;
