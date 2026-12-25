@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Penguins&#x27; Eggs — ISO images</title>
+<title>Penguins&#x27; Eggs — Naked Live ISO Images (Basket)</title>
 <style>
   body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -21,7 +21,7 @@
   }
   h1 { font-size: 2em; border-bottom: 2px solid #eaecef; }
   h2 { font-size: 1.5em; margin-top: 24px; }
-  h3 { font-size: 1.25em; border-bottom: none; }
+  h3 { font-size: 1.25em; border-bottom: none; margin-bottom: 8px; }
   a { color: #0366d6; text-decoration: none; }
   a:hover { text-decoration: underline; }
   pre {
@@ -72,69 +72,160 @@
     border-top: 1px solid #eaecef;
     margin: 24px 0;
   }
-  ul {
-    padding-left: 20px;
+  ul, ol { padding-left: 20px; }
+  li { margin-bottom: 6px; }
+  .note {
+    background-color: #f1f8ff;
+    border-left: 4px solid #0366d6;
+    padding: 12px 16px;
+    border-radius: 0 6px 6px 0;
+    margin: 16px 0;
   }
-  li {
-    margin-bottom: 4px;
+  .warning {
+    background-color: #fff8c5;
+    border-left: 4px solid #d4a72c;
+    padding: 14px 16px;
+    border-radius: 0 6px 6px 0;
+    margin: 16px 0;
   }
+  .badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin: 12px 0 18px 0;
+  }
+  .badges a { display: inline-flex; }
+  .badges img { border-radius: 3px; height: 20px; }
 </style>
 </head>
 <body>
-<p><a href="https://penguins-eggs.net"><img src="https://penguins-eggs.net/img/penguins-header.png" alt=""></a></p>
-<h1>Penguins' Eggs — ISO images</h1>
-<p>This directory contains ISO images produced with <strong>penguins-eggs</strong>.</p>
-<p>All ISO images have <code>user=artisan password=evolution</code></p>
-<p>The ISO images are not all the same: some are minimal systems intended as a starting point for customization, while others are already configured as complete desktop systems.</p>
-<h2>Choosing an ISO</h2>
-<h3><code>naked</code></h3>
-<p>A <code>naked</code> ISO is a <strong>minimal, CLI-oriented system</strong>.</p>
-<p>It is intentionally kept without a complete desktop environment and is useful when you want to:</p>
+<p><a href="https://penguins-eggs.net"><img src="https://penguins-eggs.net/img/penguins-header.png" alt="Penguins' Eggs"></a></p>
+
+<h1>Penguins' Eggs — <code>naked</code> Live ISO Images</h1>
+
+<div class="badges">
+  <a href="https://github.com/pieroproietti/penguins-eggs/releases/latest">
+    <img src="https://img.shields.io/github/v/release/pieroproietti/penguins-eggs?label=latest%20release&amp;color=0366d6" alt="Latest GitHub Release">
+  </a>
+  <a href="https://github.com/pieroproietti/penguins-eggs/releases/latest">
+    <img src="https://img.shields.io/github/downloads/pieroproietti/penguins-eggs/latest/total?label=downloads%40latest&amp;color=28a745" alt="Latest Release Downloads">
+  </a>
+  <a href="https://github.com/pieroproietti/penguins-eggs/releases">
+    <img src="https://img.shields.io/github/downloads/pieroproietti/penguins-eggs/total?label=total%20downloads&amp;color=007ec6" alt="Total GitHub Downloads">
+  </a>
+</div>
+
+<p>This directory hosts bootable, installable <strong><code>naked</code></strong> (minimal CLI) Live ISO images produced with <strong>Penguins' Eggs</strong> across all supported architectures: <strong><code>amd64</code></strong>, <strong><code>arm64</code></strong>, and <strong><code>riscv64</code></strong>.</p>
+
+<div class="note">
+  <strong>🔐 Live Session Credentials:</strong> All ISO images boot automatically into an interactive live shell (<strong>autologin</strong> enabled) with <strong><code>user=live</code></strong> and <strong><code>password=evolution</code></strong> (<code>sudo</code> privileges enabled).
+</div>
+
+<div class="warning">
+  <strong>📦 Storage Policy — <code>naked</code> ISOs Only on Basket:</strong> Due to server storage constraints, Basket hosts <strong><code>naked</code></strong> minimal CLI editions only (for <code>amd64</code>, <code>arm64</code>, and <code>riscv64</code>) and does <strong>not</strong> host pre-built desktop ISOs. Looking for pre-built <strong><code>colibri</code> (Xfce4 desktop)</strong> ISOs for <strong><code>arm64</code></strong> and <strong><code>riscv64</code></strong>? Download them from
+  <a href="https://sourceforge.net/projects/penguins-eggs/files/Isos/"><strong>SourceForge — Isos</strong></a>, or install any <code>naked</code> ISO below and dress it up with <code>sudo chef colibri</code>.
+</div>
+
+<hr>
+
+<h2>1. What Is a <code>naked</code> ISO?</h2>
+
+<p>A <code>naked</code> ISO is a <strong>minimal, reproducible, CLI-oriented Linux system</strong> kept intentionally free of desktop bloat and updated up to the build date. Think of <code>naked</code> as the <strong>bare penguin</strong>: fast to download, fully functional, and ready to install or customize however you want.</p>
+
+<p>Use a <code>naked</code> ISO when you want to:</p>
 <ul>
-<li>start from a clean Linux system;</li>
-<li>build your own configuration;</li>
-<li>use <code>penguins-tailor</code> to apply a costume;</li>
-<li>create your own customized remaster;</li>
-<li>use the system as a server or development base.</li>
+  <li>install a clean, minimal Linux distribution in minutes with <strong>Krill</strong> (<code>sudo eggs sysinstall</code>);</li>
+  <li>dress up the installed system with a desktop environment or development stack via <strong><code>chef</code></strong>;</li>
+  <li>build and export your own customized Live ISO remaster with <code>sudo eggs produce</code> or <code>wizard</code>;</li>
+  <li>deploy a lightweight server, container host, or virtual machine across <code>amd64</code>, <code>arm64</code>, or <code>riscv64</code>.</li>
 </ul>
-<p>Think of <code>naked</code> as the <strong>bare penguin</strong>: the system is functional, but it has not yet been dressed.</p>
-<h3>Named desktop editions</h3>
-<p>Other ISO images have names such as:</p>
+
+<hr>
+
+<h2>2. Installing &amp; Dressing Up with <code>chef</code></h2>
+
+<ol>
+  <li>
+    <strong>Install to disk:</strong> Boot the <code>naked</code> ISO and launch the built-in <strong>Krill</strong> TUI system installer:
+    <pre><code>sudo eggs sysinstall</code></pre>
+  </li>
+  <li>
+    <strong>Customize with <code>chef</code> (optional):</strong> After rebooting into the installed system, apply a complete desktop <em>costume</em> or select multiple YAML recipes interactively:
+    <pre><code>sudo chef colibri     # Lightweight Xfce4 desktop (LightDM + Whisker Menu)
+sudo chef             # Interactive TUI to pick and combine recipes</code></pre>
+  </li>
+</ol>
+
+<p>Available desktop costumes in <code>chef</code> include:</p>
 <ul>
-<li><code>colibri</code> use xfce4 desktop</li>
-<li><code>albatros</code> use kde desktop</li>
-<li><code>duck</code> use cinnamon desktop</li>
-<li><code>eagle</code> use gnome desktop</li>
-<li><code>swallow</code> use lxqt desktop</li>
-<li><code>sparrow</code> use mate desktop</li>
-<li>and other names appearing in the filename.</li>
+  <li><code>colibri</code> — <strong>Xfce4</strong> lightweight desktop</li>
+  <li><code>albatros</code> — <strong>KDE Plasma</strong> desktop</li>
+  <li><code>duck</code> — <strong>Cinnamon</strong> desktop</li>
+  <li><code>eagle</code> — <strong>GNOME</strong> desktop</li>
+  <li><code>sparrow</code> — <strong>MATE</strong> desktop</li>
+  <li><code>swallow</code> — <strong>LXQt</strong> desktop</li>
 </ul>
-<p>These are <strong>already customized systems</strong> using chef. The name identifies the configuration or costume used when the ISO was produced.</p>
-<p>They may include:</p>
-<ul>
-<li>a desktop environment;</li>
-<li>applications;</li>
-<li>desktop configuration;</li>
-<li>themes and artwork;</li>
-<li>system configuration;</li>
-<li>a customized live environment.</li>
-</ul>
-<p>These images are intended to be used directly as desktop systems, or as examples of what can be produced with the Penguins ecosystem.</p>
-<h2>Distribution matters</h2>
-<p>The distribution is part of the ISO identity.</p>
-<p>For example:</p>
-<pre><code>egg-of-debian-trixie-naked-amd64-...
-egg-of-fedora-44-naked-amd64-...
-egg-of-opensuse-slowroll-...-amd64-...</code></pre>
-<p>The ISO is a remaster of the distribution named in the filename.</p>
-<p>This is important because the underlying distribution determines:</p>
-<ul>
-<li>the package system;</li>
-<li>the kernel and initramfs;</li>
-<li>the boot infrastructure;</li>
-<li>the available installers;</li>
-<li>the system configuration.</li>
-</ul>
-<p>Penguins' Eggs does not turn all distributions into the same operating system. It remasters the running system while respecting the characteristics of the original distribution.</p>
+
+<hr>
+
+<h2>3. Distribution Identity &amp; Filename Format</h2>
+
+<p>Every <code>naked</code> ISO follows a deterministic naming pattern:</p>
+
+<pre><code>egg-of-&lt;distro&gt;-&lt;release&gt;-naked-&lt;arch&gt;-&lt;YYYY-MM-DD_HHMM&gt;.iso</code></pre>
+
+<p>Examples:</p>
+
+<pre><code>egg-of-debian-forky-naked-amd64-2026-12-25_1000.iso
+egg-of-fedora-44-naked-amd64-2026-12-25_1015.iso
+egg-of-opensuse-slowroll-naked-amd64-2026-12-25_1030.iso
+egg-of-alpine-3.23.2-naked-amd64-2026-12-25_1040.iso
+egg-of-debian-forky-naked-arm64-2026-12-25_1045.iso
+egg-of-debian-forky-naked-riscv64-2026-12-25_1115.iso</code></pre>
+
+<p><strong>Distribution matters:</strong> Penguins' Eggs does not turn different distributions into one generic operating system. Each ISO is a faithful live remaster of the distribution named in the filename, preserving its native package manager (<code>apt</code>, <code>pacman</code>, <code>dnf</code>, <code>zypper</code>, <code>apk</code>), kernel, initramfs framework (<code>live-boot</code>, <code>casper</code>, <code>openkylin</code>, <code>archiso</code>, <code>miso</code>, <code>dracut</code>, <code>mkinitfs</code>), and SELinux policies.</p>
+
+<hr>
+
+<h2>4. Architecture &amp; Firmware Notes</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th>Architecture</th>
+      <th>Boot Mode</th>
+      <th>Target Hardware &amp; Virtualization</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong><code>amd64</code></strong> (<code>x86_64</code>)</td>
+      <td>Hybrid <strong>BIOS</strong> (MBR / ISOLINUX) + <strong>UEFI</strong> (<code>BOOTX64.EFI</code> / GPT)</td>
+      <td>Standard 64-bit Intel/AMD PCs, bare-metal servers, Proxmox, QEMU/KVM, VirtualBox, VMware</td>
+    </tr>
+    <tr>
+      <td><strong><code>arm64</code></strong> (<code>aarch64</code>)</td>
+      <td>Pure <strong>UEFI</strong> (<code>BOOTAA64.EFI</code> / GPT)</td>
+      <td>UEFI ARM64 SBCs &amp; servers, Proxmox/QEMU (<code>AAVMF</code> / <code>edk2-aarch64</code>), Apple Silicon VMs (UTM, VMware, Parallels)</td>
+    </tr>
+    <tr>
+      <td><strong><code>riscv64</code></strong> (<code>riscv64</code>)</td>
+      <td>Pure <strong>UEFI</strong> (<code>BOOTRISCV64.EFI</code> / GPT / BRS)</td>
+      <td>UEFI/BRS RISC-V boards and QEMU (<code>qemu-system-riscv64 -M virt</code> with EDK2 <code>RISCV_VIRT_CODE.fd</code>)</td>
+    </tr>
+  </tbody>
+</table>
+
+<hr>
+
+<p>
+  <strong>Links:</strong>
+  <a href="https://penguins-eggs.net">Official Website</a> ·
+  <a href="../Packages/">Universal Installers (<code>eggs-setup</code>)</a> ·
+  <a href="https://sourceforge.net/projects/penguins-eggs/files/Isos/">SourceForge ISOs (includes <code>colibri</code> ARM64 &amp; RISC-V)</a> ·
+  <a href="https://github.com/pieroproietti/penguins-eggs/releases/latest">GitHub Releases (Latest)</a> ·
+  <a href="https://github.com/pieroproietti/penguins-eggs">GitHub Repository</a>
+</p>
 </body>
 </html>

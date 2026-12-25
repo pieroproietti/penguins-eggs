@@ -1,73 +1,92 @@
-[![](https://penguins-eggs.net/img/penguins-header.png)](https://penguins-eggs.net)
-# Penguins' Eggs — ISO images
+[![Penguins' Eggs](https://penguins-eggs.net/img/penguins-header.png)](https://penguins-eggs.net)
 
-This directory contains ISO images produced with **penguins-eggs**.
+# Penguins' Eggs — Live ISO Images
 
-All ISO images have ```user=artisan password=evolution```
+[![Latest GitHub Release](https://img.shields.io/github/v/release/pieroproietti/penguins-eggs?label=latest%20release&color=0366d6)](https://github.com/pieroproietti/penguins-eggs/releases/latest)
+[![Latest Release Downloads](https://img.shields.io/github/downloads/pieroproietti/penguins-eggs/latest/total?label=downloads%40latest&color=28a745)](https://github.com/pieroproietti/penguins-eggs/releases/latest)
+[![Total GitHub Downloads](https://img.shields.io/github/downloads/pieroproietti/penguins-eggs/total?label=total%20downloads&color=007ec6)](https://github.com/pieroproietti/penguins-eggs/releases)
 
-The ISO images are not all the same: some are minimal systems intended as a starting point for customization, while others are already configured as complete desktop systems.
+This directory hosts bootable, installable Live ISO images built with **Penguins' Eggs** across **`amd64`**, **`arm64`**, and **`riscv64`**.
 
-## Choosing an ISO
+> **🔐 Live Session Credentials:** All ISO images boot automatically into the live session (**autologin** enabled) with **`user=live`** and **`password=evolution`** (`sudo` privileges enabled).
 
-### `naked`
+---
 
-A `naked` ISO is a **minimal, CLI-oriented system**.
+## 1. Available Editions on SourceForge
 
-It is intentionally kept without a complete desktop environment and is useful when you want to:
+SourceForge hosts the complete ISO catalog: **`naked`** minimal CLI bases for **all three architectures**, plus pre-built **`colibri`** graphical Xfce4 desktop editions for **`arm64`** and **`riscv64`**:
 
-* start from a clean Linux system;
-* build your own configuration;
-* use `penguins-tailor` to apply a costume;
-* create your own customized remaster;
-* use the system as a server or development base.
+| Edition | Architectures Here | Environment | Installer | Best For |
+| :--- | :--- | :--- | :--- | :--- |
+| **`naked`** | `amd64`, `arm64`, `riscv64` | Minimal CLI system | **Krill** TUI (`sudo eggs sysinstall`) | Clean Linux base to customize with `chef`, servers, VMs, or custom remasters |
+| **`colibri`** | `arm64`, `riscv64` | **Xfce4** desktop (`LightDM` + Whisker Menu) | **Calamares** GUI & **Krill** TUI | Ready-to-use lightweight desktop on ARM64 and RISC-V UEFI systems |
 
-Think of `naked` as the **bare penguin**: the system is functional, but it has not yet been dressed.
+---
 
-### Named desktop editions
+## 2. Edition Guide
 
-Other ISO images have names such as:
+### `naked` — The Bare Penguin (`amd64`, `arm64`, `riscv64`)
 
-* `colibri` use xfce4 desktop
-* `albatros` use kde desktop
-* `duck` use cinnamon desktop
-* `eagle` use gnome desktop
-* `swallow` use lxqt desktop
-* `sparrow` use mate desktop
-* and other names appearing in the filename.
+A `naked` ISO is a **minimal, reproducible, CLI-oriented system** kept free of desktop bloat and updated up to the build date. Think of `naked` as the **bare penguin**: fully functional, bootable, and installable out of the box, ready to be dressed however you like.
 
-These are **already customized systems** using chef. The name identifies the configuration or costume used when the ISO was produced.
+1. **Install to disk:** Boot the ISO and launch the built-in **Krill** system installer:
+   ```bash
+   sudo eggs sysinstall
+   ```
+2. **Customize with `chef` (optional):** After rebooting into the installed system, apply a complete desktop *costume* or any combination of YAML recipes in a single command:
+   ```bash
+   sudo chef colibri     # Lightweight Xfce4 desktop (LightDM + Whisker Menu)
+   sudo chef             # Interactive TUI to pick and combine recipes
+   ```
 
-They may include:
+   Available desktop costumes in `chef` include:
+   * `colibri` — **Xfce4** lightweight desktop
+   * `albatros` — **KDE Plasma** desktop
+   * `duck` — **Cinnamon** desktop
+   * `eagle` — **GNOME** desktop
+   * `sparrow` — **MATE** desktop
+   * `swallow` — **LXQt** desktop
 
-* a desktop environment;
-* applications;
-* desktop configuration;
-* themes and artwork;
-* system configuration;
-* a customized live environment.
+### `colibri` — Lightweight Xfce4 Desktop (`arm64` & `riscv64`)
 
-These images are intended to be used directly as desktop systems, or as examples of what can be produced with the Penguins ecosystem.
+On **`arm64`** and **`riscv64`**, downloading and installing an entire desktop environment over emulated VMs or board links can take time. SourceForge therefore provides ready-to-boot **`colibri`** editions pre-configured via `chef colibri`, featuring:
 
-## Distribution matters
+* **Xfce4** desktop environment with **LightDM** autologin, Whisker Menu, audio integration, and Penguins artwork;
+* Full **Penguins' Eggs** suite (`eggs`, `chef`, `wizard`) pre-installed for disk installation or further remastering.
 
-The distribution is part of the ISO identity.
+---
 
-For example:
+## 3. Distribution Identity & Filename Format
+
+Every ISO follows a deterministic naming pattern:
 
 ```text
-egg-of-debian-trixie-naked-amd64-...
-egg-of-fedora-44-naked-amd64-...
-egg-of-opensuse-slowroll-...-amd64-...
+egg-of-<distro>-<release>-<edition>-<arch>-<YYYY-MM-DD_HHMM>.iso
 ```
 
-The ISO is a remaster of the distribution named in the filename.
+Examples:
 
-This is important because the underlying distribution determines:
+```text
+egg-of-debian-forky-naked-amd64-2026-12-25_1000.iso
+egg-of-fedora-44-naked-amd64-2026-12-25_1015.iso
+egg-of-opensuse-slowroll-naked-amd64-2026-12-25_1030.iso
+egg-of-debian-forky-naked-arm64-2026-12-25_1045.iso
+egg-of-debian-forky-colibri-arm64-2026-12-25_1100.iso
+egg-of-debian-forky-colibri-riscv64-2026-12-25_1130.iso
+```
 
-* the package system;
-* the kernel and initramfs;
-* the boot infrastructure;
-* the available installers;
-* the system configuration.
+**Distribution matters:** Penguins' Eggs does not flatten different distributions into one generic OS. Each ISO is a faithful live remaster of the distribution named in the filename, preserving its native package manager (`apt`, `pacman`, `dnf`, `zypper`, `apk`), kernel, initramfs framework (`live-boot`, `casper`, `openkylin`, `archiso`, `miso`, `dracut`, `mkinitfs`), and SELinux policies.
 
-Penguins' Eggs does not turn all distributions into the same operating system. It remasters the running system while respecting the characteristics of the original distribution.
+---
+
+## 4. Architecture & Firmware Notes
+
+| Architecture | Boot Mode | Target Hardware & Virtualization |
+| :--- | :--- | :--- |
+| **`amd64`** (`x86_64`) | Hybrid **BIOS** (MBR / ISOLINUX) + **UEFI** (`BOOTX64.EFI` / GPT) | Standard 64-bit Intel/AMD PCs, bare-metal servers, Proxmox, QEMU/KVM, VirtualBox, VMware |
+| **`arm64`** (`aarch64`) | Pure **UEFI** (`BOOTAA64.EFI` / GPT) | UEFI ARM64 SBCs & servers, Proxmox/QEMU (`AAVMF` / `edk2-aarch64`), Apple Silicon VMs (UTM, VMware, Parallels) |
+| **`riscv64`** (`riscv64`) | Pure **UEFI** (`BOOTRISCV64.EFI` / GPT / BRS) | UEFI/BRS RISC-V boards and QEMU (`qemu-system-riscv64 -M virt` with EDK2 `RISCV_VIRT_CODE.fd`) |
+
+---
+
+**Links:** [Official Website](https://penguins-eggs.net) · [Universal Installers (`eggs-setup`)](../Packages/) · [GitHub Releases (Latest)](https://github.com/pieroproietti/penguins-eggs/releases/latest) · [GitHub Repository](https://github.com/pieroproietti/penguins-eggs)

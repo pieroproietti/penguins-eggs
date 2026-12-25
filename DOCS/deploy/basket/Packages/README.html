@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Penguins&#x27; Eggs — Universal Packages</title>
+<title>Penguins&#x27; Eggs — Universal Static Installers (eggs-setup)</title>
 <style>
   body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -72,12 +72,8 @@
     border-top: 1px solid #eaecef;
     margin: 24px 0;
   }
-  ul {
-    padding-left: 20px;
-  }
-  li {
-    margin-bottom: 4px;
-  }
+  ul { padding-left: 20px; }
+  li { margin-bottom: 6px; }
   .note {
     background-color: #f1f8ff;
     border-left: 4px solid #0366d6;
@@ -99,19 +95,14 @@
     align-items: center;
     margin: 12px 0 18px 0;
   }
-  .badges a {
-    display: inline-flex;
-  }
-  .badges img {
-    border-radius: 3px;
-    height: 20px;
-  }
+  .badges a { display: inline-flex; }
+  .badges img { border-radius: 3px; height: 20px; }
 </style>
 </head>
 <body>
 <p><a href="https://penguins-eggs.net"><img src="https://penguins-eggs.net/img/penguins-header.png" alt="Penguins' Eggs"></a></p>
 
-<h1>Penguins' Eggs — Universal Packages</h1>
+<h1>Penguins' Eggs — Universal Static Installers (<code>eggs-setup</code>)</h1>
 
 <div class="badges">
   <a href="https://github.com/pieroproietti/penguins-eggs/releases/latest">
@@ -126,20 +117,19 @@
 </div>
 
 <div class="warning">
-  <strong>⚠️ Please download from GitHub Releases:</strong> To make sure you always get the most recent official build (and so release downloads are properly counted), please download <code>eggs-setup</code> directly from
-  <a href="https://github.com/pieroproietti/penguins-eggs/releases/latest"><strong>GitHub Releases — Latest</strong></a>
-  (currently <a href="https://github.com/pieroproietti/penguins-eggs/releases/tag/v26.12.12"><code>v26.12.12</code></a> or newer).
+  <strong>💡 Tip — Always get the newest release:</strong> For automatic SHA-256 verification and the very latest build (and so release downloads are accurately counted), use <code>fresh-eggs.sh</code> or download directly from
+  <a href="https://github.com/pieroproietti/penguins-eggs/releases/latest"><strong>GitHub Releases — Latest</strong></a>.
 </div>
 
-<p>This directory provides the <strong>universal static installers</strong> (<code>eggs-setup</code>) for <strong>Penguins' Eggs</strong>.</p>
+<p>This directory hosts all three architectures (<strong><code>amd64</code></strong>, <strong><code>arm64</code></strong>, and <strong><code>riscv64</code></strong>) of the <strong>universal static installer</strong> (<code>eggs-setup</code>) for <strong>Penguins' Eggs</strong>.</p>
 
-<p>Built in pure Go (<code>CGO_ENABLED=0</code>) with zero external runtime dependencies, Penguins' Eggs no longer requires distribution-specific packages (<code>.deb</code>, <code>.rpm</code>, <code>.pkg.tar.zst</code>, or <code>.apk</code>). A single self-contained installer binary per CPU architecture runs out of the box on <strong>any Linux distribution</strong> — across both <code>glibc</code> and <code>musl</code> systems.</p>
+<p>Built in pure Go (<code>CGO_ENABLED=0</code>) with zero external runtime dependencies, Penguins' Eggs requires no distribution-specific packages (<code>.deb</code>, <code>.rpm</code>, <code>.pkg.tar.zst</code>, or <code>.apk</code>). A single self-contained binary per CPU architecture runs out of the box on <strong>any Linux distribution</strong> — across both <code>glibc</code> and <code>musl</code> systems.</p>
 
 <hr>
 
-<h2>1. Choose Your Architecture</h2>
+<h2>1. Available Architectures</h2>
 
-<p>Pick the <code>eggs-setup-&lt;version&gt;-&lt;arch&gt;</code> file matching your machine's CPU architecture (run <code>uname -m</code> if you are unsure):</p>
+<p>All three <code>eggs-setup</code> builds are published here. Pick the file matching your CPU architecture (check with <code>uname -m</code>):</p>
 
 <table>
   <thead>
@@ -153,17 +143,17 @@
     <tr>
       <td><code>eggs-setup-&lt;version&gt;-amd64</code></td>
       <td><code>x86_64</code></td>
-      <td>64-bit Intel &amp; AMD PCs, servers, and virtual machines</td>
+      <td>64-bit Intel &amp; AMD PCs, servers, and virtual machines (Hybrid BIOS &amp; UEFI)</td>
     </tr>
     <tr>
       <td><code>eggs-setup-&lt;version&gt;-arm64</code></td>
       <td><code>aarch64</code></td>
-      <td>64-bit ARM (Raspberry Pi 4/5, Apple Silicon VMs, ARM servers/SBCs)</td>
+      <td>64-bit ARM64 SBCs (Raspberry Pi 4/5), Apple Silicon VMs, and ARM servers (UEFI / GPT)</td>
     </tr>
     <tr>
       <td><code>eggs-setup-&lt;version&gt;-riscv64</code></td>
       <td><code>riscv64</code></td>
-      <td>64-bit RISC-V boards and virtual machines</td>
+      <td>64-bit RISC-V boards and QEMU/KVM virtual machines (Pure UEFI / GPT / RVA23 &amp; BRS)</td>
     </tr>
   </tbody>
 </table>
@@ -172,23 +162,30 @@
 
 <h2>2. Installation</h2>
 
-<p>Download the binary for your architecture, mark it as executable, and run it with root privileges:</p>
+<h3>Option A — Automatic Install &amp; Upgrade (<code>fresh-eggs.sh</code>)</h3>
+
+<p><code>fresh-eggs.sh</code> detects your architecture (<code>amd64</code>, <code>arm64</code>, or <code>riscv64</code>), downloads the newest <code>eggs-setup</code> release from GitHub, verifies its <strong>SHA-256</strong> checksum, and runs it with <code>sudo</code>:</p>
+
+<pre><code>curl -fsSL https://github.com/pieroproietti/penguins-eggs/releases/latest/download/fresh-eggs.sh -o fresh-eggs.sh
+chmod +x fresh-eggs.sh
+./fresh-eggs.sh</code></pre>
+
+<p><em>(Any arguments are forwarded to <code>eggs-setup</code>, e.g. <code>./fresh-eggs.sh -y</code> for unattended prerequisite installation or <code>./fresh-eggs.sh --usr-bin</code>; set <code>FORCE=1</code> to reinstall the current version.)</em></p>
+
+<h3>Option B — Direct Binary Installation</h3>
+
+<p>Download <code>eggs-setup-&lt;version&gt;-&lt;arch&gt;</code> for your architecture from this directory (or <a href="https://github.com/pieroproietti/penguins-eggs/releases/latest">GitHub Releases</a>), mark it executable, and run it as root:</p>
 
 <pre><code>chmod +x eggs-setup-*-amd64
 sudo ./eggs-setup-*-amd64</code></pre>
 
-<p>Or directly from the command line with <code>curl</code> from <a href="https://github.com/pieroproietti/penguins-eggs/releases/latest">GitHub Releases</a> (replace <code>&lt;version&gt;</code> with the latest version, e.g. <code>26.12.12</code>):</p>
-
-<pre><code>curl -fLO https://github.com/pieroproietti/penguins-eggs/releases/latest/download/eggs-setup-&lt;version&gt;-amd64
-chmod +x eggs-setup-&lt;version&gt;-amd64
-sudo ./eggs-setup-&lt;version&gt;-amd64</code></pre>
+<p><em>(Replace <code>amd64</code> with <code>arm64</code> or <code>riscv64</code> on ARM64 and RISC-V hosts.)</em></p>
 
 <div class="note">
-  <strong>Tip for <code>sudo</code> PATH compatibility:</strong> By default, <code>eggs-setup</code> installs binaries into <code>/usr/local/bin</code> (falling back automatically to <code>/usr/bin</code> if <code>/usr/local/bin</code> is not writable). On distributions where <code>/usr/local/bin</code> is excluded from <code>sudo</code>'s <code>secure_path</code> (such as Fedora, RHEL, or default Debian configurations), pass <code>--usr-bin</code> to install directly into <code>/usr/bin</code>:
-  <pre style="margin: 10px 0 0 0;"><code>sudo ./eggs-setup-*-amd64 --usr-bin</code></pre>
+  <strong>Automatic <code>PATH</code> &amp; <code>sudo</code> compatibility:</strong> By default, <code>eggs-setup</code> installs binaries into <code>/usr/local/bin</code>, <strong>automatically selecting <code>/usr/bin</code></strong> whenever <code>/usr/local/bin</code> is absent from <code>sudo</code>'s <code>secure_path</code> (such as on Debian, Fedora, or RHEL) or not writable, and cleaning up any duplicate binaries across <code>/usr/local/bin</code> and <code>/usr/bin</code>. Pass <code>--usr-bin</code> if you always want <code>/usr/bin</code> explicitly.
 </div>
 
-<h3>Installer Options</h3>
+<h3>Installer Options (<code>eggs-setup</code>)</h3>
 
 <table>
   <thead>
@@ -200,11 +197,19 @@ sudo ./eggs-setup-&lt;version&gt;-amd64</code></pre>
   <tbody>
     <tr>
       <td><em>(no flags)</em></td>
-      <td>Atomically installs <code>eggs</code>, <code>chef</code>, and <code>wizard</code> into <code>/usr/local/bin</code> and configures shell completions (<code>bash</code>, <code>zsh</code>, <code>fish</code>).</td>
+      <td>Atomically installs <code>eggs</code>, <code>chef</code>, and <code>wizard</code>, configures <code>bash</code>/<code>zsh</code>/<code>fish</code> completions, and checks host ISO prerequisites (<code>[Y/n]</code>).</td>
+    </tr>
+    <tr>
+      <td><code>-y</code>, <code>--yes</code></td>
+      <td>Automatically installs any missing host ISO build prerequisites without prompting.</td>
+    </tr>
+    <tr>
+      <td><code>--no-prerequisites</code></td>
+      <td>Skips checking and installing host prerequisites (ideal for offline or air-gapped systems).</td>
     </tr>
     <tr>
       <td><code>--usr-bin</code></td>
-      <td>Installs binaries directly into <code>/usr/bin</code> (recommended when <code>/usr/local/bin</code> is not in <code>sudo</code>'s <code>secure_path</code>).</td>
+      <td>Forces installation directly into <code>/usr/bin</code>.</td>
     </tr>
     <tr>
       <td><code>--prefix &lt;dir&gt;</code></td>
@@ -212,7 +217,11 @@ sudo ./eggs-setup-&lt;version&gt;-amd64</code></pre>
     </tr>
     <tr>
       <td><code>--uninstall</code></td>
-      <td>Cleanly removes <code>eggs</code>, <code>chef</code>, <code>wizard</code>, and all system shell completion files.</td>
+      <td>Removes <code>eggs</code>, <code>chef</code>, <code>wizard</code>, shell completions, and <code>~/.chef</code> caches (keeps <code>/etc/penguins-eggs.d</code>).</td>
+    </tr>
+    <tr>
+      <td><code>--purge</code></td>
+      <td>Full uninstallation including <code>/etc/penguins-eggs.d</code> configuration files.</td>
     </tr>
     <tr>
       <td><code>-v</code>, <code>--version</code></td>
@@ -228,10 +237,10 @@ sudo ./eggs-setup-&lt;version&gt;-amd64</code></pre>
 <h3>Upgrading &amp; Uninstalling</h3>
 
 <ul>
-  <li><strong>To upgrade:</strong> Download the new <code>eggs-setup-&lt;version&gt;-&lt;arch&gt;</code> release and run it with <code>sudo</code> (using the same <code>--usr-bin</code> or <code>--prefix</code> flag if you used one previously). Existing binaries are replaced atomically in place.</li>
-  <li><strong>To uninstall:</strong>
-    <pre><code>sudo ./eggs-setup-*-amd64 --uninstall</code></pre>
-    <em>(Add <code>--usr-bin</code> or <code>--prefix &lt;dir&gt;</code> if you installed outside <code>/usr/local/bin</code>.)</em>
+  <li><strong>Upgrade:</strong> Run <code>./fresh-eggs.sh</code> or execute a newer <code>eggs-setup-&lt;version&gt;-&lt;arch&gt;</code> binary with <code>sudo</code> — existing binaries and completions are updated atomically in place.</li>
+  <li><strong>Uninstall (no installer file needed):</strong>
+    <pre><code>sudo eggs uninstall           # keeps /etc/penguins-eggs.d
+sudo eggs uninstall --purge   # also removes /etc/penguins-eggs.d</code></pre>
   </li>
 </ul>
 
@@ -239,7 +248,7 @@ sudo ./eggs-setup-&lt;version&gt;-amd64</code></pre>
 
 <h2>3. What's Inside <code>eggs-setup</code></h2>
 
-<p>A single <code>eggs-setup</code> binary embeds and installs the complete pure-Go Penguins' Eggs suite along with native tab-completion for <code>bash</code>, <code>zsh</code>, and <code>fish</code>:</p>
+<p>Each <code>eggs-setup</code> binary embeds the complete Penguins' Eggs suite (<code>go:embed</code>) along with native tab-completion for <code>bash</code>, <code>zsh</code>, and <code>fish</code>:</p>
 
 <pre><code>                    Running Linux System
                              │
@@ -251,26 +260,23 @@ sudo ./eggs-setup-&lt;version&gt;-amd64</code></pre>
                 └────────────┬────────────┘
                              ▼
                            eggs
-                 (core remastering engine)
+             (remastering engine &amp; installer)
                              │
                              ▼
-              Hybrid BIOS/UEFI Bootable Live ISO
+                 Bootable Live ISO Image
               (Krill TUI / Calamares installer)</code></pre>
 
-<h3>🥚 <code>eggs</code> — The Core Remastering Engine &amp; System Installer</h3>
-<p>Transforms a running Linux system into a bootable, installable hybrid BIOS/UEFI Live ISO. It snapshots the live filesystem via OverlayFS under automatic mount protection (<em>Eternit</em>), builds the live initramfs and SquashFS image (<code>zstd</code>, <code>xz</code>, or <code>gzip</code>), supports standard, full-clone (<code>--clone</code>), and LUKS2-encrypted (<code>--crypted</code>) modes, and includes the built-in <strong>Krill</strong> TUI/unattended system installer as well as dynamic <strong>Calamares</strong> integration.</p>
-
-<h3>🪄 <code>wizard</code> — Interactive Terminal Dashboard (TUI)</h3>
-<p>A zero-dependency terminal interface for <code>eggs produce</code>. It displays your detected distribution profile at a glance, lets you configure ISO options interactively, previews the exact CLI command, handles privilege elevation (<code>sudo</code>/<code>pkexec</code>), and streams live build logs.</p>
-
-<h3>👨‍🍳 <code>chef</code> — Declarative System Provisioning</h3>
-<p>Configures and customizes a Linux system by applying declarative YAML recipes (base setups, desktop environments, window managers, costumes, and development stacks). Recipes are fetched automatically into <code>~/.chef</code> and can be browsed interactively or applied directly from the CLI.</p>
+<ul>
+  <li><strong>🥚 <code>eggs</code> — Core Remastering Engine &amp; System Installer:</strong> Snapshots the live filesystem via OverlayFS under automatic mount protection (<em>Eternit</em>), builds the live initramfs and SquashFS image (<code>zstd</code> with automatic <code>xz</code> fallback when needed, <code>xz</code>, or <code>gzip</code>), supports standard, full-clone (<code>--clone</code>), and LUKS2-encrypted (<code>--crypted</code>) modes, and installs the live system to disk via <strong>Krill</strong> (TUI/unattended) or dynamic <strong>Calamares</strong> (<code>sudo eggs sysinstall</code>).</li>
+  <li><strong>👨‍🍳 <code>chef</code> — Declarative YAML Provisioning:</strong> Configures and dresses up a Linux system using declarative recipes (<code>sudo chef</code> interactive multi-recipe TUI, <code>sudo chef colibri</code>, or <code>chef -s &lt;recipe&gt;</code> POSIX script generation) across all major package managers.</li>
+  <li><strong>🪄 <code>wizard</code> — Interactive Terminal Dashboard (TUI):</strong> Guided single-screen terminal interface for <code>eggs produce</code> with detected OS profile, live CLI preview, <code>sudo</code>/<code>pkexec</code> privilege elevation, and real-time build logs.</li>
+</ul>
 
 <hr>
 
-<h2>4. Supported Distributions &amp; Automatic Prerequisites</h2>
+<h2>4. Supported Distributions &amp; Runtime Prerequisites</h2>
 
-<p>In earlier generations, distribution-specific packages existed mainly to declare external ISO build dependencies (<code>squashfs-tools</code> vs. <code>squashfs</code>, <code>xorriso</code> vs. <code>libisoburn</code>, bootloaders, and live initramfs hooks). Now <code>eggs</code> detects your host's package manager, initramfs framework, and SELinux setup at runtime, offering to install any missing tools natively on demand:</p>
+<p>Instead of hardcoding distro package dependencies, <code>eggs</code> detects your host's package manager, initramfs framework, and SELinux setup at runtime, offering to install missing ISO build tools on demand (<code>eggs prerequisites</code>):</p>
 
 <table>
   <thead>
@@ -283,7 +289,7 @@ sudo ./eggs-setup-&lt;version&gt;-amd64</code></pre>
   <tbody>
     <tr>
       <td><code>apt</code></td>
-      <td>Debian, Devuan, Ubuntu, Linux Mint, openKylin, and derivatives</td>
+      <td>Debian, Devuan, Ubuntu, Linux Mint, Deepin, openKylin, and derivatives</td>
       <td><code>live-boot</code>, <code>casper</code>, <code>openkylin</code></td>
     </tr>
     <tr>
@@ -293,12 +299,12 @@ sudo ./eggs-setup-&lt;version&gt;-amd64</code></pre>
     </tr>
     <tr>
       <td><code>dnf</code></td>
-      <td>Fedora, RHEL, AlmaLinux, Rocky Linux (with automatic SELinux relabeling)</td>
+      <td>Fedora, openEuler, RHEL, AlmaLinux, Rocky Linux (with automatic SELinux relabeling)</td>
       <td><code>dracut</code> (<code>dmsquash-live</code>)</td>
     </tr>
     <tr>
       <td><code>zypper</code></td>
-      <td>openSUSE Tumbleweed &amp; Leap</td>
+      <td>openSUSE Tumbleweed, Slowroll &amp; Leap (with automatic SELinux relabeling)</td>
       <td><code>dracut</code> (<code>dmsquash-live</code>)</td>
     </tr>
     <tr>
@@ -313,25 +319,20 @@ sudo ./eggs-setup-&lt;version&gt;-amd64</code></pre>
 
 <h2>5. Quick Start</h2>
 
-<p>Once <code>eggs-setup</code> completes, you can immediately inspect your system or produce your first Live ISO:</p>
-
-<pre><code># 1. Verify detected OS profile, package manager, and initramfs driver
+<pre><code># 1. Inspect detected OS profile, package manager, initramfs driver, and firmware
 eggs detect
 
-# 2. Run a non-destructive preflight and prerequisite check (no root required)
+# 2. Run a non-destructive preflight check (no root required)
 eggs produce --dry-run
 
-# 3. Produce a bootable Live ISO (prompts [Y/n] if host build tools are missing)
-sudo eggs produce
-
-#    Or install missing prerequisites automatically without prompts:
+# 3. Produce a bootable Live ISO (prompts [Y/n] if host build tools are missing, or use -y)
 sudo eggs produce -y
 
-# 4. Prefer an interactive terminal interface? Launch Wizard:
+# 4. Launch the interactive TUI frontend for eggs produce
 wizard
 
-# 5. Provision or customize a system with YAML recipes using Chef:
-chef</code></pre>
+# 5. Browse or apply system recipes and desktop costumes with Chef
+sudo chef</code></pre>
 
 <hr>
 
@@ -339,8 +340,8 @@ chef</code></pre>
   <strong>Links:</strong>
   <a href="https://penguins-eggs.net">Official Website</a> ·
   <a href="https://github.com/pieroproietti/penguins-eggs/releases/latest">GitHub Releases (Latest)</a> ·
-  <a href="https://github.com/pieroproietti/penguins-eggs">GitHub Repository</a> ·
-  <a href="https://sourceforge.net/projects/penguins-eggs/">SourceForge Project</a>
+  <a href="https://sourceforge.net/projects/penguins-eggs/files/">SourceForge Mirror</a> ·
+  <a href="https://github.com/pieroproietti/penguins-eggs">GitHub Repository</a>
 </p>
 </body>
 </html>
