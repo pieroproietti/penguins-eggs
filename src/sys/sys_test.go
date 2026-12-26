@@ -701,3 +701,29 @@ func TestParseRISCVCPUInfoAndDetectRISCVPlatform(t *testing.T) {
 		t.Fatalf("expected heterogeneous cluster intersection to fall back to RVA22U64, got %+v", hetero)
 	}
 }
+
+func TestNormalizeArchAndLinuxUnameArchLoong64(t *testing.T) {
+	for _, in := range []string{"loong64", "loongarch64", "LOONGARCH64", " loong64 "} {
+		if got := NormalizeArch(in); got != "loong64" {
+			t.Errorf("NormalizeArch(%q) = %q, want loong64", in, got)
+		}
+		if !IsLoong64(in) {
+			t.Errorf("IsLoong64(%q) = false, want true", in)
+		}
+	}
+	if IsLoong64("riscv64") || IsLoong64("arm64") || IsLoong64("amd64") {
+		t.Errorf("IsLoong64 returned true for non-LoongArch architecture")
+	}
+	if got := LinuxUnameArch("loong64"); got != "loongarch64" {
+		t.Errorf("LinuxUnameArch(loong64) = %q, want loongarch64", got)
+	}
+	if got := LinuxUnameArch("loongarch64"); got != "loongarch64" {
+		t.Errorf("LinuxUnameArch(loongarch64) = %q, want loongarch64", got)
+	}
+	if got := LinuxUnameArch("arm64"); got != "aarch64" {
+		t.Errorf("LinuxUnameArch(arm64) = %q, want aarch64", got)
+	}
+	if got := LinuxUnameArch("amd64"); got != "x86_64" {
+		t.Errorf("LinuxUnameArch(amd64) = %q, want x86_64", got)
+	}
+}

@@ -799,8 +799,8 @@ func TestCanonicalISONamingAndSearchPattern(t *testing.T) {
 		t.Errorf("custom search pattern = %q", gotPat)
 	}
 
-	// 5. UEFI architectures arm64 and riscv64 use standard .iso naming (RVA23 / BRS alignment)
-	for _, arch := range []string{"arm64", "riscv64"} {
+	// 5. UEFI architectures arm64, riscv64, and loong64 use standard .iso naming
+	for _, arch := range []string{"arm64", "riscv64", "loong64"} {
 		archID := debID
 		archID.Hostname = "naked"
 		archID.Arch = arch
@@ -914,6 +914,101 @@ func TestCheckPrerequisitesRISCV64UEFI(t *testing.T) {
 	}
 	if len(monolithPlan.MissingPackages) != 0 {
 		t.Errorf("expected no missing packages with riscv64 EFI monolith, got %v", monolithPlan.MissingPackages)
+	}
+}
+
+func TestCheckPrerequisitesLoong64UEFI(t *testing.T) {
+	// 1. Debian loong64: requires grub-efi-loong64-bin, grub-common, grub2-common, and NO BIOS isolinux/syslinux
+	debRoot := t.TempDir()
+	writeFakeFiles(t, debRoot, map[string]string{
+		"etc/os-release":  "ID=debian\nVERSION_CODENAME=trixie\n",
+		"usr/bin/apt-get": "#!/bin/sh\n",
+	})
+	for _, archArg := range []string{"loong64", "loongarch64"} {
+		debPlan, err := CheckPrerequisites(debRoot, archArg)
+		if err != nil {
+			t.Fatalf("CheckPrerequisites(debian %s): %v", archArg, err)
+		}
+		for _, want := range []string{"grub-efi-loong64-bin", "grub-common", "grub2-common"} {
+			if !slices.Contains(debPlan.MissingPackages, want) {
+				t.Errorf("debian %s missing expected package %q in %v", archArg, want, debPlan.MissingPackages)
+			}
+		}
+		for _, unwanted := range []string{"isolinux", "syslinux-common", "grub-efi-amd64-bin"} {
+			if slices.Contains(debPlan.MissingPackages, unwanted) {
+				t.Errorf("debian %s must not require %q in %v", archArg, unwanted, debPlan.MissingPackages)
+			}
+		}
+	}
+
+	// 2. Legacy dpkg loongarch64 architecture (e.g. openKylin / Loongnix with dpkg arch = loongarch64)
+	legacyAptRoot := t.TempDir()
+	writeFakeFiles(t, legacyAptRoot, map[string]string{
+		"etc/os-release":    "ID=openkylin\n",
+		"usr/bin/apt-get":   "#!/bin/sh\n",
+		"var/lib/dpkg/arch": "loongarch64\n",
+	})
+	legacyPlan, err := CheckPrerequisites(legacyAptRoot, "loong64")
+	if err != nil {
+		t.Fatalf("CheckPrerequisites(openkylin loongarch64 dpkg): %v", err)
+	}
+	if !slices.Contains(legacyPlan.MissingPackages, "grub-efi-loongarch64-bin") {
+		t.Errorf("expected grub-efi-loongarch64-bin for dpkg loongarch64, got %v", legacyPlan.MissingPackages)
+	}
+
+	// 3. Fedora & openSUSE loong64 UEFI package mapping
+	fedRoot := t.TempDir()
+	writeFakeFiles(t, fedRoot, map[string]string{
+		"etc/os-release": "ID=fedora\n",
+		"usr/bin/dnf":    "#!/bin/sh\n",
+		"usr/bin/dracut": "#!/bin/sh\n",
+	})
+	fedPlan, err := CheckPrerequisites(fedRoot, "loong64")
+	if err != nil {
+		t.Fatalf("CheckPrerequisites(fedora loong64): %v", err)
+	}
+	for _, want := range []string{"grub2-efi-loongarch64", "grub2-efi-loongarch64-modules", "grub2-tools-extra"} {
+		if !slices.Contains(fedPlan.MissingPackages, want) {
+			t.Errorf("fedora loong64 missing %q in %v", want, fedPlan.MissingPackages)
+		}
+	}
+
+	suseRoot := t.TempDir()
+	writeFakeFiles(t, suseRoot, map[string]string{
+		"etc/os-release": "ID=opensuse-tumbleweed\n",
+		"usr/bin/zypper": "#!/bin/sh\n",
+		"usr/bin/dracut": "#!/bin/sh\n",
+	})
+	susePlan, err := CheckPrerequisites(suseRoot, "loong64")
+	if err != nil {
+		t.Fatalf("CheckPrerequisites(opensuse loong64): %v", err)
+	}
+	if !slices.Contains(susePlan.MissingPackages, "grub2-loongarch64-efi") {
+		t.Errorf("opensuse loong64 missing grub2-loongarch64-efi in %v", susePlan.MissingPackages)
+	}
+
+	// 4. Monolithic UEFI binary (/usr/lib/grub/loongarch64-efi/monolithic/grubloongarch64.efi) satisfies UEFI staging check
+	monolithRoot := t.TempDir()
+	writeFakeFiles(t, monolithRoot, map[string]string{
+		"etc/os-release":                                           "ID=debian\n",
+		"usr/bin/apt-get":                                          "#!/bin/sh\n",
+		"usr/bin/mksquashfs":                                       "#!/bin/sh\n",
+		"usr/bin/xorriso":                                          "#!/bin/sh\n",
+		"usr/sbin/mkfs.vfat":                                       "#!/bin/sh\n",
+		"usr/bin/mmd":                                              "#!/bin/sh\n",
+		"usr/bin/mcopy":                                            "#!/bin/sh\n",
+		"usr/bin/git":                                              "#!/bin/sh\n",
+		"usr/bin/rsync":                                            "#!/bin/sh\n",
+		"usr/sbin/grub-install":                                    "#!/bin/sh\n",
+		"usr/share/initramfs-tools/scripts/live":                   "# live\n",
+		"usr/lib/grub/loongarch64-efi/monolithic/grubloongarch64.efi": "EFI",
+	})
+	monolithPlan, err := CheckPrerequisites(monolithRoot, "loong64")
+	if err != nil {
+		t.Fatalf("CheckPrerequisites(debian monolith loong64): %v", err)
+	}
+	if len(monolithPlan.MissingPackages) != 0 {
+		t.Errorf("expected no missing packages with loongarch64 EFI monolith, got %v", monolithPlan.MissingPackages)
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"penguins-eggs/src/config"
 	"penguins-eggs/src/krill"
 	"penguins-eggs/src/ovary"
+	"penguins-eggs/src/sys"
 )
 
 const (
@@ -295,8 +296,8 @@ type setupPkgCandidate struct {
 }
 
 func isKnownSetupArch(arch string) bool {
-	switch arch {
-	case "amd64", "arm64", "riscv64", "386", "arm", "ppc64le", "s390x", "loong64", "mips64le":
+	switch sys.NormalizeArch(arch) {
+	case "amd64", "arm64", "riscv64", "loong64", "386", "arm", "ppc64le", "s390x", "mips64le":
 		return true
 	default:
 		return false
@@ -316,7 +317,7 @@ func parseSetupPackageName(base string) (version, arch string, ok bool) {
 		return "", "", false
 	}
 	if isKnownSetupArch(rest) {
-		return "", rest, true
+		return "", sys.NormalizeArch(rest), true
 	}
 	lastDash := strings.LastIndexByte(rest, '-')
 	if lastDash <= 0 {
@@ -327,7 +328,7 @@ func parseSetupPackageName(base string) (version, arch string, ok bool) {
 	if ver == "" || !isKnownSetupArch(archCand) {
 		return "", "", false
 	}
-	return ver, archCand, true
+	return ver, sys.NormalizeArch(archCand), true
 }
 
 func compareNaturalVersion(a, b string) int {

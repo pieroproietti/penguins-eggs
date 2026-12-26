@@ -354,10 +354,11 @@ jobs:
           REPO="${REPO:-pieroproietti/penguins-eggs}"
           if [ -z "${TARGET_ARCH:-}" ]; then
             case "$(uname -m)" in
-              x86_64)  TARGET_ARCH="amd64" ;;
-              aarch64) TARGET_ARCH="arm64" ;;
-              riscv64) TARGET_ARCH="riscv64" ;;
-              *)       TARGET_ARCH="$(uname -m)" ;;
+              x86_64)      TARGET_ARCH="amd64" ;;
+              aarch64)     TARGET_ARCH="arm64" ;;
+              riscv64)     TARGET_ARCH="riscv64" ;;
+              loongarch64) TARGET_ARCH="loong64" ;;
+              *)           TARGET_ARCH="$(uname -m)" ;;
             esac
           fi
 

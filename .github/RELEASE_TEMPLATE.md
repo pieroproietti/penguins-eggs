@@ -2,7 +2,7 @@
 
 [![Downloads](https://img.shields.io/github/downloads/pieroproietti/penguins-eggs/{{TAG}}/total?style=for-the-badge&logo=github&logoColor=white&label=Downloads&color=2ea44f)](https://github.com/pieroproietti/penguins-eggs/releases/tag/{{TAG}})
 
-Universal static pure-Go suite (`eggs`, `chef`, `wizard` — `{{APP_VERSION}}`) packaged as self-contained `eggs-setup` installers for **`amd64`**, **`arm64`**, and **`riscv64`** (`glibc` and `musl` compatible, zero runtime dependencies).
+Universal static pure-Go suite (`eggs`, `chef`, `wizard` — `{{APP_VERSION}}`) packaged as self-contained `eggs-setup` installers for **`amd64`**, **`arm64`**, **`riscv64`**, and **`loong64`** (`glibc` and `musl` compatible, zero runtime dependencies).
 
 ---
 
@@ -14,7 +14,7 @@ Universal static pure-Go suite (`eggs`, `chef`, `wizard` — `{{APP_VERSION}}`) 
 
 ### Quick Installation (`fresh-eggs.sh`)
 
-The easiest way to install or upgrade to the latest release (supports `amd64`, `arm64`, and `riscv64`, with SHA-256 verification):
+The easiest way to install or upgrade to the latest release (supports `amd64`, `arm64`, `riscv64`, and `loong64`, with SHA-256 verification):
 
 ```bash
 curl -fsSL https://github.com/pieroproietti/penguins-eggs/releases/latest/download/fresh-eggs.sh -o fresh-eggs.sh

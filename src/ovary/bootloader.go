@@ -152,7 +152,7 @@ func StageBootloaders(p BootMenuParams) (*StagedBootloaders, error) {
 		res.Isohdpfx = isohdpfxSrc
 	}
 
-	// 2. UEFI (x86_64, arm64, riscv64)
+	// 2. UEFI (x86_64, arm64, riscv64, loongarch64)
 	efiMap := []struct {
 		destName          string
 		bundledCandidate  string
@@ -191,6 +191,17 @@ func StageBootloaders(p BootMenuParams) (*StagedBootloaders, error) {
 				"/usr/lib/grub/riscv64-efi-signed/grubriscv64.efi.signed",
 			},
 			grubFormat: "riscv64-efi",
+		},
+		{
+			destName:         "BOOTLOONGARCH64.EFI",
+			bundledCandidate: joinIfBase(bootDir, "grub/loongarch64-efi/monolithic/grubloongarch64.efi"),
+			fallbackMonoliths: []string{
+				"/usr/lib/grub/loongarch64-efi/monolithic/gcdloongarch64.efi",
+				"/usr/lib/grub/loongarch64-efi-signed/gcdloongarch64.efi.signed",
+				"/usr/lib/grub/loongarch64-efi/monolithic/grubloongarch64.efi",
+				"/usr/lib/grub/loongarch64-efi-signed/grubloongarch64.efi.signed",
+			},
+			grubFormat: "loongarch64-efi",
 		},
 	}
 

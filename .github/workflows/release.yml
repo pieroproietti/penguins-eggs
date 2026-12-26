@@ -86,7 +86,7 @@ jobs:
           CGO_ENABLED=0 go test ./src/...
           make release VERSION="${PKG_VERSION}"
 
-          for arch in amd64 arm64 riscv64; do
+          for arch in amd64 arm64 riscv64 loong64; do
             test -x "dist/eggs-setup-${PKG_VERSION}-${arch}"
           done
           test -x "dist/fresh-eggs.sh"
@@ -178,6 +178,7 @@ jobs:
             "dist/eggs-setup-${PKG_VERSION}-amd64"
             "dist/eggs-setup-${PKG_VERSION}-arm64"
             "dist/eggs-setup-${PKG_VERSION}-riscv64"
+            "dist/eggs-setup-${PKG_VERSION}-loong64"
             "dist/fresh-eggs.sh"
           )
 

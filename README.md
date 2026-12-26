@@ -55,7 +55,7 @@ In earlier generations, shipping **penguins-eggs** meant building and maintainin
 
 The pure-Go rewrite (`CGO_ENABLED=0`) removes that entire layer:
 
-1. **Universal static binaries (`glibc` and `musl`)** — `eggs`, `chef`, and `wizard` compile with no C dependencies or external runtimes. The exact same binary for a given architecture (`amd64`, `arm64`, `riscv64`) runs across Debian, Fedora, Arch, openSUSE, and Alpine Linux without recompilation or shared-library mismatches.
+1. **Universal static binaries (`glibc` and `musl`)** — `eggs`, `chef`, and `wizard` compile with no C dependencies or external runtimes. The exact same binary for a given architecture (`amd64`, `arm64`, `riscv64`, `loong64`) runs across Debian, Fedora, Arch, openSUSE, and Alpine Linux without recompilation or shared-library mismatches.
 2. **Single self-contained installer (`eggs-setup`)** — Using `go:embed`, one static binary (`eggs-setup-<version>-<arch>`) bundles the full suite (`eggs`, `chef`, `wizard`). Copy it to any Linux machine and run `sudo ./eggs-setup-<version>-<arch>` to atomically install the binaries, configure shell completions (`bash`, `zsh`, `fish`), check and offer to install host ISO prerequisites (`eggs prerequisites`, or unattended with `-y`), or uninstall/purge cleanly (`--uninstall` / `--purge`).
 3. **Host dependencies resolved at runtime** — Native `.deb` and `.rpm` packages previously existed mainly to pull in external ISO build tools (`squashfs-tools` vs. `squashfs`, `xorriso` vs. `libisoburn`, `live-boot` vs. `casper`/`archiso`/`dracut`, BIOS/UEFI bootloaders). Now `eggs` (`src/ovary/prerequisites.go`) checks on disk at runtime and, only when tools are missing, maps them to the host distro's native packages and offers to install them via the detected `PackageManager` (`[Y/n]` or `-y`).
 
@@ -63,7 +63,7 @@ The pure-Go rewrite (`CGO_ENABLED=0`) removes that entire layer:
 
 ## Installation
 
-No dedicated repositories or `.deb`, `.rpm`, AUR, or `.apk` packages are needed. A single static installer (`eggs-setup`) works on any Linux distribution (`glibc` and `musl`) for `amd64` (`x86_64`), `arm64` (`aarch64`), and `riscv64`.
+No dedicated repositories or `.deb`, `.rpm`, AUR, or `.apk` packages are needed. A single static installer (`eggs-setup`) works on any Linux distribution (`glibc` and `musl`) for `amd64` (`x86_64`), `arm64` (`aarch64`), `riscv64`, and `loong64` (`loongarch64`).
 
 ### 1. Universal Binary (`eggs-setup`)
 
@@ -211,7 +211,7 @@ Inspect the remastering plan (`--dry-run`), check prerequisites, or build a boot
 ```bash
 make                        # Build standalone static binaries ./eggs, ./chef, and ./wizard (CGO_ENABLED=0)
 make setup                  # Build self-contained static installer ./eggs-setup-<ver>-<arch> (and ./eggs-setup)
-make release                # Build dist/eggs-setup-<ver>-{amd64,arm64,riscv64} release installers
+make release                # Build dist/eggs-setup-<ver>-{amd64,arm64,riscv64,loong64} release installers
 ./eggs prerequisites
 ./eggs produce --dry-run
 sudo ./eggs produce         # Prompts [Y/n] if host packages are missing

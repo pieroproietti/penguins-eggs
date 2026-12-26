@@ -10,9 +10,10 @@ API="https://api.github.com/repos/$REPO/releases?per_page=10"
 die() { echo "fresh-eggs: $*" >&2; exit 1; }
 
 case "$(uname -m)" in
-  x86_64|amd64)  arch=amd64 ;;
-  aarch64|arm64) arch=arm64 ;;
-  riscv64)       arch=riscv64 ;;
+  x86_64|amd64)        arch=amd64 ;;
+  aarch64|arm64)       arch=arm64 ;;
+  riscv64)             arch=riscv64 ;;
+  loongarch64|loong64) arch=loong64 ;;
   *) die "unsupported architecture: $(uname -m)" ;;
 esac
 

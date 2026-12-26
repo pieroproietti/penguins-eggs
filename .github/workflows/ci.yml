@@ -34,10 +34,10 @@ jobs:
       - name: Run unit tests with race detector
         run: go test -race ./src/...
 
-      - name: Build static binaries & self-contained installers (amd64, arm64, riscv64)
+      - name: Build static binaries & self-contained installers (amd64, arm64, riscv64, loong64)
         run: |
           make release VERSION=ci
-          for arch in amd64 arm64 riscv64; do
+          for arch in amd64 arm64 riscv64 loong64; do
             for bin in eggs chef wizard; do
               test -x "dist/linux-${arch}/${bin}"
             done
