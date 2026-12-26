@@ -2,6 +2,23 @@ See AI context: https://penguins-eggs.net/llms.txt
 
 # Changelog
 
+## Release Notes: penguins-eggs v26.12.26-1850 - 2026-12-26
+
+> [!IMPORTANT]
+> **New Architecture — LoongArch64 (`loong64` / `loongarch64`) Support!** Penguins' Eggs now ships universal static `eggs-setup` installers and full Pure-UEFI / GPT live ISO production (`ovary`) and disk installation (`krill` / `calamares`) for **64-bit LoongArch (`loong64`)**, joining `amd64`, `arm64`, and `riscv64` as a first-class supported architecture.
+
+This release introduces first-class **LoongArch64 (`loong64` / `loongarch64`) Pure-UEFI** support across the entire suite and build pipeline, adds the one-step `fresh-eggs.sh` installer/updater and automated GitHub Release workflow, integrates `penguins-lab` into Furnace CI for `riscv64` and `loong64`, and refreshes the multi-arch SourceForge and Basket deployment documentation.
+
+### 🐉 New Architecture: LoongArch64 (`loong64` / `loongarch64`) Pure-UEFI Support
+* **Pure-UEFI Live ISO Production & Bootloader Staging (`src/ovary/bootloader.go`, `src/ovary/prerequisites.go`, `src/ovary/xorriso.go`, `src/sys/`)**: Added `loongarch64-efi` (`BOOTLOONGARCH64.EFI`, `grubloongarch64.efi` / `gcdloongarch64.efi` signed & monolithic fallbacks) staging, PE/EFI kernel discovery (`vmlinuz.efi-*`, `vmlinux.efi-*`), `loongarch64` live medium SquashFS paths, and cross-distro UEFI GRUB prerequisite mappings (`grub-efi-loong64-bin` with automatic `grub-efi-loongarch64-bin` dpkg detection for openKylin/Loongnix on `apt`; `grub2-efi-loongarch64` + `grub2-efi-loongarch64-modules` + `grub2-tools-extra` on `dnf`; `grub2-loongarch64-efi` on `zypper`).
+* **Unified GPT/ESP Disk Installation (`src/krill/disks.go`, `src/krill/finalizer.go`, `src/krill/calamares.go`)**: Enforced mandatory UEFI + GPT/ESP validation on `loong64`, added `loongarch64-efi` (`BOOTLOONGARCH64.EFI` / `shimloongarch64.efi`) target and removable NVRAM fallback support in Krill's bootloader finalizer, and added `/usr/lib/loongarch64-linux-gnu/qml` (alongside `riscv64-linux-gnu`) to Calamares QML module search paths.
+* **4-Arch Universal Static Installers & Export (`Makefile`, `src/sys/exec.go`, `src/cmd/export.go`)**: Added `NormalizeArch` / `IsLoong64` / `LinuxUnameArch` (`loong64` <-> `loongarch64`), updated `eggs export` package resolution, and expanded `make release` and CI builds to ship `eggs-setup-<version>-{amd64,arm64,riscv64,loong64}`.
+
+### 🚀 Automated Release Pipeline, `fresh-eggs.sh` & Multi-Arch Docs
+* **`fresh-eggs.sh` & Automated GitHub Releases (`fresh-eggs.sh`, `.github/workflows/release.yml`, `.github/RELEASE_TEMPLATE.md`)**: Added `fresh-eggs.sh` to auto-detect host architecture (`amd64`, `arm64`, `riscv64`, `loong64`), verify GitHub Release SHA-256 asset digests, and install or upgrade `penguins-eggs` in one command, paired with an automated tag-driven GitHub Release workflow and structured release template.
+* **`penguins-lab` Furnace CI Integration (`.github/workflows/furnace.yml`, `.github/workflows/furnace-all.yml`, `.github/workflows/ci.yml`)**: Integrated `penguins-lab` remote QEMU builders (`riscv64` and `loong64`) with explicit SSH connection/command timeouts and expanded the unified `furnace-all` matrix to 14 targets (`debian-loong64` alongside `debian-arm64`, `debian-riscv64`, and 11 `amd64` distributions).
+* **SourceForge & Basket Multi-Arch Deployment Docs (`DOCS/deploy/`)**: Rewrote the SourceForge and Basket `README` pages for multi-arch `eggs-setup` installers and `naked` / `colibri` live ISO catalogs.
+
 ## Release Notes: penguins-eggs v26.12.23-1952 - 2026-12-23
 
 This release preserves Snap packages by default in produced live ISOs (critical for Ubuntu and Snap-enabled distributions) and unifies the 13-target multi-arch Proxmox Furnace CI pipeline (`amd64`, `arm64`, `riscv64`) into a single streamlined workflow job and matrix.
