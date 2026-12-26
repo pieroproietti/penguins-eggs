@@ -26,6 +26,7 @@ func CheckPrerequisites(rootDir string, goarch string) (*PrerequisitesPlan, erro
 	if rootDir == "" {
 		rootDir = "/"
 	}
+	goarch = sys.NormalizeArch(goarch)
 
 	pkgMgr, err := detect.DetectPackageManager(rootDir, detect.DefaultPackageManagers())
 	if err != nil {
@@ -90,7 +91,7 @@ func CheckPrerequisites(rootDir string, goarch string) (*PrerequisitesPlan, erro
 	// 3. UEFI and BIOS bootloaders (required only if neither penguins-bootloaders nor native host files are present)
 	if !hasBundledBootloaders(rootDir) {
 		if !hasUsableUEFI(rootDir, goarch) {
-			addPkg(missingUEFIPackages(pkgMgr.Name(), goarch)...)
+			addPkg(missingUEFIPackages(rootDir, pkgMgr.Name(), goarch)...)
 		}
 		if (goarch == "amd64" || goarch == "386") && !hasUsableBIOS(rootDir) {
 			addPkg(missingBIOSPackages(pkgMgr.Name())...)
@@ -98,7 +99,7 @@ func CheckPrerequisites(rootDir string, goarch string) (*PrerequisitesPlan, erro
 	}
 	// On Debian/Ubuntu/Devuan families, grub-efi-*-bin + grub-common provide modules and grub-mkstandalone
 	// for ISO staging, whereas /usr/sbin/grub-install and update-grub (needed by krill on disk installation)
-	// live in grub2-common (which may be absent on minimal/cloud arm64 and riscv64 images).
+	// live in grub2-common (which may be absent on minimal/cloud arm64, riscv64, and loong64 images).
 	if pkgMgr.Name() == "apt" && !hasSystemBinary(rootDir, "grub-install") {
 		addPkg("grub2-common")
 	}
@@ -332,7 +333,8 @@ func missingInitramfsPackages(rootDir, pkgMgrName string) []string {
 	return nil
 }
 
-func missingUEFIPackages(pkgMgrName, goarch string) []string {
+func missingUEFIPackages(rootDir, pkgMgrName, goarch string) []string {
+	goarch = sys.NormalizeArch(goarch)
 	switch pkgMgrName {
 	case "apt":
 		switch goarch {
@@ -342,6 +344,8 @@ func missingUEFIPackages(pkgMgrName, goarch string) []string {
 			return []string{"grub-efi-arm64-bin", "grub-common", "grub2-common"}
 		case "riscv64":
 			return []string{"grub-efi-riscv64-bin", "grub-common", "grub2-common"}
+		case "loong64":
+			return []string{detectAptLoongGrubPkg(rootDir), "grub-common", "grub2-common"}
 		}
 	case "pacman":
 		return []string{"grub"}
@@ -351,6 +355,8 @@ func missingUEFIPackages(pkgMgrName, goarch string) []string {
 			return []string{"grub2-efi-aa64", "grub2-efi-aa64-modules", "grub2-tools-extra"}
 		case "riscv64":
 			return []string{"grub2-efi-riscv64", "grub2-efi-riscv64-modules", "grub2-tools-extra"}
+		case "loong64":
+			return []string{"grub2-efi-loongarch64", "grub2-efi-loongarch64-modules", "grub2-tools-extra"}
 		default:
 			return []string{"grub2-efi-x64", "grub2-efi-x64-modules", "grub2-tools-extra"}
 		}
@@ -360,6 +366,8 @@ func missingUEFIPackages(pkgMgrName, goarch string) []string {
 			return []string{"grub2-arm64-efi"}
 		case "riscv64":
 			return []string{"grub2-riscv64-efi"}
+		case "loong64":
+			return []string{"grub2-loongarch64-efi"}
 		default:
 			return []string{"grub2-x86_64-efi"}
 		}
@@ -367,6 +375,49 @@ func missingUEFIPackages(pkgMgrName, goarch string) []string {
 		return []string{"grub", "grub-efi", "efibootmgr"}
 	}
 	return nil
+}
+
+// detectAptLoongGrubPkg resolves the Debian/openKylin/Loongnix GRUB EFI binary package name
+// on LoongArch64, defaulting to Debian's canonical "grub-efi-loong64-bin" while honoring
+// legacy "loongarch64" dpkg architectures ("grub-efi-loongarch64-bin") when configured in dpkg.
+func detectAptLoongGrubPkg(rootDir string) string {
+	if rootDir == "" {
+		rootDir = "/"
+	}
+	if raw, err := os.ReadFile(filepath.Join(rootDir, "var/lib/dpkg/arch")); err == nil {
+		hasLoong64 := false
+		hasLoongArch64 := false
+		for _, ln := range strings.Split(string(raw), "\n") {
+			switch strings.TrimSpace(ln) {
+			case "loong64":
+				hasLoong64 = true
+			case "loongarch64":
+				hasLoongArch64 = true
+			}
+		}
+		if hasLoongArch64 && !hasLoong64 {
+			return "grub-efi-loongarch64-bin"
+		}
+		if hasLoong64 {
+			return "grub-efi-loong64-bin"
+		}
+	}
+	if f, err := os.Open(filepath.Join(rootDir, "var/lib/dpkg/status")); err == nil {
+		defer f.Close()
+		scanner := bufio.NewScanner(f)
+		for i := 0; i < 400 && scanner.Scan(); i++ {
+			ln := strings.TrimSpace(scanner.Text())
+			if strings.HasPrefix(ln, "Architecture:") {
+				switch strings.TrimSpace(strings.TrimPrefix(ln, "Architecture:")) {
+				case "loongarch64":
+					return "grub-efi-loongarch64-bin"
+				case "loong64":
+					return "grub-efi-loong64-bin"
+				}
+			}
+		}
+	}
+	return "grub-efi-loong64-bin"
 }
 
 func missingBIOSPackages(pkgMgrName string) []string {
@@ -409,11 +460,13 @@ func hasUsableBIOS(rootDir string) bool {
 
 func hasUsableUEFI(rootDir, goarch string) bool {
 	grubFormat := "x86_64-efi"
-	switch goarch {
+	switch sys.NormalizeArch(goarch) {
 	case "arm64":
 		grubFormat = "arm64-efi"
 	case "riscv64":
 		grubFormat = "riscv64-efi"
+	case "loong64":
+		grubFormat = "loongarch64-efi"
 	}
 
 	hasModules := dirExists(filepath.Join(rootDir, "usr/lib/grub", grubFormat)) ||
@@ -430,6 +483,10 @@ func hasUsableUEFI(rootDir, goarch string) bool {
 		filepath.Join(rootDir, "usr/lib/grub", grubFormat, "monolithic/grubaa64.efi"),
 		filepath.Join(rootDir, "usr/lib/grub", grubFormat, "monolithic/gcdriscv64.efi"),
 		filepath.Join(rootDir, "usr/lib/grub", grubFormat, "monolithic/grubriscv64.efi"),
+		filepath.Join(rootDir, "usr/lib/grub", grubFormat, "monolithic/gcdloongarch64.efi"),
+		filepath.Join(rootDir, "usr/lib/grub", grubFormat, "monolithic/grubloongarch64.efi"),
+		filepath.Join(rootDir, "usr/lib/grub", grubFormat+"-signed", "gcdloongarch64.efi.signed"),
+		filepath.Join(rootDir, "usr/lib/grub", grubFormat+"-signed", "grubloongarch64.efi.signed"),
 	}
 	for _, c := range monolithicCandidates {
 		if fileExistsIn(c) {

@@ -2,7 +2,7 @@ BUILD_TIME  := $(shell date +%y.%m.%d-%H%M)
 VERSION     ?= $(BUILD_TIME)
 PKG_VERSION := $(patsubst v%,%,$(patsubst setup-%,%,$(VERSION)))
 APP_VERSION := $(if $(filter devel,$(PKG_VERSION)),devel,v$(PKG_VERSION))
-ARCHS       := amd64 arm64 riscv64
+ARCHS       := amd64 arm64 riscv64 loong64
 HOST_ARCH   := $(shell go env GOARCH)
 TARGET_ARCH ?= $(HOST_ARCH)
 DIST_DIR    ?= dist
@@ -73,7 +73,7 @@ release: $(LINUX_TARGETS)
 		rm -f $(PAYLOAD_DIR)/eggs $(PAYLOAD_DIR)/chef $(PAYLOAD_DIR)/wizard; \
 	done; \
 	install -m 0755 fresh-eggs.sh $(DIST_DIR)/fresh-eggs.sh; \
-	echo "==> Release assets ready in $(DIST_DIR)/eggs-setup-$(PKG_VERSION)-{amd64,arm64,riscv64} and $(DIST_DIR)/fresh-eggs.sh ($(APP_VERSION))"
+	echo "==> Release assets ready in $(DIST_DIR)/eggs-setup-$(PKG_VERSION)-{amd64,arm64,riscv64,loong64} and $(DIST_DIR)/fresh-eggs.sh ($(APP_VERSION))"
 
 test:
 	CGO_ENABLED=0 go test ./...

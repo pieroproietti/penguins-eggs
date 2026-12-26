@@ -424,12 +424,18 @@ func listTargetKernelModules(targetRoot string) []string {
 }
 
 func currentEFIArchSpec() efiArchSpec {
-	switch runtime.GOARCH {
-	case "arm64":
+	return efiArchSpecFor(runtime.GOARCH)
+}
+
+func efiArchSpecFor(goarch string) efiArchSpec {
+	switch goarch {
+	case "arm64", "aarch64":
 		return efiArchSpec{"arm64-efi", "grubaa64.efi", "BOOTAA64.EFI", "shimaa64.efi"}
 	case "riscv64":
 		return efiArchSpec{"riscv64-efi", "grubriscv64.efi", "BOOTRISCV64.EFI", "shimriscv64.efi"}
-	case "386":
+	case "loong64", "loongarch64":
+		return efiArchSpec{"loongarch64-efi", "grubloongarch64.efi", "BOOTLOONGARCH64.EFI", "shimloongarch64.efi"}
+	case "386", "i386", "i686":
 		return efiArchSpec{"i386-efi", "grubia32.efi", "BOOTIA32.EFI", "shimia32.efi"}
 	default:
 		return efiArchSpec{"x86_64-efi", "grubx64.efi", "BOOTX64.EFI", "shimx64.efi"}
