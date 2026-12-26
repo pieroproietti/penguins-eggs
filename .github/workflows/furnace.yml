@@ -22,6 +22,7 @@ on:
           - ubuntu-amd64
           - debian-arm64
           - debian-riscv64
+          - debian-loong64
       pkg_source:
         description: 'Package source for eggs-setup'
         required: true
@@ -55,6 +56,7 @@ jobs:
   bake:
     name: "🏭 Build ISO on ${{ inputs.os }}"
     runs-on: self-hosted
+    timeout-minutes: 180
     concurrency:
       group: proxmox-furnace-${{ inputs.os }}
       cancel-in-progress: false
@@ -90,56 +92,107 @@ jobs:
           fi
 
           VMID=""
-          case "$TARGET_OS" in
-            debian-riscv64)
+          LAB_ARCH=""
+          LAB_PORT=""
+          DEFAULT_ARCH=""
+          case "${INPUT_ARCH:-}" in
+            riscv64)
               DEFAULT_ARCH="riscv64"
+              LAB_ARCH="riscv64"
+              LAB_PORT="2264"
               ;;
-            debian-arm64)
-              DEFAULT_ARCH="arm64"
-              if [ -n "$INPUT_VMID" ] && [ "$INPUT_VMID" != "0" ]; then
-                VMID="$INPUT_VMID"
-              else
-                VMID=$(SSHPASS="$PROXMOX_PASSWD" sshpass -e ssh -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER}@${PVE_HOST}" '
-                  export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
-                  DETECTED=$(qm list | awk "\$1 >= 300 && \$1 <= 320 && tolower(\$2) ~ /(arm64|aarch64)/ {print \$1; exit}")
-                  if [ -n "$DETECTED" ]; then
-                    echo "$DETECTED"
-                  else
-                    echo "320"
-                  fi
-                ')
-              fi
-              echo "🎯 Target Proxmox VMID for debian-arm64: ${VMID}"
+            loong64|loongarch64)
+              DEFAULT_ARCH="loong64"
+              LAB_ARCH="loongarch64"
+              LAB_PORT="2266"
               ;;
-            *)
-              DEFAULT_ARCH="amd64"
-              if [ -n "$INPUT_VMID" ] && [ "$INPUT_VMID" != "0" ]; then
-                VMID="$INPUT_VMID"
-              else
-                case "$TARGET_OS" in
-                  alpine-amd64)    VMID=301 ;;
-                  arch-amd64)      VMID=302 ;;
-                  debian-amd64)    VMID=303 ;;
-                  deepin-amd64)    VMID=304 ;;
-                  devuan-amd64)    VMID=305 ;;
-                  fedora-amd64)    VMID=306 ;;
-                  manjaro-amd64)   VMID=307 ;;
-                  openeuler-amd64) VMID=308 ;;
-                  openkylin-amd64) VMID=309 ;;
-                  opensuse-amd64)  VMID=310 ;;
-                  ubuntu-amd64)    VMID=311 ;;
-                  *)
-                    echo "❌ Unrecognized distro '${TARGET_OS}' and no vmid specified!" >&2
-                    exit 1
-                    ;;
-                esac
-              fi
+          esac
+
+          if [ -z "$LAB_ARCH" ]; then
+            case "$TARGET_OS" in
+              debian-riscv64|*-riscv64)
+                DEFAULT_ARCH="riscv64"
+                LAB_ARCH="riscv64"
+                LAB_PORT="2264"
+                ;;
+              debian-loong64|debian-loongarch64|*-loong64|*-loongarch64)
+                DEFAULT_ARCH="loong64"
+                LAB_ARCH="loongarch64"
+                LAB_PORT="2266"
+                ;;
+              debian-arm64)
+                DEFAULT_ARCH="arm64"
+                if [ -n "$INPUT_VMID" ] && [ "$INPUT_VMID" != "0" ]; then
+                  VMID="$INPUT_VMID"
+                else
+                  VMID=$(SSHPASS="$PROXMOX_PASSWD" sshpass -e ssh -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER}@${PVE_HOST}" '
+                    export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+                    DETECTED=$(qm list | awk "\$1 >= 300 && \$1 <= 320 && tolower(\$2) ~ /(arm64|aarch64)/ {print \$1; exit}")
+                    if [ -n "$DETECTED" ]; then
+                      echo "$DETECTED"
+                    else
+                      echo "320"
+                    fi
+                  ')
+                fi
+                echo "🎯 Target Proxmox VMID for debian-arm64: ${VMID}"
+                ;;
+              *)
+                DEFAULT_ARCH="amd64"
+                if [ -n "$INPUT_VMID" ] && [ "$INPUT_VMID" != "0" ]; then
+                  VMID="$INPUT_VMID"
+                else
+                  case "$TARGET_OS" in
+                    alpine-amd64)    VMID=301 ;;
+                    arch-amd64)      VMID=302 ;;
+                    debian-amd64)    VMID=303 ;;
+                    deepin-amd64)    VMID=304 ;;
+                    devuan-amd64)    VMID=305 ;;
+                    fedora-amd64)    VMID=306 ;;
+                    manjaro-amd64)   VMID=307 ;;
+                    openeuler-amd64) VMID=308 ;;
+                    openkylin-amd64) VMID=309 ;;
+                    opensuse-amd64)  VMID=310 ;;
+                    ubuntu-amd64)    VMID=311 ;;
+                    *)
+                      echo "❌ Unrecognized distro '${TARGET_OS}' and no vmid specified!" >&2
+                      exit 1
+                      ;;
+                  esac
+                fi
+                ;;
+            esac
+          fi
+
+          RESOLVED_ARCH="${INPUT_ARCH:-$DEFAULT_ARCH}"
+          case "$RESOLVED_ARCH" in
+            x86_64|amd64)
+              RESOLVED_ARCH="amd64"
+              LAB_ARCH=""
+              LAB_PORT=""
+              ;;
+            aarch64|arm64)
+              RESOLVED_ARCH="arm64"
+              LAB_ARCH=""
+              LAB_PORT=""
+              ;;
+            riscv64)
+              RESOLVED_ARCH="riscv64"
+              LAB_ARCH="riscv64"
+              LAB_PORT="${LAB_PORT:-2264}"
+              ;;
+            loongarch64|loong64)
+              RESOLVED_ARCH="loong64"
+              LAB_ARCH="loongarch64"
+              LAB_PORT="${LAB_PORT:-2266}"
               ;;
           esac
 
           echo "TARGET_OS=$TARGET_OS" >> "$GITHUB_ENV"
           echo "VMID=$VMID" >> "$GITHUB_ENV"
-          echo "TARGET_ARCH=${INPUT_ARCH:-$DEFAULT_ARCH}" >> "$GITHUB_ENV"
+          echo "TARGET_ARCH=$RESOLVED_ARCH" >> "$GITHUB_ENV"
+          echo "LAB_ARCH=$LAB_ARCH" >> "$GITHUB_ENV"
+          echo "LAB_PORT=$LAB_PORT" >> "$GITHUB_ENV"
           echo "PKG_SOURCE=${{ inputs.pkg_source || 'github' }}" >> "$GITHUB_ENV"
           echo "SUBNET=${{ inputs.subnet || '192.168.1' }}" >> "$GITHUB_ENV"
           echo "VM_USER=$VM_USER" >> "$GITHUB_ENV"
@@ -148,11 +201,12 @@ jobs:
           echo "PVE_PASS=$PROXMOX_PASSWD" >> "$GITHUB_ENV"
           echo "PVE_HOST=$PVE_HOST" >> "$GITHUB_ENV"
           echo "FAB_HOST=$FAB_HOST" >> "$GITHUB_ENV"
-          echo "RISCV_PORT=2222" >> "$GITHUB_ENV"
 
       - name: 🔄 Boot VM and Wait for SSH
         env:
           TARGET_OS: ${{ env.TARGET_OS }}
+          LAB_ARCH: ${{ env.LAB_ARCH }}
+          LAB_PORT: ${{ env.LAB_PORT }}
           SSHPASS_PVE: ${{ env.PVE_PASS }}
           SSHPASS_VM: ${{ env.VM_PASS }}
           PVE_USER: ${{ env.PVE_USER }}
@@ -161,55 +215,119 @@ jobs:
           VMID: ${{ env.VMID }}
           SUBNET: ${{ env.SUBNET }}
           FAB_HOST: ${{ env.FAB_HOST }}
-          RISCV_PORT: ${{ env.RISCV_PORT }}
         run: |
           set -euo pipefail
           SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
 
-          if [ "$TARGET_OS" = "debian-riscv64" ]; then
-            echo "🚀 Starting debian-riscv64 via ~/riscv-lab/start furnace..."
-            if [ -d "$HOME/riscv-lab" ]; then
-              (cd ~/riscv-lab && ./stop >/dev/null 2>&1 || true)
-              for _ in $(seq 1 15); do pgrep -f "[q]emu-system-riscv64" >/dev/null 2>&1 || break; sleep 1; done
-              (
-                unset RUNNER_TRACKING_ID
-                cd ~/riscv-lab
-                setsid nohup ./start furnace > /tmp/riscv-ci.log 2>&1 < /dev/null &
-              ) >/dev/null 2>&1 </dev/null
-            else
-              SSHPASS="$SSHPASS_VM" sshpass -e ssh -n $SSH_OPTS "${VM_USER}@${FAB_HOST}" '
-                set -e
-                cd ~/riscv-lab
-                ./stop >/dev/null 2>&1 || true
-                for _ in $(seq 1 15); do pgrep -f "[q]emu-system-riscv64" >/dev/null 2>&1 || break; sleep 1; done
-                (setsid nohup ./start furnace > /tmp/riscv-ci.log 2>&1 < /dev/null &) >/dev/null 2>&1 </dev/null
-              '
+          if [ -n "${LAB_ARCH:-}" ]; then
+            if [ -z "${PENGUINS_LAB_DIR:-}" ]; then
+              if [ -d "$HOME/penguins-lab/archs" ] && [ -d "$HOME/penguins-lab/profiles" ]; then
+                export PENGUINS_LAB_DIR="$HOME/penguins-lab"
+              elif [ -d "$HOME/forge/penguins-lab/archs" ] && [ -d "$HOME/forge/penguins-lab/profiles" ]; then
+                export PENGUINS_LAB_DIR="$HOME/forge/penguins-lab"
+              fi
             fi
 
-            echo "⏳ Waiting for QEMU TCG RISC-V boot on ${VM_USER}@${FAB_HOST}:${RISCV_PORT} (up to 900s)..."
+            LOCAL_LAB_BIN=""
+            if command -v penguins-lab >/dev/null 2>&1; then
+              LOCAL_LAB_BIN="$(command -v penguins-lab)"
+            elif [ -x "$HOME/penguins-lab/lab" ]; then
+              LOCAL_LAB_BIN="$HOME/penguins-lab/lab"
+            elif [ -x "$HOME/forge/penguins-lab/lab" ]; then
+              LOCAL_LAB_BIN="$HOME/forge/penguins-lab/lab"
+            fi
+
+            if [ -n "$LOCAL_LAB_BIN" ]; then
+              LAB_MODE="local"
+              LAB_SSH_HOST="127.0.0.1"
+              run_lab() {
+                (
+                  unset RUNNER_TRACKING_ID
+                  timeout "${LAB_CMD_TIMEOUT:-60}" "$LOCAL_LAB_BIN" "$@"
+                ) </dev/null
+              }
+            else
+              LAB_MODE="remote"
+              LAB_SSH_HOST="$FAB_HOST"
+              run_lab() {
+                SSHPASS="$SSHPASS_VM" timeout "${LAB_CMD_TIMEOUT:-60}" \
+                  sshpass -e ssh -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 $SSH_OPTS \
+                  "${VM_USER}@${FAB_HOST}" sh -s -- "$@" << 'LABEOF'
+          set -eu
+          if [ -z "${PENGUINS_LAB_DIR:-}" ]; then
+            if [ -d "$HOME/penguins-lab/archs" ] && [ -d "$HOME/penguins-lab/profiles" ]; then
+              export PENGUINS_LAB_DIR="$HOME/penguins-lab"
+            elif [ -d "$HOME/forge/penguins-lab/archs" ] && [ -d "$HOME/forge/penguins-lab/profiles" ]; then
+              export PENGUINS_LAB_DIR="$HOME/forge/penguins-lab"
+            fi
+          fi
+          if command -v penguins-lab >/dev/null 2>&1; then
+            LAB_BIN="$(command -v penguins-lab)"
+          elif [ -x "$HOME/penguins-lab/lab" ]; then
+            LAB_BIN="$HOME/penguins-lab/lab"
+          elif [ -x "$HOME/forge/penguins-lab/lab" ]; then
+            LAB_BIN="$HOME/forge/penguins-lab/lab"
+          else
+            echo "❌ penguins-lab binary (penguins-lab or ~/penguins-lab/lab) not found on $(hostname)!" >&2
+            exit 127
+          fi
+          exec "$LAB_BIN" "$@" </dev/null
+          LABEOF
+              }
+            fi
+
+            echo "🔎 Checking penguins-lab status (${LAB_MODE}) for ${LAB_ARCH}..."
+            STATUS_PRE=$(run_lab status)
+            echo "$STATUS_PRE"
+            if ! printf '%s\n' "$STATUS_PRE" | awk -v a="$LAB_ARCH" '$1 == a {found=1; if ($2 != "pronto") exit 2} END {if (!found) exit 1}'; then
+              echo "❌ penguins-lab runtime for '${LAB_ARCH}' is missing or not ready (run './lab bootstrap ${LAB_ARCH}')!" >&2
+              exit 1
+            fi
+
+            run_lab stop "$LAB_ARCH" --timeout 15 >/dev/null 2>&1 || true
+
+            echo "🚀 Starting ${TARGET_OS} (${LAB_ARCH}/furnace) via penguins-lab..."
+            run_lab start "$LAB_ARCH" furnace -d
+
+            STATUS_POST=$(run_lab status)
+            DETECTED_PORT=$(printf '%s\n' "$STATUS_POST" | awk -v a="$LAB_ARCH" '$1 == a && $3 ~ /^[0-9]+$/ {print $3; exit}')
+            ACTIVE_PORT="${DETECTED_PORT:-${LAB_PORT:-2264}}"
+            if ! printf '%s\n' "$STATUS_POST" | awk -v a="$LAB_ARCH" '$1 == a && $0 ~ /ATTIVA/ {found=1} END {exit !found}'; then
+              echo "❌ penguins-lab failed to start ${LAB_ARCH}/furnace!" >&2
+              run_lab logs "$LAB_ARCH" -n 80 >&2 || true
+              exit 1
+            fi
+
+            BOOT_TIMEOUT=900
+            echo "⏳ Waiting for QEMU (${LAB_ARCH}) SSH on ${VM_USER}@${LAB_SSH_HOST}:${ACTIVE_PORT} (up to ${BOOT_TIMEOUT}s)..."
             START_TS=$(date +%s)
             LAST_LOG=0
-            while ! SSHPASS="$SSHPASS_VM" sshpass -e ssh -n -p "$RISCV_PORT" -o ConnectTimeout=10 $SSH_OPTS -q "${VM_USER}@${FAB_HOST}" "true" 2>/dev/null; do
-              sleep 5
-              WAITED=$(( $(date +%s) - START_TS ))
-              if [ $((WAITED - LAST_LOG)) -ge 30 ]; then
-                echo "   ... still booting QEMU TCG (${WAITED}s elapsed)"
-                LAST_LOG=$WAITED
-              fi
-              if [ "$WAITED" -ge 900 ]; then
-                echo "❌ Timed out waiting for SSH on ${VM_USER}@${FAB_HOST}:${RISCV_PORT}!" >&2
-                if [ -f /tmp/riscv-ci.log ]; then
-                  tail -n 50 /tmp/riscv-ci.log >&2 || true
-                else
-                  SSHPASS="$SSHPASS_VM" sshpass -e ssh -n $SSH_OPTS "${VM_USER}@${FAB_HOST}" 'tail -n 50 /tmp/riscv-ci.log' >&2 || true
-                fi
+            while ! SSHPASS="$SSHPASS_VM" timeout 15 sshpass -e ssh -n -p "$ACTIVE_PORT" \
+              -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 $SSH_OPTS -q \
+              "${VM_USER}@${LAB_SSH_HOST}" "true" 2>/dev/null; do
+              if ! run_lab status 2>/dev/null | awk -v a="$LAB_ARCH" '$1 == a && $0 ~ /ATTIVA/ {found=1} END {exit !found}'; then
+                echo "❌ QEMU VM for ${LAB_ARCH} exited unexpectedly while waiting for SSH!" >&2
+                run_lab logs "$LAB_ARCH" -n 80 >&2 || true
                 exit 1
               fi
+              WAITED=$(( $(date +%s) - START_TS ))
+              if [ "$WAITED" -ge "$BOOT_TIMEOUT" ]; then
+                echo "❌ Timed out after ${WAITED}s waiting for SSH on ${VM_USER}@${LAB_SSH_HOST}:${ACTIVE_PORT}!" >&2
+                run_lab logs "$LAB_ARCH" -n 80 >&2 || true
+                run_lab stop "$LAB_ARCH" --force >/dev/null 2>&1 || true
+                exit 1
+              fi
+              if [ $((WAITED - LAST_LOG)) -ge 30 ]; then
+                echo "   ... still booting ${LAB_ARCH} via penguins-lab (${WAITED}s elapsed)"
+                LAST_LOG=$WAITED
+              fi
+              sleep 5
             done
             WAITED=$(( $(date +%s) - START_TS ))
-            echo "✅ SSH ready on ${VM_USER}@${FAB_HOST}:${RISCV_PORT} after ${WAITED}s!"
-            echo "SSH_HOST=$FAB_HOST" >> "$GITHUB_ENV"
-            echo "SSH_PORT=$RISCV_PORT" >> "$GITHUB_ENV"
+            echo "✅ SSH ready on ${TARGET_OS} (${VM_USER}@${LAB_SSH_HOST}:${ACTIVE_PORT}) after ${WAITED}s!"
+            echo "SSH_HOST=$LAB_SSH_HOST" >> "$GITHUB_ENV"
+            echo "SSH_PORT=$ACTIVE_PORT" >> "$GITHUB_ENV"
+            echo "LAB_MODE=$LAB_MODE" >> "$GITHUB_ENV"
           else
             if [ "$TARGET_OS" = "debian-arm64" ]; then
               DETECT_TRIES=180
@@ -292,6 +410,8 @@ jobs:
       - name: 📦 Upgrade Packages, Install eggs-setup, and Reboot (${{ inputs.os }})
         env:
           TARGET_OS: ${{ env.TARGET_OS }}
+          LAB_ARCH: ${{ env.LAB_ARCH }}
+          LAB_MODE: ${{ env.LAB_MODE }}
           SSHPASS: ${{ env.VM_PASS }}
           VM_PASS: ${{ env.VM_PASS }}
           VM_USER: ${{ env.VM_USER }}
@@ -306,9 +426,14 @@ jobs:
         run: |
           set -euo pipefail
           SSH_OPTS="-p ${SSH_PORT} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+          if [ -n "${LAB_ARCH:-}" ]; then
+            SSH_OPTS="${SSH_OPTS} -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=10"
+          fi
 
           PRE_BOOT_ID=""
-          if [ "$TARGET_OS" = "debian-arm64" ] || [ "$TARGET_OS" = "debian-riscv64" ]; then
+          if [ -n "${LAB_ARCH:-}" ]; then
+            PRE_BOOT_ID=$(timeout 30 sshpass -e ssh -n $SSH_OPTS "${VM_USER}@${SSH_HOST}" "cat /proc/sys/kernel/random/boot_id")
+          elif [ "$TARGET_OS" = "debian-arm64" ]; then
             PRE_BOOT_ID=$(sshpass -e ssh $SSH_OPTS "${VM_USER}@${SSH_HOST}" "cat /proc/sys/kernel/random/boot_id")
           fi
 
@@ -463,87 +588,139 @@ jobs:
           EOF
 
           echo "🔄 Rebooting ${TARGET_OS} VM..."
-          sshpass -e ssh $SSH_OPTS "${VM_USER}@${SSH_HOST}" \
-            "printf '%s\n' '$VM_PASS' | sudo -S reboot" || true
+          if [ -n "${LAB_ARCH:-}" ]; then
+            timeout 30 sshpass -e ssh $SSH_OPTS "${VM_USER}@${SSH_HOST}" \
+              "printf '%s\n' '$VM_PASS' | sudo -S reboot" || true
+          else
+            sshpass -e ssh $SSH_OPTS "${VM_USER}@${SSH_HOST}" \
+              "printf '%s\n' '$VM_PASS' | sudo -S reboot" || true
+          fi
 
-          case "$TARGET_OS" in
-            debian-riscv64)
-              sleep 20
-              START_TS=$(date +%s)
-              LAST_LOG=0
-              RESTARTED_ONCE=0
-              while true; do
-                POST_BOOT_ID=$(sshpass -e ssh -n -o ConnectTimeout=10 $SSH_OPTS "${VM_USER}@${SSH_HOST}" "cat /proc/sys/kernel/random/boot_id" 2>/dev/null || true)
-                if [ -n "$POST_BOOT_ID" ] && [ "$POST_BOOT_ID" != "$PRE_BOOT_ID" ]; then
-                  break
+          if [ -n "${LAB_ARCH:-}" ]; then
+            BASE_SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+            if [ -z "${PENGUINS_LAB_DIR:-}" ]; then
+              if [ -d "$HOME/penguins-lab/archs" ] && [ -d "$HOME/penguins-lab/profiles" ]; then
+                export PENGUINS_LAB_DIR="$HOME/penguins-lab"
+              elif [ -d "$HOME/forge/penguins-lab/archs" ] && [ -d "$HOME/forge/penguins-lab/profiles" ]; then
+                export PENGUINS_LAB_DIR="$HOME/forge/penguins-lab"
+              fi
+            fi
+
+            LOCAL_LAB_BIN=""
+            if [ "${LAB_MODE:-}" != "remote" ]; then
+              if command -v penguins-lab >/dev/null 2>&1; then
+                LOCAL_LAB_BIN="$(command -v penguins-lab)"
+              elif [ -x "$HOME/penguins-lab/lab" ]; then
+                LOCAL_LAB_BIN="$HOME/penguins-lab/lab"
+              elif [ -x "$HOME/forge/penguins-lab/lab" ]; then
+                LOCAL_LAB_BIN="$HOME/forge/penguins-lab/lab"
+              fi
+            fi
+
+            if [ -n "$LOCAL_LAB_BIN" ]; then
+              run_lab() {
+                (
+                  unset RUNNER_TRACKING_ID
+                  timeout "${LAB_CMD_TIMEOUT:-60}" "$LOCAL_LAB_BIN" "$@"
+                ) </dev/null
+              }
+            else
+              run_lab() {
+                SSHPASS="$VM_PASS" timeout "${LAB_CMD_TIMEOUT:-60}" \
+                  sshpass -e ssh -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 $BASE_SSH_OPTS \
+                  "${VM_USER}@${FAB_HOST}" sh -s -- "$@" << 'LABEOF'
+          set -eu
+          if [ -z "${PENGUINS_LAB_DIR:-}" ]; then
+            if [ -d "$HOME/penguins-lab/archs" ] && [ -d "$HOME/penguins-lab/profiles" ]; then
+              export PENGUINS_LAB_DIR="$HOME/penguins-lab"
+            elif [ -d "$HOME/forge/penguins-lab/archs" ] && [ -d "$HOME/forge/penguins-lab/profiles" ]; then
+              export PENGUINS_LAB_DIR="$HOME/forge/penguins-lab"
+            fi
+          fi
+          if command -v penguins-lab >/dev/null 2>&1; then
+            LAB_BIN="$(command -v penguins-lab)"
+          elif [ -x "$HOME/penguins-lab/lab" ]; then
+            LAB_BIN="$HOME/penguins-lab/lab"
+          elif [ -x "$HOME/forge/penguins-lab/lab" ]; then
+            LAB_BIN="$HOME/forge/penguins-lab/lab"
+          else
+            exit 127
+          fi
+          exec "$LAB_BIN" "$@" </dev/null
+          LABEOF
+              }
+            fi
+
+            REBOOT_TIMEOUT=900
+            sleep 20
+            START_TS=$(date +%s)
+            LAST_LOG=0
+            RESTARTED_ONCE=0
+            while true; do
+              POST_BOOT_ID=$(timeout 15 sshpass -e ssh -n -p "${SSH_PORT}" \
+                -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 $BASE_SSH_OPTS \
+                "${VM_USER}@${SSH_HOST}" "cat /proc/sys/kernel/random/boot_id" 2>/dev/null || true)
+              if [ -n "$POST_BOOT_ID" ] && [ "$POST_BOOT_ID" != "$PRE_BOOT_ID" ]; then
+                break
+              fi
+              WAITED=$(( $(date +%s) - START_TS ))
+              # Relaunch once if guest reset caused QEMU to exit
+              if [ "$RESTARTED_ONCE" -eq 0 ] && [ "$WAITED" -ge 30 ]; then
+                if ! run_lab status 2>/dev/null | awk -v a="$LAB_ARCH" '$1 == a && $0 ~ /ATTIVA/ {found=1} END {exit !found}'; then
+                  echo "🔄 QEMU exited on reboot; relaunching ${LAB_ARCH}/furnace via penguins-lab..."
+                  run_lab start "$LAB_ARCH" furnace -d
+                  RESTARTED_ONCE=1
                 fi
-                WAITED=$(( $(date +%s) - START_TS ))
-                # Handle QEMU scripts configured with -no-reboot (where guest reboot exits QEMU cleanly)
-                if [ "$RESTARTED_ONCE" -eq 0 ] && [ "$WAITED" -ge 30 ]; then
-                  if [ -d "$HOME/riscv-lab" ]; then
-                    if ! pgrep -f "[q]emu-system-riscv64" >/dev/null 2>&1; then
-                      echo "🔄 QEMU exited on reboot (-no-reboot); relaunching ~/riscv-lab/start furnace..."
-                      (
-                        unset RUNNER_TRACKING_ID
-                        cd ~/riscv-lab
-                        setsid nohup ./start furnace >> /tmp/riscv-ci.log 2>&1 < /dev/null &
-                      ) >/dev/null 2>&1 </dev/null
-                      RESTARTED_ONCE=1
-                    fi
-                  else
-                    if ! sshpass -e ssh -n -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "${VM_USER}@${FAB_HOST}" 'pgrep -f "[q]emu-system-riscv64" >/dev/null 2>&1'; then
-                      echo "🔄 QEMU exited on reboot (-no-reboot); relaunching ~/riscv-lab/start furnace on ${FAB_HOST}..."
-                      sshpass -e ssh -n -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "${VM_USER}@${FAB_HOST}" \
-                        'cd ~/riscv-lab && (setsid nohup ./start furnace >> /tmp/riscv-ci.log 2>&1 < /dev/null &) >/dev/null 2>&1 </dev/null'
-                      RESTARTED_ONCE=1
-                    fi
+              fi
+              if [ "$WAITED" -ge "$REBOOT_TIMEOUT" ]; then
+                echo "❌ Timed out after ${WAITED}s waiting for post-reboot SSH on ${VM_USER}@${SSH_HOST}:${SSH_PORT}!" >&2
+                run_lab logs "$LAB_ARCH" -n 80 >&2 || true
+                run_lab stop "$LAB_ARCH" --force >/dev/null 2>&1 || true
+                exit 1
+              fi
+              if [ $((WAITED - LAST_LOG)) -ge 30 ]; then
+                echo "   ... waiting for ${LAB_ARCH} post-reboot via penguins-lab (${WAITED}s elapsed)"
+                LAST_LOG=$WAITED
+              fi
+              sleep 5
+            done
+          else
+            case "$TARGET_OS" in
+              debian-arm64)
+                sleep 15
+                WAITED=0
+                while true; do
+                  POST_BOOT_ID=$(sshpass -e ssh -o ConnectTimeout=5 $SSH_OPTS "${VM_USER}@${SSH_HOST}" "cat /proc/sys/kernel/random/boot_id" 2>/dev/null || true)
+                  if [ -n "$POST_BOOT_ID" ] && [ "$POST_BOOT_ID" != "$PRE_BOOT_ID" ]; then
+                    break
                   fi
-                fi
-                sleep 5
-                WAITED=$(( $(date +%s) - START_TS ))
-                if [ $((WAITED - LAST_LOG)) -ge 30 ]; then
-                  echo "   ... waiting for QEMU TCG post-reboot (${WAITED}s elapsed)"
-                  LAST_LOG=$WAITED
-                fi
-                if [ "$WAITED" -ge 900 ]; then
-                  echo "❌ Timed out waiting for post-reboot SSH on ${VM_USER}@${SSH_HOST}:${SSH_PORT}!" >&2
-                  exit 1
-                fi
-              done
-              ;;
-            debian-arm64)
-              sleep 15
-              WAITED=0
-              while true; do
-                POST_BOOT_ID=$(sshpass -e ssh -o ConnectTimeout=5 $SSH_OPTS "${VM_USER}@${SSH_HOST}" "cat /proc/sys/kernel/random/boot_id" 2>/dev/null || true)
-                if [ -n "$POST_BOOT_ID" ] && [ "$POST_BOOT_ID" != "$PRE_BOOT_ID" ]; then
-                  break
-                fi
-                sleep 5
-                WAITED=$((WAITED + 5))
-                if [ "$WAITED" -ge 600 ]; then
-                  echo "❌ Timed out waiting for post-reboot SSH on ${SSH_HOST}!" >&2
-                  exit 1
-                fi
-              done
-              ;;
-            *)
-              sleep 10
-              WAITED=0
-              while ! sshpass -e ssh -o ConnectTimeout=2 $SSH_OPTS -q "${VM_USER}@${SSH_HOST}" exit; do
-                sleep 2
-                WAITED=$((WAITED + 2))
-                if [ "$WAITED" -ge 300 ]; then
-                  echo "❌ Timed out waiting for post-reboot SSH on ${SSH_HOST}!" >&2
-                  exit 1
-                fi
-              done
-              ;;
-          esac
+                  sleep 5
+                  WAITED=$((WAITED + 5))
+                  if [ "$WAITED" -ge 600 ]; then
+                    echo "❌ Timed out waiting for post-reboot SSH on ${SSH_HOST}!" >&2
+                    exit 1
+                  fi
+                done
+                ;;
+              *)
+                sleep 10
+                WAITED=0
+                while ! sshpass -e ssh -o ConnectTimeout=2 $SSH_OPTS -q "${VM_USER}@${SSH_HOST}" exit; do
+                  sleep 2
+                  WAITED=$((WAITED + 2))
+                  if [ "$WAITED" -ge 300 ]; then
+                    echo "❌ Timed out waiting for post-reboot SSH on ${SSH_HOST}!" >&2
+                    exit 1
+                  fi
+                done
+                ;;
+            esac
+          fi
           echo "✅ ${TARGET_OS} VM rebooted and ready!"
 
       - name: 💿 Destroy, Clean, Produce, and Export ISO
         env:
+          LAB_ARCH: ${{ env.LAB_ARCH }}
           SSHPASS: ${{ env.VM_PASS }}
           VM_PASS: ${{ env.VM_PASS }}
           VM_USER: ${{ env.VM_USER }}
@@ -551,7 +728,11 @@ jobs:
           SSH_PORT: ${{ env.SSH_PORT }}
           PVE_PASS: ${{ env.PVE_PASS }}
         run: |
+          set -euo pipefail
           SSH_OPTS="-p ${SSH_PORT} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+          if [ -n "${LAB_ARCH:-}" ]; then
+            SSH_OPTS="${SSH_OPTS} -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=10"
+          fi
           sshpass -e ssh $SSH_OPTS "${VM_USER}@${SSH_HOST}" \
             "VM_PASS='$VM_PASS' VM_USER='$VM_USER' PVE_PASS='$PVE_PASS' sh -s" << 'EOF'
           set -eu
@@ -582,6 +763,10 @@ jobs:
         if: always()
         env:
           TARGET_OS: ${{ env.TARGET_OS || inputs.os }}
+          LAB_ARCH: ${{ env.LAB_ARCH }}
+          LAB_MODE: ${{ env.LAB_MODE }}
+          SSH_HOST: ${{ env.SSH_HOST }}
+          SSH_PORT: ${{ env.SSH_PORT }}
           SSHPASS_PVE: ${{ env.PVE_PASS }}
           SSHPASS_VM: ${{ env.VM_PASS }}
           PVE_USER: ${{ env.PVE_USER }}
@@ -591,26 +776,90 @@ jobs:
           VMID: ${{ env.VMID }}
         run: |
           SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
-          case "${TARGET_OS}" in
-            debian-riscv64)
-              echo "🛑 Stopping debian-riscv64 via ~/riscv-lab/stop..."
-              if [ -d "$HOME/riscv-lab" ]; then
-                cd ~/riscv-lab && ./stop || true
+          RESOLVED_LAB_ARCH="${LAB_ARCH:-}"
+          if [ -z "$RESOLVED_LAB_ARCH" ]; then
+            case "${TARGET_OS}" in
+              debian-riscv64|*-riscv64)
+                RESOLVED_LAB_ARCH="riscv64"
+                ;;
+              debian-loong64|debian-loongarch64|*-loong64|*-loongarch64)
+                RESOLVED_LAB_ARCH="loongarch64"
+                ;;
+            esac
+          fi
+
+          if [ -n "$RESOLVED_LAB_ARCH" ]; then
+            if [ -z "${PENGUINS_LAB_DIR:-}" ]; then
+              if [ -d "$HOME/penguins-lab/archs" ] && [ -d "$HOME/penguins-lab/profiles" ]; then
+                export PENGUINS_LAB_DIR="$HOME/penguins-lab"
+              elif [ -d "$HOME/forge/penguins-lab/archs" ] && [ -d "$HOME/forge/penguins-lab/profiles" ]; then
+                export PENGUINS_LAB_DIR="$HOME/forge/penguins-lab"
+              fi
+            fi
+
+            LOCAL_LAB_BIN=""
+            if [ "${LAB_MODE:-}" != "remote" ]; then
+              if command -v penguins-lab >/dev/null 2>&1; then
+                LOCAL_LAB_BIN="$(command -v penguins-lab)"
+              elif [ -x "$HOME/penguins-lab/lab" ]; then
+                LOCAL_LAB_BIN="$HOME/penguins-lab/lab"
+              elif [ -x "$HOME/forge/penguins-lab/lab" ]; then
+                LOCAL_LAB_BIN="$HOME/forge/penguins-lab/lab"
+              fi
+            fi
+
+            run_lab_stop() {
+              if [ -n "$LOCAL_LAB_BIN" ]; then
+                timeout 45 "$LOCAL_LAB_BIN" "$@" </dev/null || true
               elif [ -n "${SSHPASS_VM:-}" ]; then
-                SSHPASS="$SSHPASS_VM" sshpass -e ssh -n $SSH_OPTS "${VM_USER:-artisan}@${FAB_HOST:-fabrica}" \
-                  'cd ~/riscv-lab && ./stop' || true
+                SSHPASS="$SSHPASS_VM" timeout 45 \
+                  sshpass -e ssh -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=2 $SSH_OPTS \
+                  "${VM_USER:-artisan}@${FAB_HOST:-fabrica}" sh -s -- "$@" << 'LABEOF' || true
+          set -eu
+          if [ -z "${PENGUINS_LAB_DIR:-}" ]; then
+            if [ -d "$HOME/penguins-lab/archs" ] && [ -d "$HOME/penguins-lab/profiles" ]; then
+              export PENGUINS_LAB_DIR="$HOME/penguins-lab"
+            elif [ -d "$HOME/forge/penguins-lab/archs" ] && [ -d "$HOME/forge/penguins-lab/profiles" ]; then
+              export PENGUINS_LAB_DIR="$HOME/forge/penguins-lab"
+            fi
+          fi
+          if command -v penguins-lab >/dev/null 2>&1; then
+            LAB_BIN="$(command -v penguins-lab)"
+          elif [ -x "$HOME/penguins-lab/lab" ]; then
+            LAB_BIN="$HOME/penguins-lab/lab"
+          elif [ -x "$HOME/forge/penguins-lab/lab" ]; then
+            LAB_BIN="$HOME/forge/penguins-lab/lab"
+          else
+            exit 0
+          fi
+          exec "$LAB_BIN" "$@" </dev/null
+          LABEOF
               fi
-              ;;
-            debian-arm64)
-              if [ -n "${VMID:-}" ] && [ -n "${SSHPASS_PVE:-}" ]; then
-                SSHPASS="$SSHPASS_PVE" sshpass -e ssh $SSH_OPTS "${PVE_USER:-root}@${PVE_HOST:-192.168.1.2}" \
-                  "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH; qm stop ${VMID} || true"
-              fi
-              ;;
-            *)
-              if [ -n "${VMID:-}" ] && [ -n "${SSHPASS_PVE:-}" ]; then
-                SSHPASS="$SSHPASS_PVE" sshpass -e ssh $SSH_OPTS "${PVE_USER:-root}@${PVE_HOST:-192.168.1.2}" \
-                  "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH; qm shutdown ${VMID} --timeout 30 || qm stop ${VMID} || true"
-              fi
-              ;;
-          esac
+            }
+
+            if [ -n "${SSH_HOST:-}" ] && [ -n "${SSH_PORT:-}" ] && [ -n "${SSHPASS_VM:-}" ]; then
+              echo "🛑 Syncing and powering off guest ${TARGET_OS} (${SSH_HOST}:${SSH_PORT})..."
+              printf '%s\n' "$SSHPASS_VM" | SSHPASS="$SSHPASS_VM" timeout 15 \
+                sshpass -e ssh -p "$SSH_PORT" -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 $SSH_OPTS \
+                "${VM_USER:-artisan}@${SSH_HOST}" "sudo -S -p '' sh -c 'sync; poweroff'" >/dev/null 2>&1 || true
+              sleep 3
+            fi
+
+            echo "🛑 Stopping ${RESOLVED_LAB_ARCH} via penguins-lab..."
+            run_lab_stop stop "$RESOLVED_LAB_ARCH" --timeout 15
+          else
+            case "${TARGET_OS}" in
+              debian-arm64)
+                if [ -n "${VMID:-}" ] && [ -n "${SSHPASS_PVE:-}" ]; then
+                  SSHPASS="$SSHPASS_PVE" sshpass -e ssh $SSH_OPTS "${PVE_USER:-root}@${PVE_HOST:-192.168.1.2}" \
+                    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH; qm stop ${VMID} || true"
+                fi
+                ;;
+              *)
+                if [ -n "${VMID:-}" ] && [ -n "${SSHPASS_PVE:-}" ]; then
+                  SSHPASS="$SSHPASS_PVE" sshpass -e ssh $SSH_OPTS "${PVE_USER:-root}@${PVE_HOST:-192.168.1.2}" \
+                    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH; qm shutdown ${VMID} --timeout 30 || qm stop ${VMID} || true"
+                fi
+                ;;
+            esac
+          fi

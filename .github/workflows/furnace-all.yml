@@ -35,6 +35,7 @@ jobs:
           - ubuntu-amd64
           - debian-arm64
           - debian-riscv64
+          - debian-loong64
     with:
       os: ${{ matrix.os }}
       subnet: '192.168.1'
