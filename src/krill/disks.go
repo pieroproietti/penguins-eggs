@@ -97,14 +97,15 @@ func IsUEFI() bool {
 	return err == nil && st.IsDir()
 }
 
-// RequiresUEFIArch returns true on non-x86 architectures (such as arm64 and riscv64)
-// where Legacy x86 BIOS does not exist and UEFI/BRS boot with an ESP is mandatory.
+// RequiresUEFIArch returns true on non-x86 architectures (such as arm64, riscv64, and loong64)
+// where Legacy x86 BIOS does not exist and UEFI boot with an ESP is mandatory.
 func RequiresUEFIArch(goarch string) bool {
-	return goarch != "amd64" && goarch != "386"
+	norm := sys.NormalizeArch(goarch)
+	return norm != "amd64" && norm != "386"
 }
 
 // SystemArchLabel returns the human-readable system architecture label for the current host
-// (e.g. "amd64", "arm64", or "riscv64/RVA23U64" when a RISC-V ISA profile is detected).
+// (e.g. "amd64", "arm64", "loong64", or "riscv64/RVA23U64" when a RISC-V ISA profile is detected).
 func SystemArchLabel() string {
 	return SystemArchLabelFor(runtime.GOARCH, "/")
 }
@@ -112,7 +113,7 @@ func SystemArchLabel() string {
 // SystemArchLabelFor formats the architecture label for goarch, enriching riscv64 with the
 // detected ISA application profile (RVA23U64/RVA22U64/RVA20U64) when available under rootDir.
 func SystemArchLabelFor(goarch, rootDir string) string {
-	goarch = strings.TrimSpace(goarch)
+	goarch = sys.NormalizeArch(goarch)
 	if goarch == "" {
 		goarch = runtime.GOARCH
 	}
@@ -143,18 +144,19 @@ func FirmwareLabelForArch(goarch string, isUEFI bool) string {
 }
 
 // ValidateFirmwareForArch checks that UEFI firmware (/sys/firmware/efi) is active on
-// architectures that cannot boot via x86 BIOS (e.g. riscv64 BRS / arm64).
+// architectures that cannot boot via x86 BIOS (e.g. riscv64 BRS, arm64, loong64).
 func ValidateFirmwareForArch(goarch string, isUEFI bool) error {
-	if isUEFI || !RequiresUEFIArch(goarch) {
+	norm := sys.NormalizeArch(goarch)
+	if isUEFI || !RequiresUEFIArch(norm) {
 		return nil
 	}
-	if goarch == "riscv64" {
+	if norm == "riscv64" {
 		return fmt.Errorf("UEFI/BRS firmware (/sys/firmware/efi) is required to install and boot on riscv64")
 	}
-	return fmt.Errorf("UEFI firmware (/sys/firmware/efi) is required to install and boot on %s", goarch)
+	return fmt.Errorf("UEFI firmware (/sys/firmware/efi) is required to install and boot on %s", norm)
 }
 
-// DefaultTableType returns "gpt" on UEFI (and non-x86 architectures such as arm64/riscv64)
+// DefaultTableType returns "gpt" on UEFI (and non-x86 architectures such as arm64/riscv64/loong64)
 // and "msdos" on x86 Legacy BIOS.
 func DefaultTableType() string {
 	if IsUEFI() || RequiresUEFIArch(runtime.GOARCH) {

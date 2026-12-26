@@ -438,6 +438,10 @@ func findVmlinuzForVersion(rootDir, kver string) (string, error) {
 		filepath.Join(rootDir, "boot", "vmlinuz-linux"),
 		filepath.Join(rootDir, "boot", "vmlinuz"),
 		filepath.Join(rootDir, "vmlinuz"),
+		filepath.Join(rootDir, "boot", "vmlinuz.efi-"+kver),
+		filepath.Join(rootDir, "boot", "vmlinux.efi-"+kver),
+		filepath.Join(rootDir, "boot", "vmlinux-"+kver),
+		filepath.Join(rootDir, "boot", "vmlinuz.efi"),
 	)
 
 	for _, c := range candidates {

@@ -369,6 +369,7 @@ func TestResolveAndExportSetupPackage(t *testing.T) {
 		"eggs-setup-26.12.12-1040-amd64",        // latest amd64 version
 		"eggs-setup-26.12.11-1040-arm64",        // previous arm64 version
 		"eggs-setup-26.12.12-1040-arm64",        // latest arm64 version
+		"eggs-setup-26.12.12-1040-loong64",      // latest loong64 version
 		"eggs-setup-26.12.12-1040-riscv64",      // latest riscv64 version
 		"eggs-setup",                            // must not duplicate binary without arch suffix
 		"eggs-setup-26.12.12-1040-amd64.sha256", // auxiliary files with extensions must be ignored
@@ -386,6 +387,7 @@ func TestResolveAndExportSetupPackage(t *testing.T) {
 	wantNames := []string{
 		"eggs-setup-26.12.12-1040-amd64",
 		"eggs-setup-26.12.12-1040-arm64",
+		"eggs-setup-26.12.12-1040-loong64",
 		"eggs-setup-26.12.12-1040-riscv64",
 	}
 	if len(allTargets) != len(wantNames) {
@@ -422,8 +424,9 @@ func TestResolveAndExportSetupPackage(t *testing.T) {
 	for _, expected := range []string{
 		"root@192.168.1.2:/eggs/eggs-setup-26.12.12-1040-amd64",
 		"root@192.168.1.2:/eggs/eggs-setup-26.12.12-1040-arm64",
+		"root@192.168.1.2:/eggs/eggs-setup-26.12.12-1040-loong64",
 		"root@192.168.1.2:/eggs/eggs-setup-26.12.12-1040-riscv64",
-		"chmod 0755 /eggs/eggs-setup-26.12.12-1040-amd64 /eggs/eggs-setup-26.12.12-1040-arm64 /eggs/eggs-setup-26.12.12-1040-riscv64",
+		"chmod 0755 /eggs/eggs-setup-26.12.12-1040-amd64 /eggs/eggs-setup-26.12.12-1040-arm64 /eggs/eggs-setup-26.12.12-1040-loong64 /eggs/eggs-setup-26.12.12-1040-riscv64",
 	} {
 		if !containsSubstring(allCalls, expected) {
 			t.Errorf("ssh/scp (--all) call log missing %q:\n%s", expected, allCalls)

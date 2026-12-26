@@ -2089,6 +2089,30 @@ func TestUnifiedGPTLayoutAndUEFIGrubRemovableFallback(t *testing.T) {
 		t.Fatalf("BOOTRISCV64.EFI not populated properly: %q (%v)", string(gotBoot), err)
 	}
 
+	// 2b. Verify loongarch64-efi spec and BOOTLOONGARCH64.EFI fallback population
+	for _, loongArg := range []string{"loong64", "loongarch64"} {
+		loongSpec := efiArchSpecFor(loongArg)
+		if loongSpec.GrubTarget != "loongarch64-efi" || loongSpec.GrubBin != "grubloongarch64.efi" || loongSpec.BootBin != "BOOTLOONGARCH64.EFI" || loongSpec.ShimBin != "shimloongarch64.efi" {
+			t.Fatalf("efiArchSpecFor(%q) = %+v, unexpected spec", loongArg, loongSpec)
+		}
+	}
+	loongESP := t.TempDir()
+	loongDebian := filepath.Join(loongESP, "EFI/debian")
+	loongBoot := filepath.Join(loongESP, "EFI/BOOT")
+	if err := os.MkdirAll(loongDebian, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(loongBoot, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(loongDebian, "grubloongarch64.efi"), []byte("LOONGARCH64-EFI-CORE"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	populateFallbackESPBoot(loongDebian, loongBoot, efiArchSpecFor("loong64"))
+	if gotLoong, err := os.ReadFile(filepath.Join(loongBoot, "BOOTLOONGARCH64.EFI")); err != nil || string(gotLoong) != "LOONGARCH64-EFI-CORE" {
+		t.Fatalf("BOOTLOONGARCH64.EFI not populated properly: %q (%v)", string(gotLoong), err)
+	}
+
 	// 3. Verify installUEFIBootloader retry chain when NVRAM registration fails upfront (e.g. QEMU RISCV_VIRT_CODE.fd without VARS):
 	//    standard call fails without writing EFI -> --no-nvram fails -> --removable --no-nvram succeeds and writes BOOT<ARCH>.EFI.
 	root := t.TempDir()
@@ -2191,6 +2215,31 @@ func TestRISCV64FirmwareAndPlanValidation(t *testing.T) {
 	if err := ValidatePlanForArch(&replaceWithESP, "riscv64", true); err != nil {
 		t.Errorf("ValidatePlanForArch(replace with ESP on riscv64) failed: %v", err)
 	}
+
+	// LoongArch64 (loong64 / loongarch64): Pure UEFI + GPT mandatory
+	for _, loongArch := range []string{"loong64", "loongarch64"} {
+		if !RequiresUEFIArch(loongArch) {
+			t.Errorf("RequiresUEFIArch(%q) = false, want true", loongArch)
+		}
+		if got := FirmwareLabelForArch(loongArch, false); got != "Non-UEFI" {
+			t.Errorf("FirmwareLabelForArch(%q, false) = %q, want Non-UEFI", loongArch, got)
+		}
+		if got := FirmwareLabelForArch(loongArch, true); got != "UEFI" {
+			t.Errorf("FirmwareLabelForArch(%q, true) = %q, want UEFI", loongArch, got)
+		}
+		if err := ValidateFirmwareForArch(loongArch, false); err == nil {
+			t.Errorf("expected UEFI error on non-UEFI %s, got nil", loongArch)
+		}
+		if err := ValidateFirmwareForArch(loongArch, true); err != nil {
+			t.Errorf("unexpected error on UEFI %s: %v", loongArch, err)
+		}
+		if err := ValidatePlanForArch(replaceNoESP, loongArch, false); err == nil {
+			t.Errorf("ValidatePlanForArch(replace without ESP on %s) must fail", loongArch)
+		}
+		if err := ValidatePlanForArch(&replaceWithESP, loongArch, true); err != nil {
+			t.Errorf("ValidatePlanForArch(replace with ESP on %s) failed: %v", loongArch, err)
+		}
+	}
 }
 
 func TestSystemArchLabelAndKrillInstallArchRendering(t *testing.T) {
@@ -2203,6 +2252,12 @@ func TestSystemArchLabelAndKrillInstallArchRendering(t *testing.T) {
 	}
 	if got := SystemArchLabelFor("riscv64", emptyRoot); got != "riscv64" {
 		t.Fatalf("SystemArchLabelFor(riscv64, emptyRoot) = %q, want riscv64", got)
+	}
+	if got := SystemArchLabelFor("loong64", emptyRoot); got != "loong64" {
+		t.Fatalf("SystemArchLabelFor(loong64, emptyRoot) = %q, want loong64", got)
+	}
+	if got := SystemArchLabelFor("loongarch64", emptyRoot); got != "loong64" {
+		t.Fatalf("SystemArchLabelFor(loongarch64, emptyRoot) = %q, want loong64", got)
 	}
 
 	riscvRoot := t.TempDir()

@@ -68,7 +68,7 @@ func BuildXorrisoArgs(opts XorrisoOptions, hasIsolinux, hasEfi bool) ([]string, 
 			)
 		}
 	} else if hasEfi {
-		// Pure UEFI (arm64, riscv64, or UEFI-only x86_64)
+		// Pure UEFI (arm64, riscv64, loong64, or UEFI-only x86_64)
 		args = append(args,
 			"-e", opts.EfiImg,
 			"-no-emul-boot",

@@ -103,14 +103,41 @@ func RunCmdOutput(rootDir string, name string, args ...string) ([]byte, error) {
 	return BuildCmd(rootDir, name, args...).Output()
 }
 
+// NormalizeArch maps Linux/uname/dpkg architecture identifiers (such as x86_64,
+// aarch64, loongarch64, i686) to canonical Go GOARCH names (amd64, arm64, loong64, 386).
+func NormalizeArch(arch string) string {
+	trimmed := strings.ToLower(strings.TrimSpace(arch))
+	switch trimmed {
+	case "x86_64", "amd64":
+		return "amd64"
+	case "aarch64", "arm64":
+		return "arm64"
+	case "riscv64":
+		return "riscv64"
+	case "loongarch64", "loong64":
+		return "loong64"
+	case "i386", "i486", "i586", "i686", "386":
+		return "386"
+	default:
+		return trimmed
+	}
+}
+
+// IsLoong64 returns true when arch identifies 64-bit LoongArch (loong64 or loongarch64).
+func IsLoong64(arch string) bool {
+	return NormalizeArch(arch) == "loong64"
+}
+
 // LinuxUnameArch converts a Go architecture (GOARCH) into the `uname -m` name
 // expected by archiso and miso runtime hooks (e.g., /arch/x86_64/airootfs.sfs).
 func LinuxUnameArch(goarch string) string {
-	switch goarch {
+	switch NormalizeArch(goarch) {
 	case "amd64":
 		return "x86_64"
 	case "arm64":
 		return "aarch64"
+	case "loong64":
+		return "loongarch64"
 	case "386":
 		return "i686"
 	default:

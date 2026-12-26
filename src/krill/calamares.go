@@ -653,6 +653,8 @@ qml-modules-search:
   - /usr/share/calamares/qml
   - /usr/lib/x86_64-linux-gnu/qml
   - /usr/lib/aarch64-linux-gnu/qml
+  - /usr/lib/riscv64-linux-gnu/qml
+  - /usr/lib/loongarch64-linux-gnu/qml
   - /usr/lib64/qt6/qml
   - /usr/lib/qt6/qml
 
