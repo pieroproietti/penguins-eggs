@@ -2935,3 +2935,129 @@ func TestBlock1HardeningAndKrillBootloaderFixes(t *testing.T) {
 		t.Fatalf("parseTimezoneSpec(Etc/UTC) = (%q, %q), want (UTC, UTC)", reg, zn)
 	}
 }
+
+func TestKrillAndFinalizerDeterministicWiredNetworking(t *testing.T) {
+	origChroot := chrootExec
+	defer func() { chrootExec = origChroot }()
+
+	var sysctlCalls []string
+	chrootExec = func(_ string, _ io.Writer, name string, args ...string) error {
+		if name == "systemctl" {
+			sysctlCalls = append(sysctlCalls, strings.Join(args, " "))
+		}
+		return nil
+	}
+
+	writeFiles := func(t *testing.T, root string, files map[string]string) {
+		t.Helper()
+		for rel, content := range files {
+			full := filepath.Join(root, rel)
+			if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(content), 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// 1. Minimal systemd target without NetworkManager (e.g. Debian naked) in DHCP mode:
+	//    stepNetwork + configureTargetSSHAndNetwork sanitize /etc/network/interfaces,
+	//    create /etc/systemd/network/20-wired.network, and enable systemd-networkd.
+	nakedTarget := t.TempDir()
+	writeFiles(t, nakedTarget, map[string]string{
+		"bin/systemctl":                              "#!/bin/sh\n",
+		"lib/systemd/systemd":                        "#!/bin/sh\n",
+		"lib/systemd/system/systemd-networkd.service": "[Unit]\n",
+		"etc/network/interfaces":                     "source /etc/network/interfaces.d/*\nauto lo\niface lo inet loopback\nallow-hotplug enp0s6\niface enp0s6 inet dhcp\n",
+		"etc/resolv.conf":                            "nameserver 1.1.1.1\n",
+	})
+
+	dhcpPlan := &InstallPlan{
+		TargetRoot: nakedTarget,
+		NetType:    "dhcp",
+		LiveMeta:   LiveMetadata{Mode: sys.ModeStandard},
+	}
+	if err := stepNetwork(&engineCtx{plan: dhcpPlan}); err != nil {
+		t.Fatalf("stepNetwork(dhcp naked): %v", err)
+	}
+	sysctlCalls = nil
+	configureTargetSSHAndNetwork(nakedTarget, false, io.Discard)
+
+	ifacesRaw, _ := os.ReadFile(filepath.Join(nakedTarget, "etc/network/interfaces"))
+	if strings.Contains(string(ifacesRaw), "enp0s6") || !strings.Contains(string(ifacesRaw), "iface lo inet loopback") {
+		t.Errorf("hardcoded enp0s6 remained in /etc/network/interfaces:\n%s", string(ifacesRaw))
+	}
+	wiredNet, err := os.ReadFile(filepath.Join(nakedTarget, "etc/systemd/network/20-wired.network"))
+	if err != nil || !strings.Contains(string(wiredNet), "Name=en* eth*") || !strings.Contains(string(wiredNet), "DHCP=yes") {
+		t.Errorf("20-wired.network missing or invalid (err=%v):\n%s", err, string(wiredNet))
+	}
+	if !slices.Contains(sysctlCalls, "enable systemd-networkd.service") {
+		t.Errorf("expected systemctl enable systemd-networkd.service, got: %v", sysctlCalls)
+	}
+	resolvRaw, _ := os.ReadFile(filepath.Join(nakedTarget, "etc/resolv.conf"))
+	if string(resolvRaw) != "nameserver 1.1.1.1\n" {
+		t.Errorf("resolv.conf was corrupted: %q", string(resolvRaw))
+	}
+
+	// 2. Ubuntu Netplan target via Calamares finalizer (`configureTargetSSHAndNetwork` alone without stepNetwork):
+	//    replaces hardcoded interface + MAC in /etc/netplan/*.yaml with generic en* / eth* DHCP match.
+	ubTarget := t.TempDir()
+	writeFiles(t, ubTarget, map[string]string{
+		"usr/bin/systemctl":                              "#!/bin/sh\n",
+		"usr/lib/systemd/systemd":                        "#!/bin/sh\n",
+		"usr/lib/systemd/system/systemd-networkd.service": "[Unit]\n",
+		"usr/lib/systemd/system/systemd-resolved.service": "[Unit]\n",
+		"etc/netplan/00-installer-config.yaml":           "network:\n  version: 2\n  ethernets:\n    ens18:\n      dhcp4: true\n      macaddress: 52:54:00:aa:bb:cc\n",
+	})
+	sysctlCalls = nil
+	configureTargetSSHAndNetwork(ubTarget, false, io.Discard)
+
+	npRaw, err := os.ReadFile(filepath.Join(ubTarget, "etc/netplan/00-installer-config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(npRaw), "ens18") || strings.Contains(string(npRaw), "macaddress") ||
+		!strings.Contains(string(npRaw), `"en*"`) || !strings.Contains(string(npRaw), `"eth*"`) {
+		t.Errorf("netplan YAML was not sanitized properly during finalizer:\n%s", string(npRaw))
+	}
+	if !slices.Contains(sysctlCalls, "enable systemd-networkd.service") || !slices.Contains(sysctlCalls, "enable systemd-resolved.service") {
+		t.Errorf("expected networkd and resolved enabled on Ubuntu Server target, got: %v", sysctlCalls)
+	}
+
+	// 3. Static IP in Krill on systemd-networkd AND ifupdown targets:
+	//    stepNetwork sanitizes old build-host interface, writes static config, and PreserveStaticNetwork=true keeps it.
+	staticIfupTarget := t.TempDir()
+	writeFiles(t, staticIfupTarget, map[string]string{
+		"etc/inittab":            "id:2:initdefault:\n",
+		"etc/network/interfaces": "auto lo\niface lo inet loopback\nallow-hotplug enp0s6\niface enp0s6 inet dhcp\n",
+	})
+	staticPlan := &InstallPlan{
+		TargetRoot: staticIfupTarget,
+		NetType:    "static",
+		NetIface:   "enp0s8",
+		NetAddress: "192.168.50.10",
+		NetNetmask: "255.255.255.0",
+		NetGateway: "192.168.50.1",
+		NetDNS:     "1.1.1.1, 8.8.8.8",
+		LiveMeta:   LiveMetadata{Mode: sys.ModeStandard},
+	}
+	if err := stepNetwork(&engineCtx{plan: staticPlan}); err != nil {
+		t.Fatalf("stepNetwork(static ifupdown): %v", err)
+	}
+	configureTargetSSHAndNetwork(staticIfupTarget, true, io.Discard)
+
+	staticIfaces, _ := os.ReadFile(filepath.Join(staticIfupTarget, "etc/network/interfaces"))
+	if strings.Contains(string(staticIfaces), "enp0s6") {
+		t.Errorf("stale build-host enp0s6 was not removed before writing static config:\n%s", string(staticIfaces))
+	}
+	if !strings.Contains(string(staticIfaces), "iface enp0s8 inet static") ||
+		!strings.Contains(string(staticIfaces), "address 192.168.50.10/24") {
+		t.Errorf("requested static configuration for enp0s8 was lost during finalizer:\n%s", string(staticIfaces))
+	}
+
+	// 4. ValidateNetworkPlan rejects "auto" or empty interface when NetType == "static"
+	if err := ValidateNetworkPlan(&InstallPlan{NetType: "static", NetIface: "auto", NetAddress: "192.168.1.10"}); err == nil {
+		t.Errorf("ValidateNetworkPlan should reject placeholder 'auto' interface for static IP")
+	}
+}

@@ -1284,3 +1284,76 @@ func TestRamModeKernelArgsAndExternalTargetDirExcludes(t *testing.T) {
 		t.Fatalf("excludes.list missing home/artisan/isodir or output .iso:\n%s", string(rawDirect))
 	}
 }
+
+func TestSanitizeLiveSystemNormalizesWiredNetworkingAcrossDistros(t *testing.T) {
+	// 1. Minimal systemd without NetworkManager (e.g. Debian naked): strips /etc/network/interfaces wired stanza
+	//    and provisions /etc/systemd/network/20-wired.network + systemd-networkd enablement.
+	debNaked := t.TempDir()
+	writeFakeFiles(t, debNaked, map[string]string{
+		"lib/systemd/systemd":                        "#!/bin/sh\n",
+		"lib/systemd/systemd-networkd":               "#!/bin/sh\n",
+		"lib/systemd/system/systemd-networkd.service": "[Unit]\n",
+		"etc/network/interfaces":                     "source /etc/network/interfaces.d/*\n\nauto lo\niface lo inet loopback\n\nallow-hotplug enp0s6\niface enp0s6 inet dhcp\n",
+	})
+	if err := SanitizeLiveSystem(debNaked, "naked-live"); err != nil {
+		t.Fatalf("SanitizeLiveSystem(debian naked): %v", err)
+	}
+	ifacesRaw, _ := os.ReadFile(filepath.Join(debNaked, "etc/network/interfaces"))
+	if strings.Contains(string(ifacesRaw), "enp0s6") || !strings.Contains(string(ifacesRaw), "iface lo inet loopback") {
+		t.Errorf("unexpected /etc/network/interfaces after SanitizeLiveSystem:\n%s", string(ifacesRaw))
+	}
+	if !sys.RegularFileExists(filepath.Join(debNaked, "etc/systemd/network/20-wired.network")) {
+		t.Errorf("expected 20-wired.network to be created for systemd-networkd live system")
+	}
+
+	// 2. Desktop / server with NetworkManager + sysconfig ifcfg + .nmconnection:
+	//    strips build-host interface/MAC pins without creating 20-wired.network.
+	nmRoot := t.TempDir()
+	writeFakeFiles(t, nmRoot, map[string]string{
+		"usr/sbin/NetworkManager":                                                "#!/bin/sh\n",
+		"usr/lib/systemd/system/NetworkManager.service":                          "[Unit]\n",
+		"usr/lib/systemd/system/systemd-networkd.service":                        "[Unit]\n",
+		"etc/NetworkManager/system-connections/Wired connection 1.nmconnection": "[connection]\nid=Wired connection 1\ntype=ethernet\ninterface-name=ens18\n\n[ethernet]\nmac-address=52:54:00:11:22:33\n\n[ipv4]\nmethod=auto\n",
+		"etc/sysconfig/network/ifcfg-lo":                                         "STARTMODE='nfsroot'\n",
+		"etc/sysconfig/network/ifcfg-ens18":                                      "BOOTPROTO='dhcp'\n",
+	})
+	if err := SanitizeLiveSystem(nmRoot, "desktop-live"); err != nil {
+		t.Fatalf("SanitizeLiveSystem(NetworkManager): %v", err)
+	}
+	if sys.RegularFileExists(filepath.Join(nmRoot, "etc/systemd/network/20-wired.network")) {
+		t.Errorf("20-wired.network must not be created when NetworkManager is present")
+	}
+	nmConnRaw, _ := os.ReadFile(filepath.Join(nmRoot, "etc/NetworkManager/system-connections/Wired connection 1.nmconnection"))
+	if strings.Contains(string(nmConnRaw), "ens18") || strings.Contains(string(nmConnRaw), "mac-address") {
+		t.Errorf("NetworkManager profile still contains host pins:\n%s", string(nmConnRaw))
+	}
+	if _, err := os.Stat(filepath.Join(nmRoot, "etc/sysconfig/network/ifcfg-ens18")); !os.IsNotExist(err) {
+		t.Errorf("ifcfg-ens18 should have been removed")
+	}
+	if !sys.RegularFileExists(filepath.Join(nmRoot, "etc/sysconfig/network/ifcfg-lo")) {
+		t.Errorf("ifcfg-lo must be preserved")
+	}
+
+	// 3. Verify excludes.list excludes NM profiles in ModeStandard (preventing Wi-Fi secret leaks)
+	//    while preserving sanitized profiles in ModeClone.
+	workDir := filepath.Join(t.TempDir(), "eggs")
+	if err := os.MkdirAll(workDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	exStd, err := WriteSquashfsExcludeFile(workDir, sys.ModeStandard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawStd, _ := os.ReadFile(exStd)
+	if !strings.Contains(string(rawStd), "etc/NetworkManager/system-connections/*") {
+		t.Errorf("ModeStandard excludes.list must exclude etc/NetworkManager/system-connections/*")
+	}
+	exClone, err := WriteSquashfsExcludeFile(workDir, sys.ModeClone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawClone, _ := os.ReadFile(exClone)
+	if strings.Contains(string(rawClone), "etc/NetworkManager/system-connections/*") {
+		t.Errorf("ModeClone excludes.list should preserve sanitized NetworkManager connections")
+	}
+}

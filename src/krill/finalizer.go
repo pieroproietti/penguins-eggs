@@ -18,12 +18,13 @@ import (
 // FinalizeOptions configures Go-native (Detect-first) finalization of a freshly
 // extracted system on disk, invoked either directly by Krill or by Calamares (`eggs sysinstall --finalize`).
 type FinalizeOptions struct {
-	TargetRoot      string    // Mount point of the installed system (auto-detected when empty or "@@ROOT@@")
-	TargetDevice    string    // Optional physical disk (e.g. /dev/vda or $KRILL_TARGET_DEVICE)
-	DistroID        string    // Optional bootloader ID (read from <TargetRoot>/etc/os-release when empty)
-	InitramfsDriver string    // Optional explicit initramfs driver (e.g. "dracut")
-	DryRun          bool      // Only run target resolution and Detect-first inspection without modifying chroot
-	Output          io.Writer // Log destination (default: os.Stdout)
+	TargetRoot            string    // Mount point of the installed system (auto-detected when empty or "@@ROOT@@")
+	TargetDevice          string    // Optional physical disk (e.g. /dev/vda or $KRILL_TARGET_DEVICE)
+	DistroID              string    // Optional bootloader ID (read from <TargetRoot>/etc/os-release when empty)
+	InitramfsDriver       string    // Optional explicit initramfs driver (e.g. "dracut")
+	PreserveStaticNetwork bool      // Preserve explicit static network configuration written by Krill stepNetwork
+	DryRun                bool      // Only run target resolution and Detect-first inspection without modifying chroot
+	Output                io.Writer // Log destination (default: os.Stdout)
 }
 
 var chrootExec = chrootRun
@@ -253,7 +254,7 @@ func FinalizeInstalledSystem(opts FinalizeOptions) error {
 	}
 
 	fmt.Fprintln(out, "-> [2/4] Generating SSH host keys and enabling networking...")
-	configureTargetSSHAndNetwork(prof.TargetRoot, out)
+	configureTargetSSHAndNetwork(prof.TargetRoot, opts.PreserveStaticNetwork, out)
 
 	fmt.Fprintln(out, "-> [3/4] Regenerating installed system initramfs...")
 	if err := regenerateTargetInitramfs(prof, out); err != nil {

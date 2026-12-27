@@ -198,7 +198,8 @@ func ValidateNetworkPlan(plan *InstallPlan) error {
 	if plan == nil || plan.NetType != "static" {
 		return nil
 	}
-	if strings.TrimSpace(plan.NetIface) == "" {
+	iface := strings.TrimSpace(plan.NetIface)
+	if iface == "" || iface == "auto" {
 		return fmt.Errorf("missing network interface for static configuration")
 	}
 	addr := strings.TrimSpace(plan.NetAddress)
@@ -1301,22 +1302,34 @@ func configureAlpineKeymap(targetRoot, layout, variant string) {
 
 func stepNetwork(c *engineCtx) error {
 	nmConns := c.tpath("etc/NetworkManager/system-connections")
-	if entries, err := os.ReadDir(nmConns); err == nil {
-		for _, e := range entries {
-			_ = os.RemoveAll(filepath.Join(nmConns, e.Name()))
+	if c.plan.LiveMeta.Mode != sys.ModeClone && c.plan.LiveMeta.Mode != sys.ModeCrypted {
+		if entries, err := os.ReadDir(nmConns); err == nil {
+			for _, e := range entries {
+				_ = os.RemoveAll(filepath.Join(nmConns, e.Name()))
+			}
 		}
 	}
 
+	if err := sys.SanitizeNetworkConfigs(c.plan.TargetRoot); err != nil {
+		return err
+	}
+
 	if c.plan.NetType != "static" || strings.TrimSpace(c.plan.NetAddress) == "" {
-		return nil
+		_, err := sys.EnsureGenericWiredDHCP(c.plan.TargetRoot)
+		return err
 	}
 
 	iface := strings.TrimSpace(c.plan.NetIface)
-	if iface == "" {
-		iface = "eth0"
+	if iface == "" || iface == "auto" {
+		if detected := DetectNetworkInterfaces(""); len(detected) > 0 {
+			iface = detected[0]
+		} else {
+			return fmt.Errorf("missing network interface for static configuration")
+		}
 	}
 	prefix := netmaskToPrefix(c.plan.NetNetmask)
 	cidr := fmt.Sprintf("%s/%d", strings.TrimSpace(c.plan.NetAddress), prefix)
+	gw := strings.TrimSpace(c.plan.NetGateway)
 
 	var dnsList []string
 	for _, d := range strings.FieldsFunc(c.plan.NetDNS, func(r rune) bool { return r == ',' || r == ' ' || r == ';' }) {
@@ -1325,7 +1338,9 @@ func stepNetwork(c *engineCtx) error {
 		}
 	}
 
-	if pathExists(c.tpath("etc/NetworkManager")) {
+	mgr := sys.DetectNetworkManager(c.plan.TargetRoot)
+
+	if mgr == sys.NetMgrNetworkManager || pathExists(c.tpath("etc/NetworkManager")) {
 		if err := os.MkdirAll(nmConns, 0755); err != nil {
 			return err
 		}
@@ -1334,8 +1349,8 @@ func stepNetwork(c *engineCtx) error {
 		uuid := fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 
 		gwLine := ""
-		if c.plan.NetGateway != "" {
-			gwLine = "gateway=" + strings.TrimSpace(c.plan.NetGateway) + "\n"
+		if gw != "" {
+			gwLine = "gateway=" + gw + "\n"
 		}
 		dnsLine := ""
 		if len(dnsList) > 0 {
@@ -1343,20 +1358,122 @@ func stepNetwork(c *engineCtx) error {
 		}
 		nmConf := fmt.Sprintf("[connection]\nid=krill-static\nuuid=%s\ntype=ethernet\ninterface-name=%s\nautoconnect=true\n\n[ipv4]\nmethod=manual\naddress1=%s\n%s%signore-auto-dns=true\n\n[ipv6]\nmethod=auto\n",
 			uuid, iface, cidr, gwLine, dnsLine)
-		return os.WriteFile(filepath.Join(nmConns, "krill-static.nmconnection"), []byte(nmConf), 0600)
+		if err := os.WriteFile(filepath.Join(nmConns, "krill-static.nmconnection"), []byte(nmConf), 0600); err != nil {
+			return err
+		}
+		if mgr == sys.NetMgrNetworkManager {
+			_, _ = sys.EnsureGenericWiredDHCP(c.plan.TargetRoot)
+		}
+		return nil
+	}
+
+	if hasTargetNetplanYAML(c.plan.TargetRoot) {
+		return writeTargetStaticNetplan(c.plan.TargetRoot, iface, cidr, gw, dnsList)
+	}
+
+	if mgr == sys.NetMgrSystemdNetworkd {
+		if _, err := sys.EnsureGenericWiredDHCP(c.plan.TargetRoot); err != nil {
+			return err
+		}
+		netDir := c.tpath("etc/systemd/network")
+		if err := os.MkdirAll(netDir, 0755); err != nil {
+			return err
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "[Match]\nName=%s\n\n[Network]\nAddress=%s\n", iface, cidr)
+		if gw != "" {
+			fmt.Fprintf(&b, "Gateway=%s\n", gw)
+		}
+		for _, d := range dnsList {
+			fmt.Fprintf(&b, "DNS=%s\n", d)
+		}
+		return os.WriteFile(filepath.Join(netDir, "10-krill-static.network"), []byte(b.String()), 0644)
 	}
 
 	ifacesFile := c.tpath("etc/network/interfaces")
 	if pathExists(ifacesFile) {
 		raw, _ := os.ReadFile(ifacesFile)
 		stanza := fmt.Sprintf("\nauto %s\niface %s inet static\n    address %s\n", iface, iface, cidr)
-		if c.plan.NetGateway != "" {
-			stanza += fmt.Sprintf("    gateway %s\n", strings.TrimSpace(c.plan.NetGateway))
+		if gw != "" {
+			stanza += fmt.Sprintf("    gateway %s\n", gw)
 		}
 		if len(dnsList) > 0 {
 			stanza += fmt.Sprintf("    dns-nameservers %s\n", strings.Join(dnsList, " "))
 		}
-		return os.WriteFile(ifacesFile, append(raw, []byte(stanza)...), 0644)
+		if err := os.WriteFile(ifacesFile, append(raw, []byte(stanza)...), 0644); err != nil {
+			return err
+		}
+		_, _ = sys.EnsureGenericWiredDHCP(c.plan.TargetRoot)
+		return nil
+	}
+
+	if pathExists(c.tpath("etc/sysconfig/network")) {
+		cfg := fmt.Sprintf("BOOTPROTO='static'\nSTARTMODE='auto'\nIPADDR='%s'\n", cidr)
+		if err := os.WriteFile(c.tpath("etc/sysconfig/network", "ifcfg-"+iface), []byte(cfg), 0644); err != nil {
+			return err
+		}
+		if gw != "" {
+			_ = os.WriteFile(c.tpath("etc/sysconfig/network/routes"), []byte(fmt.Sprintf("default %s - %s\n", gw, iface)), 0644)
+		}
+		return nil
+	}
+
+	if pathExists(c.tpath("etc/sysconfig/network-scripts")) {
+		var b strings.Builder
+		fmt.Fprintf(&b, "TYPE=Ethernet\nBOOTPROTO=none\nONBOOT=yes\nDEVICE=%s\nIPADDR=%s\nPREFIX=%d\n",
+			iface, strings.TrimSpace(c.plan.NetAddress), prefix)
+		if gw != "" {
+			fmt.Fprintf(&b, "GATEWAY=%s\n", gw)
+		}
+		for i, d := range dnsList {
+			fmt.Fprintf(&b, "DNS%d=%s\n", i+1, d)
+		}
+		return os.WriteFile(c.tpath("etc/sysconfig/network-scripts", "ifcfg-"+iface), []byte(b.String()), 0644)
+	}
+
+	return nil
+}
+
+func hasTargetNetplanYAML(targetRoot string) bool {
+	entries, err := os.ReadDir(filepath.Join(targetRoot, "etc/netplan"))
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.IsDir() && (strings.HasSuffix(e.Name(), ".yaml") || strings.HasSuffix(e.Name(), ".yml")) {
+			return true
+		}
+	}
+	return false
+}
+
+func writeTargetStaticNetplan(targetRoot, iface, cidr, gw string, dnsList []string) error {
+	netplanDir := filepath.Join(targetRoot, "etc/netplan")
+	if entries, err := os.ReadDir(netplanDir); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && (strings.HasSuffix(e.Name(), ".yaml") || strings.HasSuffix(e.Name(), ".yml")) {
+				_ = os.Remove(filepath.Join(netplanDir, e.Name()))
+			}
+		}
+	}
+	if err := os.MkdirAll(netplanDir, 0755); err != nil {
+		return err
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "network:\n  version: 2\n  ethernets:\n    %s:\n      dhcp4: false\n      addresses:\n        - %s\n", iface, cidr)
+	if gw != "" {
+		fmt.Fprintf(&b, "      routes:\n        - to: default\n          via: %s\n", gw)
+	}
+	if len(dnsList) > 0 {
+		fmt.Fprintf(&b, "      nameservers:\n        addresses: [%s]\n", strings.Join(dnsList, ", "))
+	}
+	if err := os.WriteFile(filepath.Join(netplanDir, "01-krill-static.yaml"), []byte(b.String()), 0600); err != nil {
+		return err
+	}
+	if sys.DetectNetworkManager(targetRoot) == sys.NetMgrSystemdNetworkd {
+		_, _ = sys.EnsureGenericWiredDHCP(targetRoot)
+		_ = os.Remove(filepath.Join(targetRoot, "etc/systemd/network/20-wired.network"))
 	}
 	return nil
 }
@@ -1611,11 +1728,12 @@ func stepFinalizer(c *engineCtx) error {
 		return err
 	}
 	return FinalizeInstalledSystem(FinalizeOptions{
-		TargetRoot:      c.plan.TargetRoot,
-		TargetDevice:    c.plan.Device,
-		DistroID:        c.plan.DistroID,
-		InitramfsDriver: c.plan.InitramfsDriverName,
-		Output:          c.log,
+		TargetRoot:            c.plan.TargetRoot,
+		TargetDevice:          c.plan.Device,
+		DistroID:              c.plan.DistroID,
+		InitramfsDriver:       c.plan.InitramfsDriverName,
+		PreserveStaticNetwork: c.plan.NetType == "static" && strings.TrimSpace(c.plan.NetAddress) != "",
+		Output:                c.log,
 	})
 }
 

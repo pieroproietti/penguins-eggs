@@ -509,8 +509,14 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 	kbdVarVal := normalizeKbdVariantLabel(defaults.KbdVariant)
 	kbdVariantList := ensureInSlice(krillKbdVariants, kbdVarVal)
 
-	ifaceDefault := orStr(defaults.NetIface, "eth0")
 	baseIfaces := defaults.NetIfaces
+	ifaceDefault := strings.TrimSpace(defaults.NetIface)
+	if ifaceDefault == "" && len(baseIfaces) > 0 {
+		ifaceDefault = baseIfaces[0]
+	}
+	if ifaceDefault == "" {
+		ifaceDefault = "auto"
+	}
 	if len(baseIfaces) == 0 {
 		baseIfaces = []string{ifaceDefault}
 	}
@@ -1178,6 +1184,11 @@ func (m krillModel) buildPlan() (*InstallPlan, error) {
 		netType = "static"
 	}
 
+	selectedIface := m.ifaceList[m.ifaceIdx]
+	if !m.netStatic && selectedIface == "auto" {
+		selectedIface = ""
+	}
+
 	plan := &InstallPlan{
 		TableType:           DefaultTableType(),
 		FsType:              m.fsList[m.fsIdx],
@@ -1198,7 +1209,7 @@ func (m krillModel) buildPlan() (*InstallPlan, error) {
 		KbdLayout:           m.kbdList[m.kbdIdx],
 		KbdVariant:          planKbdVariantValue(m.kbdVariantList[m.kbdVariantIdx]),
 		NetType:             netType,
-		NetIface:            m.ifaceList[m.ifaceIdx],
+		NetIface:            selectedIface,
 		NetAddress:          strings.TrimSpace(m.netInputs[0].Value()),
 		NetNetmask:          strings.TrimSpace(m.netInputs[1].Value()),
 		NetGateway:          strings.TrimSpace(m.netInputs[2].Value()),

@@ -73,8 +73,10 @@ func WriteSquashfsExcludeFile(workDir string, mode sys.RemasterMode, extraBuildP
 		"etc/adjtime",
 		"etc/udev/rules.d/70-persistent-cd.rules",
 		"etc/udev/rules.d/70-persistent-net.rules",
-		"etc/NetworkManager/system-connections/*",
 		"var/lib/NetworkManager/secret_key",
+		"var/lib/NetworkManager/*.lease",
+		"var/lib/NetworkManager/timestamps",
+		"var/lib/systemd/network/*",
 		"etc/ssh/ssh_host_*",
 		"etc/rc*.d/*cryptdisks*",
 		"etc/dracut.conf.d/calamares-luks.conf",
@@ -126,6 +128,7 @@ func WriteSquashfsExcludeFile(workDir string, mode sys.RemasterMode, extraBuildP
 
 	if mode != sys.ModeClone && mode != sys.ModeCrypted {
 		excludes = append(excludes,
+			"etc/NetworkManager/system-connections/*",
 			"root/*",
 			"root/.??*",
 		)
@@ -279,6 +282,10 @@ func SanitizeLiveSystem(liveRoot string, hostname string) error {
 		if err := os.WriteFile(hostnamePath, []byte("live\n"), 0644); err != nil {
 			return err
 		}
+	}
+
+	if err := sys.ConfigureWiredNetwork(liveRoot); err != nil {
+		return fmt.Errorf("configure live network: %w", err)
 	}
 
 	return nil

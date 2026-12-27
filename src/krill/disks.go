@@ -844,9 +844,6 @@ func DetectNetworkInterfaces(preferred string) []string {
 			add(ifc.Name)
 		}
 	}
-	if len(list) == 0 {
-		list = []string{"eth0"}
-	}
 	return list
 }
 

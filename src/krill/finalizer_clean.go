@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"penguins-eggs/src/sys"
 )
 
 // CleanLiveArtifacts removes all temporary live-session files from the installed filesystem.
@@ -281,26 +283,47 @@ func stripInittabAutologin(content string) string {
 	return strings.Join(lines, "\n")
 }
 
-func configureTargetSSHAndNetwork(targetRoot string, out io.Writer) {
+func configureTargetSSHAndNetwork(targetRoot string, preserveStatic bool, out io.Writer) {
 	if hasTargetBin(targetRoot, "ssh-keygen") {
-		_ = chrootRun(targetRoot, out, "ssh-keygen", "-A")
+		_ = chrootExec(targetRoot, out, "ssh-keygen", "-A")
 	}
+
+	if !preserveStatic {
+		if err := sys.ConfigureWiredNetwork(targetRoot); err != nil && out != nil {
+			fmt.Fprintf(out, "warning: configuring target wired network: %v\n", err)
+		}
+	}
+
 	if !hasTargetBin(targetRoot, "systemctl") {
 		return
 	}
-	if hasAnyTargetFile(targetRoot,
-		"usr/lib/systemd/system/NetworkManager.service",
-		"lib/systemd/system/NetworkManager.service",
-		"etc/systemd/system/NetworkManager.service",
-	) {
-		_ = chrootRun(targetRoot, out, "systemctl", "enable", "NetworkManager.service")
-		_ = chrootRun(targetRoot, out, "systemctl", "disable", "NetworkManager-wait-online.service")
+
+	switch sys.DetectNetworkManager(targetRoot) {
+	case sys.NetMgrNetworkManager:
+		if hasAnyTargetFile(targetRoot,
+			"usr/lib/systemd/system/NetworkManager.service",
+			"lib/systemd/system/NetworkManager.service",
+			"etc/systemd/system/NetworkManager.service",
+		) {
+			_ = chrootExec(targetRoot, out, "systemctl", "enable", "NetworkManager.service")
+			_ = chrootExec(targetRoot, out, "systemctl", "disable", "NetworkManager-wait-online.service")
+		}
+	case sys.NetMgrSystemdNetworkd:
+		_ = chrootExec(targetRoot, out, "systemctl", "enable", "systemd-networkd.service")
+		_ = chrootExec(targetRoot, out, "systemctl", "disable", "systemd-networkd-wait-online.service")
+		if hasAnyTargetFile(targetRoot,
+			"usr/lib/systemd/system/systemd-resolved.service",
+			"lib/systemd/system/systemd-resolved.service",
+		) {
+			_ = chrootExec(targetRoot, out, "systemctl", "enable", "systemd-resolved.service")
+		}
+	case sys.NetMgrDhcpcd:
+		if hasAnyTargetFile(targetRoot,
+			"usr/lib/systemd/system/dhcpcd.service",
+			"lib/systemd/system/dhcpcd.service",
+			"etc/systemd/system/dhcpcd.service",
+		) {
+			_ = chrootExec(targetRoot, out, "systemctl", "enable", "dhcpcd.service")
+		}
 	}
-	if hasAnyTargetFile(targetRoot,
-		"usr/lib/systemd/system/systemd-resolved.service",
-		"lib/systemd/system/systemd-resolved.service",
-	) {
-		_ = chrootRun(targetRoot, out, "systemctl", "enable", "systemd-resolved.service")
-	}
-	_ = chrootRun(targetRoot, out, "systemctl", "disable", "systemd-networkd-wait-online.service")
 }
