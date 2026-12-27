@@ -19,7 +19,7 @@ jobs:
     secrets: inherit
     strategy:
       fail-fast: false
-      max-parallel: 2 # Increase if Proxmox can handle more concurrent VMs, or set to 1 for a strictly sequential queue
+      max-parallel: 1 # Strictly sequential queue matching the global fabrica-furnace concurrency lock
       matrix:
         os:
           - alpine-amd64

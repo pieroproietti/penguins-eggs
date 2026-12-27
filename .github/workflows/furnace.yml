@@ -58,7 +58,7 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 180
     concurrency:
-      group: proxmox-furnace-${{ inputs.os }}
+      group: fabrica-furnace
       cancel-in-progress: false
 
     steps:
@@ -103,7 +103,7 @@ jobs:
               ;;
             loong64|loongarch64)
               DEFAULT_ARCH="loong64"
-              LAB_ARCH="loongarch64"
+              LAB_ARCH="loong64"
               LAB_PORT="2266"
               ;;
           esac
@@ -117,7 +117,7 @@ jobs:
                 ;;
               debian-loong64|debian-loongarch64|*-loong64|*-loongarch64)
                 DEFAULT_ARCH="loong64"
-                LAB_ARCH="loongarch64"
+                LAB_ARCH="loong64"
                 LAB_PORT="2266"
                 ;;
               debian-arm64)
@@ -183,7 +183,7 @@ jobs:
               ;;
             loongarch64|loong64)
               RESOLVED_ARCH="loong64"
-              LAB_ARCH="loongarch64"
+              LAB_ARCH="loong64"
               LAB_PORT="${LAB_PORT:-2266}"
               ;;
           esac
@@ -220,21 +220,16 @@ jobs:
           SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
 
           if [ -n "${LAB_ARCH:-}" ]; then
-            if [ -z "${PENGUINS_LAB_DIR:-}" ]; then
-              if [ -d "$HOME/penguins-lab/archs" ] && [ -d "$HOME/penguins-lab/profiles" ]; then
-                export PENGUINS_LAB_DIR="$HOME/penguins-lab"
-              elif [ -d "$HOME/forge/penguins-lab/archs" ] && [ -d "$HOME/forge/penguins-lab/profiles" ]; then
-                export PENGUINS_LAB_DIR="$HOME/forge/penguins-lab"
-              fi
-            fi
+            export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+            export PENGUINS_LAB_LANG=en
 
             LOCAL_LAB_BIN=""
-            if command -v penguins-lab >/dev/null 2>&1; then
-              LOCAL_LAB_BIN="$(command -v penguins-lab)"
-            elif [ -x "$HOME/penguins-lab/lab" ]; then
-              LOCAL_LAB_BIN="$HOME/penguins-lab/lab"
-            elif [ -x "$HOME/forge/penguins-lab/lab" ]; then
-              LOCAL_LAB_BIN="$HOME/forge/penguins-lab/lab"
+            if command -v lab >/dev/null 2>&1; then
+              LOCAL_LAB_BIN="$(command -v lab)"
+            elif [ -x /usr/local/bin/lab ]; then
+              LOCAL_LAB_BIN="/usr/local/bin/lab"
+            elif [ -x /usr/bin/lab ]; then
+              LOCAL_LAB_BIN="/usr/bin/lab"
             fi
 
             if [ -n "$LOCAL_LAB_BIN" ]; then
@@ -243,8 +238,37 @@ jobs:
               run_lab() {
                 (
                   unset RUNNER_TRACKING_ID
-                  timeout "${LAB_CMD_TIMEOUT:-60}" "$LOCAL_LAB_BIN" "$@"
-                ) </dev/null
+                  SUBCMD="${1:-}"
+                  NEEDS_ROOT=0
+                  case "$SUBCMD" in
+                    start|up|stop|reboot|create|init|destroy|uninstall) NEEDS_ROOT=1 ;;
+                  esac
+                  if [ "$NEEDS_ROOT" -eq 1 ] && [ "$(id -u)" -ne 0 ]; then
+                    if sudo -n true 2>/dev/null; then
+                      timeout "${LAB_CMD_TIMEOUT:-60}" sudo -n env PENGUINS_LAB_LANG=en \
+                        ${PENGUINS_LAB_HOME:+PENGUINS_LAB_HOME="$PENGUINS_LAB_HOME"} \
+                        "$LOCAL_LAB_BIN" --lang en "$@" </dev/null
+                    else
+                      printf '%s\n' "$SSHPASS_VM" | timeout "${LAB_CMD_TIMEOUT:-60}" sudo -S -p '' env PENGUINS_LAB_LANG=en \
+                        ${PENGUINS_LAB_HOME:+PENGUINS_LAB_HOME="$PENGUINS_LAB_HOME"} \
+                        "$LOCAL_LAB_BIN" --lang en "$@"
+                    fi
+                  else
+                    PENGUINS_LAB_LANG=en timeout "${LAB_CMD_TIMEOUT:-60}" "$LOCAL_LAB_BIN" --lang en "$@" </dev/null
+                  fi
+                )
+              }
+              show_lab_logs() {
+                _vmid="${1:-}"
+                [ -n "$_vmid" ] || return 0
+                _logfile="${PENGUINS_LAB_HOME:-/var/lib/penguins-lab}/run/${_vmid}.log"
+                if [ -r "$_logfile" ]; then
+                  tail -n 80 "$_logfile"
+                elif sudo -n true 2>/dev/null; then
+                  sudo -n tail -n 80 "$_logfile" 2>/dev/null || true
+                else
+                  printf '%s\n' "$SSHPASS_VM" | sudo -S -p '' tail -n 80 "$_logfile" 2>/dev/null || true
+                fi
               }
             else
               LAB_MODE="remote"
@@ -252,73 +276,113 @@ jobs:
               run_lab() {
                 SSHPASS="$SSHPASS_VM" timeout "${LAB_CMD_TIMEOUT:-60}" \
                   sshpass -e ssh -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 $SSH_OPTS \
-                  "${VM_USER}@${FAB_HOST}" sh -s -- "$@" << 'LABEOF'
+                  "${VM_USER}@${FAB_HOST}" "LAB_SUDO_PASS='$SSHPASS_VM' sh -s --" "$@" << 'LABEOF'
           set -eu
-          if [ -z "${PENGUINS_LAB_DIR:-}" ]; then
-            if [ -d "$HOME/penguins-lab/archs" ] && [ -d "$HOME/penguins-lab/profiles" ]; then
-              export PENGUINS_LAB_DIR="$HOME/penguins-lab"
-            elif [ -d "$HOME/forge/penguins-lab/archs" ] && [ -d "$HOME/forge/penguins-lab/profiles" ]; then
-              export PENGUINS_LAB_DIR="$HOME/forge/penguins-lab"
-            fi
-          fi
-          if command -v penguins-lab >/dev/null 2>&1; then
-            LAB_BIN="$(command -v penguins-lab)"
-          elif [ -x "$HOME/penguins-lab/lab" ]; then
-            LAB_BIN="$HOME/penguins-lab/lab"
-          elif [ -x "$HOME/forge/penguins-lab/lab" ]; then
-            LAB_BIN="$HOME/forge/penguins-lab/lab"
+          export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+          export PENGUINS_LAB_LANG=en
+          if command -v lab >/dev/null 2>&1; then
+            LAB_BIN="$(command -v lab)"
+          elif [ -x /usr/local/bin/lab ]; then
+            LAB_BIN="/usr/local/bin/lab"
+          elif [ -x /usr/bin/lab ]; then
+            LAB_BIN="/usr/bin/lab"
           else
-            echo "❌ penguins-lab binary (penguins-lab or ~/penguins-lab/lab) not found on $(hostname)!" >&2
+            echo "❌ lab binary (/usr/local/bin/lab or /usr/bin/lab) not found on $(hostname)!" >&2
             exit 127
           fi
-          exec "$LAB_BIN" "$@" </dev/null
+          SUBCMD="${1:-}"
+          NEEDS_ROOT=0
+          case "$SUBCMD" in
+            start|up|stop|reboot|create|init|destroy|uninstall) NEEDS_ROOT=1 ;;
+          esac
+          if [ "$NEEDS_ROOT" -eq 1 ] && [ "$(id -u)" -ne 0 ]; then
+            if sudo -n true 2>/dev/null; then
+              exec sudo -n env PENGUINS_LAB_LANG=en "$LAB_BIN" --lang en "$@" </dev/null
+            elif [ -n "${LAB_SUDO_PASS:-}" ]; then
+              printf '%s\n' "$LAB_SUDO_PASS" | sudo -S -p '' env PENGUINS_LAB_LANG=en "$LAB_BIN" --lang en "$@"
+              exit $?
+            fi
+          fi
+          exec env PENGUINS_LAB_LANG=en "$LAB_BIN" --lang en "$@" </dev/null
           LABEOF
+              }
+              show_lab_logs() {
+                _vmid="${1:-}"
+                [ -n "$_vmid" ] || return 0
+                SSHPASS="$SSHPASS_VM" timeout 20 \
+                  sshpass -e ssh -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=2 $SSH_OPTS \
+                  "${VM_USER}@${FAB_HOST}" "LAB_SUDO_PASS='$SSHPASS_VM' LAB_VMID='$_vmid' sh -s" << 'LOGEOF' || true
+          set -eu
+          _logfile="${PENGUINS_LAB_HOME:-/var/lib/penguins-lab}/run/${LAB_VMID}.log"
+          if [ -r "$_logfile" ]; then
+            tail -n 80 "$_logfile"
+          elif sudo -n true 2>/dev/null; then
+            sudo -n tail -n 80 "$_logfile" 2>/dev/null || true
+          elif [ -n "${LAB_SUDO_PASS:-}" ]; then
+            printf '%s\n' "$LAB_SUDO_PASS" | sudo -S -p '' tail -n 80 "$_logfile" 2>/dev/null || true
+          fi
+          LOGEOF
               }
             fi
 
-            echo "🔎 Checking penguins-lab status (${LAB_MODE}) for ${LAB_ARCH}..."
+            lab_match_furnace_awk='NR > 1 && ($2 == a || (a == "loong64" && $2 == "loongarch64") || (a == "loongarch64" && $2 == "loong64")) && $3 == "furnace"'
+
+            is_lab_vm_running() {
+              printf '%s\n' "$1" | awk -v a="$2" "${lab_match_furnace_awk} && tolower(\$4) == \"running\" {found=1} END {exit !found}"
+            }
+
+            DEFAULT_FALLBACK_PORT="2264"
+            case "$LAB_ARCH" in
+              loong64|loongarch64) DEFAULT_FALLBACK_PORT="2266" ;;
+            esac
+
+            echo "🔎 Checking lab status (${LAB_MODE}) for ${LAB_ARCH}/furnace..."
             STATUS_PRE=$(run_lab status)
             echo "$STATUS_PRE"
-            if ! printf '%s\n' "$STATUS_PRE" | awk -v a="$LAB_ARCH" '$1 == a {found=1; if ($2 != "pronto") exit 2} END {if (!found) exit 1}'; then
-              echo "❌ penguins-lab runtime for '${LAB_ARCH}' is missing or not ready (run './lab bootstrap ${LAB_ARCH}')!" >&2
+            if ! printf '%s\n' "$STATUS_PRE" | awk -v a="$LAB_ARCH" "${lab_match_furnace_awk} {found=1} END {exit !found}"; then
+              echo "❌ lab VM '${LAB_ARCH}/furnace' is not configured (create it with 'sudo lab create ${LAB_ARCH} furnace' and check dependencies with 'sudo lab setup ${LAB_ARCH}')!" >&2
               exit 1
             fi
 
-            run_lab stop "$LAB_ARCH" --timeout 15 >/dev/null 2>&1 || true
+            ACTIVE_VMID=$(printf '%s\n' "$STATUS_PRE" | awk -v a="$LAB_ARCH" "${lab_match_furnace_awk} {print \$1; exit}")
 
-            echo "🚀 Starting ${TARGET_OS} (${LAB_ARCH}/furnace) via penguins-lab..."
+            run_lab stop "$LAB_ARCH" furnace --timeout 15 >/dev/null 2>&1 || true
+
+            echo "🚀 Starting ${TARGET_OS} (${LAB_ARCH}/furnace, VM ${ACTIVE_VMID}) via lab..."
             run_lab start "$LAB_ARCH" furnace -d
 
             STATUS_POST=$(run_lab status)
-            DETECTED_PORT=$(printf '%s\n' "$STATUS_POST" | awk -v a="$LAB_ARCH" '$1 == a && $3 ~ /^[0-9]+$/ {print $3; exit}')
-            ACTIVE_PORT="${DETECTED_PORT:-${LAB_PORT:-2264}}"
-            if ! printf '%s\n' "$STATUS_POST" | awk -v a="$LAB_ARCH" '$1 == a && $0 ~ /ATTIVA/ {found=1} END {exit !found}'; then
-              echo "❌ penguins-lab failed to start ${LAB_ARCH}/furnace!" >&2
-              run_lab logs "$LAB_ARCH" -n 80 >&2 || true
+            ACTIVE_VMID=$(printf '%s\n' "$STATUS_POST" | awk -v a="$LAB_ARCH" "${lab_match_furnace_awk} {print \$1; exit}")
+            DETECTED_PORT=$(printf '%s\n' "$STATUS_POST" | awk -v a="$LAB_ARCH" "${lab_match_furnace_awk} && \$6 ~ /^[0-9]+$/ {print \$6; exit}")
+            ACTIVE_PORT="${DETECTED_PORT:-${LAB_PORT:-$DEFAULT_FALLBACK_PORT}}"
+            if ! is_lab_vm_running "$STATUS_POST" "$LAB_ARCH"; then
+              echo "❌ lab failed to start ${LAB_ARCH}/furnace!" >&2
+              show_lab_logs "$ACTIVE_VMID" >&2 || true
               exit 1
             fi
 
             BOOT_TIMEOUT=900
-            echo "⏳ Waiting for QEMU (${LAB_ARCH}) SSH on ${VM_USER}@${LAB_SSH_HOST}:${ACTIVE_PORT} (up to ${BOOT_TIMEOUT}s)..."
+            echo "⏳ Waiting for QEMU (${LAB_ARCH}, VM ${ACTIVE_VMID}) SSH on ${VM_USER}@${LAB_SSH_HOST}:${ACTIVE_PORT} (up to ${BOOT_TIMEOUT}s)..."
             START_TS=$(date +%s)
             LAST_LOG=0
             while ! SSHPASS="$SSHPASS_VM" timeout 15 sshpass -e ssh -n -p "$ACTIVE_PORT" \
               -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 $SSH_OPTS -q \
               "${VM_USER}@${LAB_SSH_HOST}" "true" 2>/dev/null; do
-              if ! run_lab status 2>/dev/null | awk -v a="$LAB_ARCH" '$1 == a && $0 ~ /ATTIVA/ {found=1} END {exit !found}'; then
-                echo "❌ QEMU VM for ${LAB_ARCH} exited unexpectedly while waiting for SSH!" >&2
-                run_lab logs "$LAB_ARCH" -n 80 >&2 || true
+              STATUS_CUR=$(run_lab status 2>/dev/null || true)
+              if ! is_lab_vm_running "$STATUS_CUR" "$LAB_ARCH"; then
+                echo "❌ QEMU VM for ${LAB_ARCH}/furnace exited unexpectedly while waiting for SSH!" >&2
+                show_lab_logs "$ACTIVE_VMID" >&2 || true
                 exit 1
               fi
               WAITED=$(( $(date +%s) - START_TS ))
               if [ "$WAITED" -ge "$BOOT_TIMEOUT" ]; then
                 echo "❌ Timed out after ${WAITED}s waiting for SSH on ${VM_USER}@${LAB_SSH_HOST}:${ACTIVE_PORT}!" >&2
-                run_lab logs "$LAB_ARCH" -n 80 >&2 || true
-                run_lab stop "$LAB_ARCH" --force >/dev/null 2>&1 || true
+                show_lab_logs "$ACTIVE_VMID" >&2 || true
+                run_lab stop "$LAB_ARCH" furnace --force >/dev/null 2>&1 || true
                 exit 1
               fi
               if [ $((WAITED - LAST_LOG)) -ge 30 ]; then
-                echo "   ... still booting ${LAB_ARCH} via penguins-lab (${WAITED}s elapsed)"
+                echo "   ... still booting ${LAB_ARCH}/furnace via lab (${WAITED}s elapsed)"
                 LAST_LOG=$WAITED
               fi
               sleep 5
@@ -328,6 +392,7 @@ jobs:
             echo "SSH_HOST=$LAB_SSH_HOST" >> "$GITHUB_ENV"
             echo "SSH_PORT=$ACTIVE_PORT" >> "$GITHUB_ENV"
             echo "LAB_MODE=$LAB_MODE" >> "$GITHUB_ENV"
+            echo "LAB_VMID=$ACTIVE_VMID" >> "$GITHUB_ENV"
           else
             if [ "$TARGET_OS" = "debian-arm64" ]; then
               DETECT_TRIES=180
@@ -412,6 +477,7 @@ jobs:
           TARGET_OS: ${{ env.TARGET_OS }}
           LAB_ARCH: ${{ env.LAB_ARCH }}
           LAB_MODE: ${{ env.LAB_MODE }}
+          LAB_VMID: ${{ env.LAB_VMID }}
           SSHPASS: ${{ env.VM_PASS }}
           VM_PASS: ${{ env.VM_PASS }}
           VM_USER: ${{ env.VM_USER }}
@@ -598,22 +664,17 @@ jobs:
 
           if [ -n "${LAB_ARCH:-}" ]; then
             BASE_SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
-            if [ -z "${PENGUINS_LAB_DIR:-}" ]; then
-              if [ -d "$HOME/penguins-lab/archs" ] && [ -d "$HOME/penguins-lab/profiles" ]; then
-                export PENGUINS_LAB_DIR="$HOME/penguins-lab"
-              elif [ -d "$HOME/forge/penguins-lab/archs" ] && [ -d "$HOME/forge/penguins-lab/profiles" ]; then
-                export PENGUINS_LAB_DIR="$HOME/forge/penguins-lab"
-              fi
-            fi
+            export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+            export PENGUINS_LAB_LANG=en
 
             LOCAL_LAB_BIN=""
             if [ "${LAB_MODE:-}" != "remote" ]; then
-              if command -v penguins-lab >/dev/null 2>&1; then
-                LOCAL_LAB_BIN="$(command -v penguins-lab)"
-              elif [ -x "$HOME/penguins-lab/lab" ]; then
-                LOCAL_LAB_BIN="$HOME/penguins-lab/lab"
-              elif [ -x "$HOME/forge/penguins-lab/lab" ]; then
-                LOCAL_LAB_BIN="$HOME/forge/penguins-lab/lab"
+              if command -v lab >/dev/null 2>&1; then
+                LOCAL_LAB_BIN="$(command -v lab)"
+              elif [ -x /usr/local/bin/lab ]; then
+                LOCAL_LAB_BIN="/usr/local/bin/lab"
+              elif [ -x /usr/bin/lab ]; then
+                LOCAL_LAB_BIN="/usr/bin/lab"
               fi
             fi
 
@@ -621,35 +682,95 @@ jobs:
               run_lab() {
                 (
                   unset RUNNER_TRACKING_ID
-                  timeout "${LAB_CMD_TIMEOUT:-60}" "$LOCAL_LAB_BIN" "$@"
-                ) </dev/null
+                  SUBCMD="${1:-}"
+                  NEEDS_ROOT=0
+                  case "$SUBCMD" in
+                    start|up|stop|reboot|create|init|destroy|uninstall) NEEDS_ROOT=1 ;;
+                  esac
+                  if [ "$NEEDS_ROOT" -eq 1 ] && [ "$(id -u)" -ne 0 ]; then
+                    if sudo -n true 2>/dev/null; then
+                      timeout "${LAB_CMD_TIMEOUT:-60}" sudo -n env PENGUINS_LAB_LANG=en \
+                        ${PENGUINS_LAB_HOME:+PENGUINS_LAB_HOME="$PENGUINS_LAB_HOME"} \
+                        "$LOCAL_LAB_BIN" --lang en "$@" </dev/null
+                    else
+                      printf '%s\n' "$VM_PASS" | timeout "${LAB_CMD_TIMEOUT:-60}" sudo -S -p '' env PENGUINS_LAB_LANG=en \
+                        ${PENGUINS_LAB_HOME:+PENGUINS_LAB_HOME="$PENGUINS_LAB_HOME"} \
+                        "$LOCAL_LAB_BIN" --lang en "$@"
+                    fi
+                  else
+                    PENGUINS_LAB_LANG=en timeout "${LAB_CMD_TIMEOUT:-60}" "$LOCAL_LAB_BIN" --lang en "$@" </dev/null
+                  fi
+                )
+              }
+              show_lab_logs() {
+                _vmid="${1:-}"
+                [ -n "$_vmid" ] || return 0
+                _logfile="${PENGUINS_LAB_HOME:-/var/lib/penguins-lab}/run/${_vmid}.log"
+                if [ -r "$_logfile" ]; then
+                  tail -n 80 "$_logfile"
+                elif sudo -n true 2>/dev/null; then
+                  sudo -n tail -n 80 "$_logfile" 2>/dev/null || true
+                else
+                  printf '%s\n' "$VM_PASS" | sudo -S -p '' tail -n 80 "$_logfile" 2>/dev/null || true
+                fi
               }
             else
               run_lab() {
                 SSHPASS="$VM_PASS" timeout "${LAB_CMD_TIMEOUT:-60}" \
                   sshpass -e ssh -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 $BASE_SSH_OPTS \
-                  "${VM_USER}@${FAB_HOST}" sh -s -- "$@" << 'LABEOF'
+                  "${VM_USER}@${FAB_HOST}" "LAB_SUDO_PASS='$VM_PASS' sh -s --" "$@" << 'LABEOF'
           set -eu
-          if [ -z "${PENGUINS_LAB_DIR:-}" ]; then
-            if [ -d "$HOME/penguins-lab/archs" ] && [ -d "$HOME/penguins-lab/profiles" ]; then
-              export PENGUINS_LAB_DIR="$HOME/penguins-lab"
-            elif [ -d "$HOME/forge/penguins-lab/archs" ] && [ -d "$HOME/forge/penguins-lab/profiles" ]; then
-              export PENGUINS_LAB_DIR="$HOME/forge/penguins-lab"
-            fi
-          fi
-          if command -v penguins-lab >/dev/null 2>&1; then
-            LAB_BIN="$(command -v penguins-lab)"
-          elif [ -x "$HOME/penguins-lab/lab" ]; then
-            LAB_BIN="$HOME/penguins-lab/lab"
-          elif [ -x "$HOME/forge/penguins-lab/lab" ]; then
-            LAB_BIN="$HOME/forge/penguins-lab/lab"
+          export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+          export PENGUINS_LAB_LANG=en
+          if command -v lab >/dev/null 2>&1; then
+            LAB_BIN="$(command -v lab)"
+          elif [ -x /usr/local/bin/lab ]; then
+            LAB_BIN="/usr/local/bin/lab"
+          elif [ -x /usr/bin/lab ]; then
+            LAB_BIN="/usr/bin/lab"
           else
             exit 127
           fi
-          exec "$LAB_BIN" "$@" </dev/null
+          SUBCMD="${1:-}"
+          NEEDS_ROOT=0
+          case "$SUBCMD" in
+            start|up|stop|reboot|create|init|destroy|uninstall) NEEDS_ROOT=1 ;;
+          esac
+          if [ "$NEEDS_ROOT" -eq 1 ] && [ "$(id -u)" -ne 0 ]; then
+            if sudo -n true 2>/dev/null; then
+              exec sudo -n env PENGUINS_LAB_LANG=en "$LAB_BIN" --lang en "$@" </dev/null
+            elif [ -n "${LAB_SUDO_PASS:-}" ]; then
+              printf '%s\n' "$LAB_SUDO_PASS" | sudo -S -p '' env PENGUINS_LAB_LANG=en "$LAB_BIN" --lang en "$@"
+              exit $?
+            fi
+          fi
+          exec env PENGUINS_LAB_LANG=en "$LAB_BIN" --lang en "$@" </dev/null
           LABEOF
               }
+              show_lab_logs() {
+                _vmid="${1:-}"
+                [ -n "$_vmid" ] || return 0
+                SSHPASS="$VM_PASS" timeout 20 \
+                  sshpass -e ssh -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=2 $BASE_SSH_OPTS \
+                  "${VM_USER}@${FAB_HOST}" "LAB_SUDO_PASS='$VM_PASS' LAB_VMID='$_vmid' sh -s" << 'LOGEOF' || true
+          set -eu
+          _logfile="${PENGUINS_LAB_HOME:-/var/lib/penguins-lab}/run/${LAB_VMID}.log"
+          if [ -r "$_logfile" ]; then
+            tail -n 80 "$_logfile"
+          elif sudo -n true 2>/dev/null; then
+            sudo -n tail -n 80 "$_logfile" 2>/dev/null || true
+          elif [ -n "${LAB_SUDO_PASS:-}" ]; then
+            printf '%s\n' "$LAB_SUDO_PASS" | sudo -S -p '' tail -n 80 "$_logfile" 2>/dev/null || true
+          fi
+          LOGEOF
+              }
             fi
+
+            lab_match_furnace_awk='NR > 1 && ($2 == a || (a == "loong64" && $2 == "loongarch64") || (a == "loongarch64" && $2 == "loong64")) && $3 == "furnace"'
+
+            is_lab_vm_running() {
+              printf '%s\n' "$1" | awk -v a="$2" "${lab_match_furnace_awk} && tolower(\$4) == \"running\" {found=1} END {exit !found}"
+            }
 
             REBOOT_TIMEOUT=900
             sleep 20
@@ -666,20 +787,22 @@ jobs:
               WAITED=$(( $(date +%s) - START_TS ))
               # Relaunch once if guest reset caused QEMU to exit
               if [ "$RESTARTED_ONCE" -eq 0 ] && [ "$WAITED" -ge 30 ]; then
-                if ! run_lab status 2>/dev/null | awk -v a="$LAB_ARCH" '$1 == a && $0 ~ /ATTIVA/ {found=1} END {exit !found}'; then
-                  echo "🔄 QEMU exited on reboot; relaunching ${LAB_ARCH}/furnace via penguins-lab..."
+                STATUS_CUR=$(run_lab status 2>/dev/null || true)
+                if ! is_lab_vm_running "$STATUS_CUR" "$LAB_ARCH"; then
+                  echo "🔄 QEMU exited on reboot; relaunching ${LAB_ARCH}/furnace via lab..."
                   run_lab start "$LAB_ARCH" furnace -d
                   RESTARTED_ONCE=1
                 fi
               fi
               if [ "$WAITED" -ge "$REBOOT_TIMEOUT" ]; then
                 echo "❌ Timed out after ${WAITED}s waiting for post-reboot SSH on ${VM_USER}@${SSH_HOST}:${SSH_PORT}!" >&2
-                run_lab logs "$LAB_ARCH" -n 80 >&2 || true
-                run_lab stop "$LAB_ARCH" --force >/dev/null 2>&1 || true
+                RESOLVED_VMID="${LAB_VMID:-$(run_lab status 2>/dev/null | awk -v a="$LAB_ARCH" "${lab_match_furnace_awk} {print \$1; exit}")}"
+                show_lab_logs "$RESOLVED_VMID" >&2 || true
+                run_lab stop "$LAB_ARCH" furnace --force >/dev/null 2>&1 || true
                 exit 1
               fi
               if [ $((WAITED - LAST_LOG)) -ge 30 ]; then
-                echo "   ... waiting for ${LAB_ARCH} post-reboot via penguins-lab (${WAITED}s elapsed)"
+                echo "   ... waiting for ${LAB_ARCH}/furnace post-reboot via lab (${WAITED}s elapsed)"
                 LAST_LOG=$WAITED
               fi
               sleep 5
@@ -783,56 +906,64 @@ jobs:
                 RESOLVED_LAB_ARCH="riscv64"
                 ;;
               debian-loong64|debian-loongarch64|*-loong64|*-loongarch64)
-                RESOLVED_LAB_ARCH="loongarch64"
+                RESOLVED_LAB_ARCH="loong64"
                 ;;
             esac
           fi
 
           if [ -n "$RESOLVED_LAB_ARCH" ]; then
-            if [ -z "${PENGUINS_LAB_DIR:-}" ]; then
-              if [ -d "$HOME/penguins-lab/archs" ] && [ -d "$HOME/penguins-lab/profiles" ]; then
-                export PENGUINS_LAB_DIR="$HOME/penguins-lab"
-              elif [ -d "$HOME/forge/penguins-lab/archs" ] && [ -d "$HOME/forge/penguins-lab/profiles" ]; then
-                export PENGUINS_LAB_DIR="$HOME/forge/penguins-lab"
-              fi
-            fi
+            export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+            export PENGUINS_LAB_LANG=en
 
             LOCAL_LAB_BIN=""
             if [ "${LAB_MODE:-}" != "remote" ]; then
-              if command -v penguins-lab >/dev/null 2>&1; then
-                LOCAL_LAB_BIN="$(command -v penguins-lab)"
-              elif [ -x "$HOME/penguins-lab/lab" ]; then
-                LOCAL_LAB_BIN="$HOME/penguins-lab/lab"
-              elif [ -x "$HOME/forge/penguins-lab/lab" ]; then
-                LOCAL_LAB_BIN="$HOME/forge/penguins-lab/lab"
+              if command -v lab >/dev/null 2>&1; then
+                LOCAL_LAB_BIN="$(command -v lab)"
+              elif [ -x /usr/local/bin/lab ]; then
+                LOCAL_LAB_BIN="/usr/local/bin/lab"
+              elif [ -x /usr/bin/lab ]; then
+                LOCAL_LAB_BIN="/usr/bin/lab"
               fi
             fi
 
             run_lab_stop() {
               if [ -n "$LOCAL_LAB_BIN" ]; then
-                timeout 45 "$LOCAL_LAB_BIN" "$@" </dev/null || true
+                if [ "$(id -u)" -eq 0 ]; then
+                  PENGUINS_LAB_LANG=en timeout 60 "$LOCAL_LAB_BIN" --lang en "$@" </dev/null || true
+                elif sudo -n true 2>/dev/null; then
+                  timeout 60 sudo -n env PENGUINS_LAB_LANG=en \
+                    ${PENGUINS_LAB_HOME:+PENGUINS_LAB_HOME="$PENGUINS_LAB_HOME"} \
+                    "$LOCAL_LAB_BIN" --lang en "$@" </dev/null || true
+                elif [ -n "${SSHPASS_VM:-}" ]; then
+                  printf '%s\n' "$SSHPASS_VM" | timeout 60 sudo -S -p '' env PENGUINS_LAB_LANG=en \
+                    ${PENGUINS_LAB_HOME:+PENGUINS_LAB_HOME="$PENGUINS_LAB_HOME"} \
+                    "$LOCAL_LAB_BIN" --lang en "$@" || true
+                fi
               elif [ -n "${SSHPASS_VM:-}" ]; then
-                SSHPASS="$SSHPASS_VM" timeout 45 \
+                SSHPASS="$SSHPASS_VM" timeout 60 \
                   sshpass -e ssh -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=2 $SSH_OPTS \
-                  "${VM_USER:-artisan}@${FAB_HOST:-fabrica}" sh -s -- "$@" << 'LABEOF' || true
+                  "${VM_USER:-artisan}@${FAB_HOST:-fabrica}" "LAB_SUDO_PASS='$SSHPASS_VM' sh -s --" "$@" << 'LABEOF' || true
           set -eu
-          if [ -z "${PENGUINS_LAB_DIR:-}" ]; then
-            if [ -d "$HOME/penguins-lab/archs" ] && [ -d "$HOME/penguins-lab/profiles" ]; then
-              export PENGUINS_LAB_DIR="$HOME/penguins-lab"
-            elif [ -d "$HOME/forge/penguins-lab/archs" ] && [ -d "$HOME/forge/penguins-lab/profiles" ]; then
-              export PENGUINS_LAB_DIR="$HOME/forge/penguins-lab"
-            fi
-          fi
-          if command -v penguins-lab >/dev/null 2>&1; then
-            LAB_BIN="$(command -v penguins-lab)"
-          elif [ -x "$HOME/penguins-lab/lab" ]; then
-            LAB_BIN="$HOME/penguins-lab/lab"
-          elif [ -x "$HOME/forge/penguins-lab/lab" ]; then
-            LAB_BIN="$HOME/forge/penguins-lab/lab"
+          export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+          export PENGUINS_LAB_LANG=en
+          if command -v lab >/dev/null 2>&1; then
+            LAB_BIN="$(command -v lab)"
+          elif [ -x /usr/local/bin/lab ]; then
+            LAB_BIN="/usr/local/bin/lab"
+          elif [ -x /usr/bin/lab ]; then
+            LAB_BIN="/usr/bin/lab"
           else
             exit 0
           fi
-          exec "$LAB_BIN" "$@" </dev/null
+          if [ "$(id -u)" -ne 0 ]; then
+            if sudo -n true 2>/dev/null; then
+              exec sudo -n env PENGUINS_LAB_LANG=en "$LAB_BIN" --lang en "$@" </dev/null
+            elif [ -n "${LAB_SUDO_PASS:-}" ]; then
+              printf '%s\n' "$LAB_SUDO_PASS" | sudo -S -p '' env PENGUINS_LAB_LANG=en "$LAB_BIN" --lang en "$@"
+              exit $?
+            fi
+          fi
+          exec env PENGUINS_LAB_LANG=en "$LAB_BIN" --lang en "$@" </dev/null
           LABEOF
               fi
             }
@@ -845,8 +976,8 @@ jobs:
               sleep 3
             fi
 
-            echo "🛑 Stopping ${RESOLVED_LAB_ARCH} via penguins-lab..."
-            run_lab_stop stop "$RESOLVED_LAB_ARCH" --timeout 15
+            echo "🛑 Stopping ${RESOLVED_LAB_ARCH}/furnace via lab..."
+            run_lab_stop stop "$RESOLVED_LAB_ARCH" furnace --timeout 15
           else
             case "${TARGET_OS}" in
               debian-arm64)
