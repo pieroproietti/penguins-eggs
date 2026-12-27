@@ -2,6 +2,17 @@ See AI context: https://penguins-eggs.net/llms.txt
 
 # Changelog
 
+## Release Notes: penguins-eggs v26.12.27-2057 - 2026-12-27
+
+This release eliminates hardcoded build-host network interface bindings across produced live ISOs and installed systems, ensures deterministic wired Ethernet DHCP bring-up across all supported network stacks, and aligns Furnace CI with the pure-Go `lab` CLI under a global sequential concurrency lock.
+
+### 🌐 Deterministic Wired DHCP & Build-Host Network Sanitization
+* **Cross-Format Build-Host Interface & MAC Sanitization (`src/sys/network.go`, `src/ovary/bleach.go`, `src/krill/`)**: Automatically strips hardcoded build-host wired interface names (`eth*`, `en*`, `em*`) and pinned MAC addresses from `ifupdown` (`/etc/network/interfaces` and `/etc/network/interfaces.d/*`), `netplan` (`/etc/netplan/*.yaml`), `NetworkManager` connection profiles, `sysconfig` `ifcfg-*` files, and `systemd`/`udev` persistent link rules while preserving loopback, wireless, virtual/bridge interfaces, and explicit static network configurations selected in Krill.
+* **Manager-Aware Generic Wired DHCP Bring-Up (`src/sys/network.go`, `src/krill/finalizer_clean.go`, `src/ovary/bleach.go`)**: Configures portable wired Ethernet DHCP across live ISOs (`ovary`) and installed systems (`krill` / `calamares`) following detected manager priority (`NetworkManager` -> `systemd-networkd` -> `dhcpcd` -> lightweight OpenRC / SysVinit / `if-up.d` `eggs-wired-dhcp` fallback), including automatic `/etc/resolv.conf` DNS lease synchronization (`eggs-networkd-resolv`) on `systemd-networkd` systems without `systemd-resolved`.
+
+### 🏭 Furnace CI & `penguins-lab` Integration
+* **Go `lab` CLI / FHS Alignment & Sequential Lock (`.github/workflows/furnace.yml`, `.github/workflows/furnace-all.yml`)**: Updated `riscv64` and `loong64` VM orchestration to invoke the FHS-installed pure-Go `lab` CLI (`--lang en`, `loong64` arch identifier, non-interactive `sudo` elevation for lifecycle subcommands, and `/var/lib/penguins-lab` runtime logs) and enforced a global sequential `fabrica-furnace` concurrency group (`max-parallel: 1`) across all Furnace runs.
+
 ## Release Notes: penguins-eggs v26.12.26-1850 - 2026-12-26
 
 > [!IMPORTANT]
