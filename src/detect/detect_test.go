@@ -680,6 +680,68 @@ func TestOpenKylinBuildEnforcesBusyboxAndMostModulesDropin(t *testing.T) {
 	}
 }
 
+func TestOpenKylinFallsBackToCasperWhenLiveBootMissing(t *testing.T) {
+	writeTree := func(t *testing.T, root string, files map[string]string) {
+		t.Helper()
+		for rel, body := range files {
+			full := filepath.Join(root, rel)
+			if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(body), 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// 1. openKylin huanghe arm64 with casper installed and live-boot absent -> selects casper
+	kylinCasper := t.TempDir()
+	writeTree(t, kylinCasper, map[string]string{
+		"etc/os-release":                           "ID=openkylin\nVERSION_ID=\"3.0\"\nVERSION_CODENAME=huanghe\n",
+		"usr/bin/apt-get":                          "#!/bin/sh\n",
+		"usr/bin/kylin-os-installer":               "#!/bin/sh\n",
+		"usr/share/initramfs-tools/scripts/casper": "# casper\n",
+	})
+	profCasper, err := DetectProfile(kylinCasper, DefaultPackageManagers(), DefaultInitramfsDrivers())
+	if err != nil {
+		t.Fatalf("DetectProfile(openKylin with casper): %v", err)
+	}
+	if profCasper.PkgManager.Name() != "apt" || profCasper.Initramfs.Name() != "casper" {
+		t.Fatalf("openKylin with casper and no live-boot must select apt+casper, got %s+%s",
+			profCasper.PkgManager.Name(), profCasper.Initramfs.Name())
+	}
+	bootCasper := profCasper.BootConfig("OPENKYLIN_HUANGHE")
+	if bootCasper.LiveDir != "casper" || !strings.Contains(bootCasper.KernelArgs, "boot=casper") {
+		t.Errorf("unexpected BootConfig for openKylin+casper: %+v", bootCasper)
+	}
+
+	// 2. openKylin with both live-boot and casper installed -> prefers openkylin (live-boot)
+	kylinBoth := t.TempDir()
+	writeTree(t, kylinBoth, map[string]string{
+		"etc/os-release":                           "ID=openkylin\nVERSION_CODENAME=huanghe\n",
+		"usr/bin/apt-get":                          "#!/bin/sh\n",
+		"usr/share/initramfs-tools/scripts/live":   "# live-boot\n",
+		"usr/share/initramfs-tools/scripts/casper": "# casper\n",
+	})
+	profBoth, err := DetectProfile(kylinBoth, DefaultPackageManagers(), DefaultInitramfsDrivers())
+	if err != nil {
+		t.Fatalf("DetectProfile(openKylin with live-boot+casper): %v", err)
+	}
+	if profBoth.Initramfs.Name() != "openkylin" {
+		t.Fatalf("openKylin with live-boot present must select openkylin, got %s", profBoth.Initramfs.Name())
+	}
+
+	// 3. Virgin openKylin with neither live-boot nor casper installed -> no initramfs driver yet
+	kylinVirgin := t.TempDir()
+	writeTree(t, kylinVirgin, map[string]string{
+		"etc/os-release":  "ID=openkylin\nVERSION_CODENAME=huanghe\n",
+		"usr/bin/apt-get": "#!/bin/sh\n",
+	})
+	if drv, err := DetectInitramfsDriver(kylinVirgin, DefaultInitramfsDrivers()); err == nil {
+		t.Fatalf("virgin openKylin without live-boot or casper must not report driver %q", drv.Name())
+	}
+}
+
 func TestAlpineDriverBuildOASidecarAndCleanup(t *testing.T) {
 	rootDir := t.TempDir()
 	outInitrd := filepath.Join(t.TempDir(), "isodir", "live", "initrd.img")

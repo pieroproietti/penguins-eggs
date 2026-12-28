@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -86,7 +87,7 @@ func CheckPrerequisites(rootDir string, goarch string) (*PrerequisitesPlan, erro
 	}
 
 	// 2. Live Initramfs hooks / modules
-	addPkg(missingInitramfsPackages(rootDir, pkgMgr.Name())...)
+	addPkg(missingInitramfsPackages(rootDir, pkgMgr.Name(), goarch)...)
 
 	// 3. UEFI and BIOS bootloaders (required only if neither penguins-bootloaders nor native host files are present)
 	if !hasBundledBootloaders(rootDir) {
@@ -248,8 +249,10 @@ func runEnsurePlan(plan *PrerequisitesPlan, assumeYes bool, dryRun bool, in io.R
 	return nil
 }
 
-func missingInitramfsPackages(rootDir, pkgMgrName string) []string {
+func missingInitramfsPackages(rootDir, pkgMgrName, goarch string) []string {
+	goarch = sys.NormalizeArch(goarch)
 	osRel := sys.ReadOSRelease(rootDir)
+	isKylin := osRel.HasToken("openkylin") || fileExistsIn(filepath.Join(rootDir, "usr/bin/kylin-os-installer"))
 
 	// On mkinitcpio-based Arch/Manjaro and derivatives (excluding dracut-based ones such as
 	// Garuda, EndeavourOS, or Arch systems with dracut-hook), explicitly verify the presence
@@ -277,11 +280,12 @@ func missingInitramfsPackages(rootDir, pkgMgrName string) []string {
 			}
 			return []string{"dracut"}
 		}
-		// On openKylin, Detect triggers via /etc/os-release: OpenKylinDriver uses boot=live (/live),
-		// so live-boot + live-boot-initramfs-tools (casper alone is insufficient) and busybox-initramfs are explicitly required.
 		// Note: on openKylin/Ubuntu, busybox-static provides /bin/busybox and "Provides: busybox",
-		// but does NOT include the initramfs-tools hook (without busybox-initramfs, mkinitramfs falls back to klibc-utils,
-		// which lacks tail/grep/sed/tr and causes live-boot to fail with "Unable to find a medium containing a live file system").
+		// but does NOT include the initramfs-tools hook (without busybox-initramfs, mkinitramfs with BUSYBOX=y
+		// either fails or falls back to klibc-utils lacking tail/grep/sed/tr).
+		// When casper is already installed on openKylin (e.g. huanghe arm64 where live-boot is absent
+		// from the repository), DetectInitramfsDriver selects "casper": honor it without forcing live-boot,
+		// while still verifying the busybox-initramfs hook.
 		if initDrv.Name() == "openkylin" {
 			var kylinMissing []string
 			if !hasLiveBootScript(rootDir) {
@@ -291,6 +295,9 @@ func missingInitramfsPackages(rootDir, pkgMgrName string) []string {
 				kylinMissing = append(kylinMissing, "busybox-initramfs")
 			}
 			return kylinMissing
+		}
+		if initDrv.Name() == "casper" && isKylin && !hasInitramfsBusybox(rootDir) {
+			return []string{"busybox-initramfs"}
 		}
 		if initDrv.Name() == "live-boot" && osRel.HasToken("ubuntu") && !hasInitramfsBusybox(rootDir) {
 			return []string{"busybox-initramfs"}
@@ -302,10 +309,30 @@ func missingInitramfsPackages(rootDir, pkgMgrName string) []string {
 	}
 
 	// No live initramfs hook present yet (virgin system):
-	// consult /etc/os-release to choose the distro's native live package.
+	// consult /etc/os-release (and APT package availability when present) to choose the distro's native live package.
 	switch pkgMgrName {
 	case "apt":
+		if isKylin {
+			hasLiveBoot, hasCasper, known := detectAptLivePackages(rootDir)
+			// On openKylin huanghe arm64, live-boot and live-boot-initramfs-tools are absent from the
+			// repository whereas casper is available: fall back to casper whenever APT lists show live-boot
+			// is unavailable (or on arm64 when APT lists have not been downloaded yet).
+			useCasper := (known && !hasLiveBoot && hasCasper) || (!known && goarch == "arm64")
+			var kylinPkgs []string
+			if useCasper {
+				kylinPkgs = append(kylinPkgs, "casper")
+			} else {
+				kylinPkgs = append(kylinPkgs, "live-boot", "live-boot-initramfs-tools")
+			}
+			if !hasInitramfsBusybox(rootDir) {
+				kylinPkgs = append(kylinPkgs, "busybox-initramfs")
+			}
+			return kylinPkgs
+		}
 		if osRel.HasToken("ubuntu") {
+			return []string{"casper"}
+		}
+		if hasLiveBoot, hasCasper, known := detectAptLivePackages(rootDir); known && !hasLiveBoot && hasCasper {
 			return []string{"casper"}
 		}
 		return []string{"live-boot", "live-boot-initramfs-tools"}
@@ -518,6 +545,124 @@ func hasLiveBootScript(rootDir string) bool {
 		}
 	}
 	return false
+}
+
+// detectAptLivePackages checks whether APT metadata in rootDir offers installable candidates
+// for live-boot (+ live-boot-initramfs-tools) and/or casper.
+// Returns known=true only when at least one of the two live frameworks is visible in APT metadata.
+func detectAptLivePackages(rootDir string) (hasLiveBoot, hasCasper, known bool) {
+	if rootDir == "" {
+		rootDir = "/"
+	}
+	cleanRoot := filepath.Clean(rootDir)
+	listsDir := filepath.Join(cleanRoot, "var/lib/apt/lists")
+	entries, err := os.ReadDir(listsDir)
+	if err != nil {
+		return false, false, false
+	}
+
+	hasIndexFiles := false
+	var plainPackagesFiles []string
+	for _, e := range entries {
+		if e.IsDir() || e.Name() == "lock" {
+			continue
+		}
+		hasIndexFiles = true
+		if strings.HasSuffix(e.Name(), "Packages") {
+			plainPackagesFiles = append(plainPackagesFiles, filepath.Join(listsDir, e.Name()))
+		}
+	}
+	if !hasIndexFiles {
+		return false, false, false
+	}
+
+	// On the live host ("/"), prefer apt-cache policy so compressed index formats (.lz4/.gz)
+	// and binary pkgcache.bin are queried in a few milliseconds without scanning raw lists.
+	if cleanRoot == "/" && hasSystemBinary("/", "apt-cache") {
+		cmd := exec.Command("apt-cache", "policy", "live-boot", "live-boot-initramfs-tools", "casper")
+		cmd.Env = append(os.Environ(), "LC_ALL=C", sys.SafeSystemPath)
+		if out, cErr := cmd.Output(); cErr == nil {
+			avail := parseAptCachePolicyCandidates(string(out))
+			hasLiveBoot = avail["live-boot"] && avail["live-boot-initramfs-tools"]
+			hasCasper = avail["casper"]
+			if hasLiveBoot || hasCasper {
+				return hasLiveBoot, hasCasper, true
+			}
+		}
+	}
+
+	if len(plainPackagesFiles) == 0 {
+		return false, false, false
+	}
+	found := scanAptPackagesFiles(plainPackagesFiles)
+	hasLiveBoot = found["live-boot"] && found["live-boot-initramfs-tools"]
+	hasCasper = found["casper"]
+	return hasLiveBoot, hasCasper, hasLiveBoot || hasCasper
+}
+
+func parseAptCachePolicyCandidates(out string) map[string]bool {
+	avail := make(map[string]bool)
+	currentPkg := ""
+	for _, rawLine := range strings.Split(out, "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		if line == "" {
+			continue
+		}
+		if line[0] != ' ' && line[0] != '\t' && strings.HasSuffix(line, ":") {
+			name := strings.TrimSuffix(line, ":")
+			if idx := strings.IndexByte(name, ':'); idx > 0 {
+				name = name[:idx]
+			}
+			currentPkg = strings.TrimSpace(name)
+			continue
+		}
+		if currentPkg == "" {
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "Candidate:") {
+			cand := strings.TrimSpace(strings.TrimPrefix(trimmed, "Candidate:"))
+			if cand != "" && cand != "(none)" {
+				avail[currentPkg] = true
+			}
+		}
+	}
+	return avail
+}
+
+func scanAptPackagesFiles(paths []string) map[string]bool {
+	found := make(map[string]bool, 3)
+	for _, p := range paths {
+		f, err := os.Open(p)
+		if err != nil {
+			continue
+		}
+		scanner := bufio.NewScanner(f)
+		buf := make([]byte, 0, 64*1024)
+		scanner.Buffer(buf, 1024*1024)
+		for scanner.Scan() {
+			ln := scanner.Text()
+			if !strings.HasPrefix(ln, "Package:") {
+				continue
+			}
+			switch strings.TrimSpace(strings.TrimPrefix(ln, "Package:")) {
+			case "live-boot":
+				found["live-boot"] = true
+			case "live-boot-initramfs-tools":
+				found["live-boot-initramfs-tools"] = true
+			case "casper":
+				found["casper"] = true
+			}
+			if found["live-boot"] && found["live-boot-initramfs-tools"] && found["casper"] {
+				break
+			}
+		}
+		f.Close()
+		if found["live-boot"] && found["live-boot-initramfs-tools"] && found["casper"] {
+			break
+		}
+	}
+	return found
 }
 
 // hasInitramfsBusybox verifies that busybox is actually wired into initramfs-tools

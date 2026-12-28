@@ -15,14 +15,18 @@ func (l *LiveBootDriver) Name() string {
 	return "live-boot"
 }
 
-func (l *LiveBootDriver) Detect(rootDir string) bool {
-	if IsDracutSystem(rootDir) {
-		return false
-	}
+func hasLiveBootScripts(rootDir string) bool {
 	return sys.FileExists(rootDir, "usr/share/initramfs-tools/scripts/live") ||
 		sys.FileExists(rootDir, "usr/lib/initramfs-tools/scripts/live") ||
 		sys.FileExists(rootDir, "sbin/live-boot") ||
 		sys.FileExists(rootDir, "usr/sbin/live-boot")
+}
+
+func (l *LiveBootDriver) Detect(rootDir string) bool {
+	if IsDracutSystem(rootDir) {
+		return false
+	}
+	return hasLiveBootScripts(rootDir)
 }
 
 func (l *LiveBootDriver) Build(rootDir string, kernelVersion string, outputPath string) error {

@@ -109,14 +109,13 @@ func TestCheckPrerequisitesVirginDistros(t *testing.T) {
 			mustHave: []string{"squashfs-tools", "xorriso", "git", "rsync", "dracut-live", "grub2-efi-x64", "grub2-tools-extra"},
 		},
 		{
-			name: "openkylin-with-host-esp-and-casper-still-requires-liveboot-busybox-and-grub-efi",
+			name: "virgin-openkylin-amd64-with-host-esp-requires-liveboot-busybox-and-grub-efi",
 			files: map[string]string{
-				"etc/os-release":  "ID=openkylin\n",
-				"usr/bin/apt-get": "#!/bin/sh\n",
-				"bin/busybox":     "#!/bin/sh\n", // preinstalled busybox-static without initramfs-tools hook
-				"usr/bin/busybox": "#!/bin/sh\n",
-				"usr/share/initramfs-tools/scripts/casper":          "# casper only\n",
-				"boot/efi/EFI/BOOT/BOOTX64.EFI":                     "host-shim-or-core",
+				"etc/os-release":                "ID=openkylin\n",
+				"usr/bin/apt-get":               "#!/bin/sh\n",
+				"bin/busybox":                   "#!/bin/sh\n", // preinstalled busybox-static without initramfs-tools hook
+				"usr/bin/busybox":               "#!/bin/sh\n",
+				"boot/efi/EFI/BOOT/BOOTX64.EFI": "host-shim-or-core",
 				"usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed": "signed-vendor-only",
 			},
 			wantMgr: "apt",
@@ -126,6 +125,30 @@ func TestCheckPrerequisitesVirginDistros(t *testing.T) {
 				"busybox-initramfs",
 				"grub-efi-amd64-bin",
 				"grub-common",
+			},
+			mustNot: []string{"casper"},
+		},
+		{
+			name: "openkylin-with-casper-installed-accepts-casper-without-forcing-liveboot",
+			files: map[string]string{
+				"etc/os-release":  "ID=openkylin\nVERSION_CODENAME=huanghe\n",
+				"usr/bin/apt-get": "#!/bin/sh\n",
+				"bin/busybox":     "#!/bin/sh\n", // preinstalled busybox-static without initramfs-tools hook
+				"usr/bin/busybox": "#!/bin/sh\n",
+				"usr/share/initramfs-tools/scripts/casper":          "# casper only\n",
+				"boot/efi/EFI/BOOT/BOOTX64.EFI":                     "host-shim-or-core",
+				"usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed": "signed-vendor-only",
+			},
+			wantMgr: "apt",
+			mustHave: []string{
+				"busybox-initramfs",
+				"grub-efi-amd64-bin",
+				"grub-common",
+			},
+			mustNot: []string{
+				"live-boot",
+				"live-boot-initramfs-tools",
+				"casper",
 			},
 		},
 		{
@@ -895,17 +918,17 @@ func TestCheckPrerequisitesRISCV64UEFI(t *testing.T) {
 	// 4. Monolithic UEFI binary (/usr/lib/grub/riscv64-efi/monolithic/grubriscv64.efi) satisfies UEFI staging check
 	monolithRoot := t.TempDir()
 	writeFakeFiles(t, monolithRoot, map[string]string{
-		"etc/os-release":                                 "ID=debian\n",
-		"usr/bin/apt-get":                                "#!/bin/sh\n",
-		"usr/bin/mksquashfs":                             "#!/bin/sh\n",
-		"usr/bin/xorriso":                                "#!/bin/sh\n",
-		"usr/sbin/mkfs.vfat":                             "#!/bin/sh\n",
-		"usr/bin/mmd":                                    "#!/bin/sh\n",
-		"usr/bin/mcopy":                                  "#!/bin/sh\n",
-		"usr/bin/git":                                    "#!/bin/sh\n",
-		"usr/bin/rsync":                                  "#!/bin/sh\n",
-		"usr/sbin/grub-install":                          "#!/bin/sh\n",
-		"usr/share/initramfs-tools/scripts/live":         "# live\n",
+		"etc/os-release":                         "ID=debian\n",
+		"usr/bin/apt-get":                        "#!/bin/sh\n",
+		"usr/bin/mksquashfs":                     "#!/bin/sh\n",
+		"usr/bin/xorriso":                        "#!/bin/sh\n",
+		"usr/sbin/mkfs.vfat":                     "#!/bin/sh\n",
+		"usr/bin/mmd":                            "#!/bin/sh\n",
+		"usr/bin/mcopy":                          "#!/bin/sh\n",
+		"usr/bin/git":                            "#!/bin/sh\n",
+		"usr/bin/rsync":                          "#!/bin/sh\n",
+		"usr/sbin/grub-install":                  "#!/bin/sh\n",
+		"usr/share/initramfs-tools/scripts/live": "# live\n",
 		"usr/lib/grub/riscv64-efi/monolithic/grubriscv64.efi": "EFI",
 	})
 	monolithPlan, err := CheckPrerequisites(monolithRoot, "riscv64")
@@ -990,17 +1013,17 @@ func TestCheckPrerequisitesLoong64UEFI(t *testing.T) {
 	// 4. Monolithic UEFI binary (/usr/lib/grub/loongarch64-efi/monolithic/grubloongarch64.efi) satisfies UEFI staging check
 	monolithRoot := t.TempDir()
 	writeFakeFiles(t, monolithRoot, map[string]string{
-		"etc/os-release":                                           "ID=debian\n",
-		"usr/bin/apt-get":                                          "#!/bin/sh\n",
-		"usr/bin/mksquashfs":                                       "#!/bin/sh\n",
-		"usr/bin/xorriso":                                          "#!/bin/sh\n",
-		"usr/sbin/mkfs.vfat":                                       "#!/bin/sh\n",
-		"usr/bin/mmd":                                              "#!/bin/sh\n",
-		"usr/bin/mcopy":                                            "#!/bin/sh\n",
-		"usr/bin/git":                                              "#!/bin/sh\n",
-		"usr/bin/rsync":                                            "#!/bin/sh\n",
-		"usr/sbin/grub-install":                                    "#!/bin/sh\n",
-		"usr/share/initramfs-tools/scripts/live":                   "# live\n",
+		"etc/os-release":                         "ID=debian\n",
+		"usr/bin/apt-get":                        "#!/bin/sh\n",
+		"usr/bin/mksquashfs":                     "#!/bin/sh\n",
+		"usr/bin/xorriso":                        "#!/bin/sh\n",
+		"usr/sbin/mkfs.vfat":                     "#!/bin/sh\n",
+		"usr/bin/mmd":                            "#!/bin/sh\n",
+		"usr/bin/mcopy":                          "#!/bin/sh\n",
+		"usr/bin/git":                            "#!/bin/sh\n",
+		"usr/bin/rsync":                          "#!/bin/sh\n",
+		"usr/sbin/grub-install":                  "#!/bin/sh\n",
+		"usr/share/initramfs-tools/scripts/live": "# live\n",
 		"usr/lib/grub/loongarch64-efi/monolithic/grubloongarch64.efi": "EFI",
 	})
 	monolithPlan, err := CheckPrerequisites(monolithRoot, "loong64")
@@ -1290,10 +1313,10 @@ func TestSanitizeLiveSystemNormalizesWiredNetworkingAcrossDistros(t *testing.T) 
 	//    and provisions /etc/systemd/network/20-wired.network + systemd-networkd enablement.
 	debNaked := t.TempDir()
 	writeFakeFiles(t, debNaked, map[string]string{
-		"lib/systemd/systemd":                        "#!/bin/sh\n",
-		"lib/systemd/systemd-networkd":               "#!/bin/sh\n",
+		"lib/systemd/systemd":                         "#!/bin/sh\n",
+		"lib/systemd/systemd-networkd":                "#!/bin/sh\n",
 		"lib/systemd/system/systemd-networkd.service": "[Unit]\n",
-		"etc/network/interfaces":                     "source /etc/network/interfaces.d/*\n\nauto lo\niface lo inet loopback\n\nallow-hotplug enp0s6\niface enp0s6 inet dhcp\n",
+		"etc/network/interfaces":                      "source /etc/network/interfaces.d/*\n\nauto lo\niface lo inet loopback\n\nallow-hotplug enp0s6\niface enp0s6 inet dhcp\n",
 	})
 	if err := SanitizeLiveSystem(debNaked, "naked-live"); err != nil {
 		t.Fatalf("SanitizeLiveSystem(debian naked): %v", err)
@@ -1310,12 +1333,12 @@ func TestSanitizeLiveSystemNormalizesWiredNetworkingAcrossDistros(t *testing.T) 
 	//    strips build-host interface/MAC pins without creating 20-wired.network.
 	nmRoot := t.TempDir()
 	writeFakeFiles(t, nmRoot, map[string]string{
-		"usr/sbin/NetworkManager":                                                "#!/bin/sh\n",
-		"usr/lib/systemd/system/NetworkManager.service":                          "[Unit]\n",
-		"usr/lib/systemd/system/systemd-networkd.service":                        "[Unit]\n",
+		"usr/sbin/NetworkManager":                                               "#!/bin/sh\n",
+		"usr/lib/systemd/system/NetworkManager.service":                         "[Unit]\n",
+		"usr/lib/systemd/system/systemd-networkd.service":                       "[Unit]\n",
 		"etc/NetworkManager/system-connections/Wired connection 1.nmconnection": "[connection]\nid=Wired connection 1\ntype=ethernet\ninterface-name=ens18\n\n[ethernet]\nmac-address=52:54:00:11:22:33\n\n[ipv4]\nmethod=auto\n",
-		"etc/sysconfig/network/ifcfg-lo":                                         "STARTMODE='nfsroot'\n",
-		"etc/sysconfig/network/ifcfg-ens18":                                      "BOOTPROTO='dhcp'\n",
+		"etc/sysconfig/network/ifcfg-lo":                                        "STARTMODE='nfsroot'\n",
+		"etc/sysconfig/network/ifcfg-ens18":                                     "BOOTPROTO='dhcp'\n",
 	})
 	if err := SanitizeLiveSystem(nmRoot, "desktop-live"); err != nil {
 		t.Fatalf("SanitizeLiveSystem(NetworkManager): %v", err)
@@ -1355,5 +1378,82 @@ func TestSanitizeLiveSystemNormalizesWiredNetworkingAcrossDistros(t *testing.T) 
 	rawClone, _ := os.ReadFile(exClone)
 	if strings.Contains(string(rawClone), "etc/NetworkManager/system-connections/*") {
 		t.Errorf("ModeClone excludes.list should preserve sanitized NetworkManager connections")
+	}
+}
+
+func TestCheckPrerequisitesOpenKylinArm64CasperFallback(t *testing.T) {
+	// 1. Virgin openKylin huanghe arm64 without APT lists yet -> defaults to casper + busybox-initramfs
+	virginArm64 := t.TempDir()
+	writeFakeFiles(t, virginArm64, map[string]string{
+		"etc/os-release":  "ID=openkylin\nVERSION_ID=\"3.0\"\nVERSION_CODENAME=huanghe\n",
+		"usr/bin/apt-get": "#!/bin/sh\n",
+		"bin/busybox":     "#!/bin/sh\n",
+	})
+	planVirgin, err := CheckPrerequisites(virginArm64, "arm64")
+	if err != nil {
+		t.Fatalf("CheckPrerequisites(virgin openKylin arm64): %v", err)
+	}
+	for _, want := range []string{"casper", "busybox-initramfs", "grub-efi-arm64-bin", "grub-common", "grub2-common"} {
+		if !slices.Contains(planVirgin.MissingPackages, want) {
+			t.Errorf("virgin openKylin arm64 missing %q in %v", want, planVirgin.MissingPackages)
+		}
+	}
+	for _, unwanted := range []string{"live-boot", "live-boot-initramfs-tools", "isolinux", "syslinux-common"} {
+		if slices.Contains(planVirgin.MissingPackages, unwanted) {
+			t.Errorf("virgin openKylin arm64 must not request %q in %v", unwanted, planVirgin.MissingPackages)
+		}
+	}
+
+	// 2. Virgin openKylin with APT lists offering only casper (no live-boot) -> selects casper even on non-arm64
+	aptCasperOnly := t.TempDir()
+	writeFakeFiles(t, aptCasperOnly, map[string]string{
+		"etc/os-release":  "ID=openkylin\nVERSION_CODENAME=huanghe\n",
+		"usr/bin/apt-get": "#!/bin/sh\n",
+		"var/lib/apt/lists/mirrors.aliyun.com_openkylin_dists_huanghe_main_binary-riscv64_Packages": "Package: casper\nVersion: 1.490\n\nPackage: busybox-initramfs\nVersion: 1:1.36.1\n",
+	})
+	planAptCasper, err := CheckPrerequisites(aptCasperOnly, "riscv64")
+	if err != nil {
+		t.Fatalf("CheckPrerequisites(openKylin APT casper-only): %v", err)
+	}
+	if !slices.Contains(planAptCasper.MissingPackages, "casper") {
+		t.Errorf("expected casper when APT lists lack live-boot, got %v", planAptCasper.MissingPackages)
+	}
+	if slices.Contains(planAptCasper.MissingPackages, "live-boot") || slices.Contains(planAptCasper.MissingPackages, "live-boot-initramfs-tools") {
+		t.Errorf("must not request live-boot when absent from APT lists: %v", planAptCasper.MissingPackages)
+	}
+
+	// 3. openKylin huanghe arm64 once casper + busybox-initramfs + tools are installed -> 0 missing packages
+	satisfiedArm64 := t.TempDir()
+	writeFakeFiles(t, satisfiedArm64, map[string]string{
+		"etc/os-release":                                 "ID=openkylin\nVERSION_ID=\"3.0\"\nVERSION_CODENAME=huanghe\n",
+		"usr/bin/apt-get":                                "#!/bin/sh\n",
+		"usr/bin/mksquashfs":                             "#!/bin/sh\n",
+		"usr/bin/xorriso":                                "#!/bin/sh\n",
+		"usr/sbin/mkfs.vfat":                             "#!/bin/sh\n",
+		"usr/bin/mmd":                                    "#!/bin/sh\n",
+		"usr/bin/mcopy":                                  "#!/bin/sh\n",
+		"usr/bin/git":                                    "#!/bin/sh\n",
+		"usr/bin/rsync":                                  "#!/bin/sh\n",
+		"usr/lib/initramfs-tools/bin/busybox":            "#!/bin/sh\n",
+		"usr/share/initramfs-tools/scripts/casper":       "# casper\n",
+		"usr/sbin/grub-install":                          "#!/bin/sh\n",
+		"usr/lib/grub/arm64-efi/monolithic/grubaa64.efi": "efi",
+	})
+	planSatisfied, err := CheckPrerequisites(satisfiedArm64, "arm64")
+	if err != nil {
+		t.Fatalf("CheckPrerequisites(satisfied openKylin arm64 casper): %v", err)
+	}
+	if len(planSatisfied.MissingPackages) != 0 {
+		t.Errorf("expected 0 missing packages on openKylin arm64 with casper, got %v", planSatisfied.MissingPackages)
+	}
+
+	// 4. Unit test for parseAptCachePolicyCandidates
+	policyOut := "live-boot:\n  Installed: (none)\n  Candidate: (none)\n  Version table:\ncasper:\n  Installed: (none)\n  Candidate: 1.490kylin1\n  Version table:\n     1.490kylin1 500\n"
+	cands := parseAptCachePolicyCandidates(policyOut)
+	if cands["live-boot"] {
+		t.Errorf("live-boot with Candidate: (none) must not be marked available")
+	}
+	if !cands["casper"] {
+		t.Errorf("casper with Candidate: 1.490kylin1 must be marked available")
 	}
 }

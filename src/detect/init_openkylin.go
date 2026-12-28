@@ -14,11 +14,21 @@ func (k *OpenKylinDriver) Name() string {
 	return "openkylin"
 }
 
-func (k *OpenKylinDriver) Detect(rootDir string) bool {
+func isOpenKylinRoot(rootDir string) bool {
 	if sys.ReadOSRelease(rootDir).ID == "openkylin" {
 		return true
 	}
 	return sys.FileExists(rootDir, "usr/bin/kylin-os-installer")
+}
+
+func (k *OpenKylinDriver) Detect(rootDir string) bool {
+	if IsDracutSystem(rootDir) || !isOpenKylinRoot(rootDir) {
+		return false
+	}
+	// Only select OpenKylinDriver (boot=live, /live) when live-boot is actually installed;
+	// if casper is installed instead (e.g. openKylin huanghe arm64 where live-boot is absent
+	// from the repository), fall through to CasperDriver (boot=casper, /casper).
+	return hasLiveBootScripts(rootDir)
 }
 
 func (k *OpenKylinDriver) Build(rootDir string, kernelVersion string, outputPath string) error {
