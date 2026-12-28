@@ -3061,3 +3061,155 @@ func TestKrillAndFinalizerDeterministicWiredNetworking(t *testing.T) {
 		t.Errorf("ValidateNetworkPlan should reject placeholder 'auto' interface for static IP")
 	}
 }
+
+func TestDetectDefaultHostnamePreservesCurrentHostnameOverDistro(t *testing.T) {
+	cases := []struct {
+		name       string
+		kernelHost string
+		etcFile    string
+		want       string
+	}{
+		{
+			name:       "preserves live kernel hostname instead of distro name",
+			kernelHost: "live",
+			etcFile:    "live\n",
+			want:       "live",
+		},
+		{
+			name:       "preserves live-system and localhost without distro fallback",
+			kernelHost: "live-system",
+			etcFile:    "live-system\n",
+			want:       "live-system",
+		},
+		{
+			name:       "preserves linux hostname without replacing with distro ID",
+			kernelHost: "linux",
+			etcFile:    "linux\n",
+			want:       "linux",
+		},
+		{
+			name:       "prefers active kernel hostname over stale /etc/hostname",
+			kernelHost: "mybox",
+			etcFile:    "oldbox\n",
+			want:       "mybox",
+		},
+		{
+			name:       "falls back to /etc/hostname when kernel hostname is uninitialized",
+			kernelHost: "(none)",
+			etcFile:    "# comment\ncolibri\n",
+			want:       "colibri",
+		},
+		{
+			name:       "falls back to generic linux when both kernel and /etc/hostname are empty",
+			kernelHost: "",
+			etcFile:    "# only comment\n\n",
+			want:       "linux",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := detectDefaultHostname(tc.kernelHost, []byte(tc.etcFile)); got != tc.want {
+				t.Fatalf("detectDefaultHostname(%q, %q) = %q, want %q", tc.kernelHost, tc.etcFile, got, tc.want)
+			}
+		})
+	}
+
+	if host, err := os.Hostname(); err == nil && cleanDetectedHostname(host) != "" {
+		defs := DetectSystemDefaults("live")
+		if defs.Hostname != cleanDetectedHostname(host) {
+			t.Fatalf("DetectSystemDefaults().Hostname = %q, want current os.Hostname() %q", defs.Hostname, cleanDetectedHostname(host))
+		}
+	}
+}
+
+func TestLiveMetadataAndKrillEmptyHostnameFieldPreserveRemasteredHost(t *testing.T) {
+	// 1. WriteLiveMetadata captures liveroot/etc/hostname automatically so Ubuntu casper's
+	//    runtime "ubuntu" override cannot clobber "naked" or "colibri" during installation.
+	liveRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(liveRoot, "etc"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(liveRoot, "etc/hostname"), []byte("colibri\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteLiveMetadata(liveRoot, LiveMetadata{Mode: sys.ModeStandard, LiveUser: "live", InitramfsDriver: "casper"}); err != nil {
+		t.Fatalf("WriteLiveMetadata: %v", err)
+	}
+
+	// Simulate casper overwriting live /etc/hostname with "ubuntu" at boot
+	if err := os.WriteFile(filepath.Join(liveRoot, "etc/hostname"), []byte("ubuntu\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	meta := ReadLiveMetadata(liveRoot, "")
+	if meta.Hostname != "colibri" {
+		t.Fatalf("ReadLiveMetadata().Hostname = %q, want \"colibri\"", meta.Hostname)
+	}
+	defs := DetectLiveSystemDefaults(meta)
+	if defs.Hostname != "colibri" {
+		t.Fatalf("DetectLiveSystemDefaults().Hostname = %q, want \"colibri\"", defs.Hostname)
+	}
+
+	// 2. Fallback for legacy ISOs without hostname= in live.conf: inspect filesystem.squashfs:/etc/hostname
+	if mksq, err := exec.LookPath("mksquashfs"); err == nil {
+		if _, uErr := exec.LookPath("unsquashfs"); uErr == nil {
+			sqSrc := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(sqSrc, "etc"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(sqSrc, "etc/hostname"), []byte("naked\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			sqImg := filepath.Join(t.TempDir(), "filesystem.squashfs")
+			if out, bErr := exec.Command(mksq, sqSrc, sqImg, "-noappend", "-quiet").CombinedOutput(); bErr != nil {
+				t.Fatalf("mksquashfs failed: %v (%s)", bErr, string(out))
+			}
+
+			legacyOverlay := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(legacyOverlay, "etc/penguins-eggs.d"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			// Legacy live.conf without hostname=, while casper set /etc/hostname to "ubuntu"
+			if err := os.WriteFile(filepath.Join(legacyOverlay, LiveMarkerRelPath), []byte("mode=standard\nlive_user=live\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(legacyOverlay, "etc/hostname"), []byte("ubuntu\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			legacyMeta := ReadLiveMetadata(legacyOverlay, sqImg)
+			if legacyMeta.Hostname != "naked" {
+				t.Fatalf("legacy ReadLiveMetadata(squashfs).Hostname = %q, want \"naked\"", legacyMeta.Hostname)
+			}
+		}
+	}
+
+	// 3. Krill TUI keeps the Hostname textinput empty by default (placeholder "system hostname"),
+	//    while buildPlan() and viewSummary() automatically use the remastered hostname ("colibri").
+	fakeSquash := filepath.Join(liveRoot, "filesystem.squashfs")
+	if err := os.WriteFile(fakeSquash, []byte("fake"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	m, err := newKrillModel(KrillOptions{
+		RootDir:    liveRoot,
+		SquashPath: fakeSquash,
+		AppVersion: "26.12.28",
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "no disk") {
+			t.Skipf("no disk detected in test environment: %v", err)
+		}
+		t.Fatalf("newKrillModel: %v", err)
+	}
+	if gotVal := m.userInputs[userFieldHostname].Value(); gotVal != "" {
+		t.Fatalf("Krill Users Hostname input should start empty by default, got %q", gotVal)
+	}
+	plan, err := m.buildPlan()
+	if err != nil {
+		t.Fatalf("buildPlan with empty Hostname field: %v", err)
+	}
+	if plan.Hostname != "colibri" {
+		t.Fatalf("plan.Hostname = %q, want remastered hostname \"colibri\"", plan.Hostname)
+	}
+}

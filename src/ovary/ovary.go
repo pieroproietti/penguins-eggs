@@ -117,6 +117,11 @@ func Preflight(opts ProduceOptions) (*PreflightReport, error) {
 	}
 
 	bootCfg := profile.BootConfig(volLabel)
+	if profile.Initramfs.Name() == "casper" {
+		if casperHost := sanitizeNamePart(hostID.Hostname); casperHost != "" && casperHost != "unknown" {
+			bootCfg.KernelArgs = appendCasperHostnameArg(bootCfg.KernelArgs, casperHost)
+		}
+	}
 	if opts.Mode == sys.ModeCrypted {
 		bootCfg.KernelArgs = strings.TrimSpace(bootCfg.KernelArgs) + " live-media=/dev/mapper/live-root"
 	}
@@ -548,4 +553,30 @@ func printPreflightSummary(r *PreflightReport, opts ProduceOptions) {
 	fmt.Printf("ISO UUID:         %s\n", r.IsoUUID)
 	fmt.Printf("ISO Output:       %s (volid: %s)\n", r.OutputISO, r.VolumeLabel)
 	fmt.Println("========================================")
+}
+
+func appendCasperHostnameArg(kernelArgs, hostname string) string {
+	hostname = strings.TrimSpace(hostname)
+	if hostname == "" {
+		return kernelArgs
+	}
+	fields := strings.Fields(kernelArgs)
+	for _, f := range fields {
+		if strings.HasPrefix(f, "hostname=") {
+			return kernelArgs
+		}
+	}
+	var out []string
+	inserted := false
+	for _, f := range fields {
+		out = append(out, f)
+		if !inserted && f == "boot=casper" {
+			out = append(out, "hostname="+hostname)
+			inserted = true
+		}
+	}
+	if !inserted {
+		out = append(out, "hostname="+hostname)
+	}
+	return strings.Join(out, " ")
 }

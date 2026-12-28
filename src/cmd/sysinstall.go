@@ -44,7 +44,7 @@ func runSysinstall(args []string) int {
 	device := fs.String("device", "", "Target disk for Krill (e.g. /dev/vda, /dev/sda)")
 	fsType := fs.String("fstype", "", "Root filesystem for Krill (ext4, btrfs, xfs, f2fs)")
 	swapChoice := fs.String("swap", "none", "Swap mode for Krill (none, small, suspend, file)")
-	hostname := fs.String("hostname", "", "Hostname for the installed system")
+	hostname := fs.String("hostname", "", "Hostname for the installed system (default: current hostname)")
 	login := fs.String("user", krill.DefaultKrillUser, "Administrator username in standard mode (Krill)")
 	password := fs.String("password", krill.DefaultKrillPass, "User password in standard mode (Krill)")
 	rootPassword := fs.String("root-password", "", "Root password for Krill (default: same as user password)")

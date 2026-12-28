@@ -1457,3 +1457,15 @@ func TestCheckPrerequisitesOpenKylinArm64CasperFallback(t *testing.T) {
 		t.Errorf("casper with Candidate: 1.490kylin1 must be marked available")
 	}
 }
+
+func TestAppendCasperHostnameArg(t *testing.T) {
+	got := appendCasperHostnameArg("boot=casper quiet splash", "colibri")
+	want := "boot=casper hostname=colibri quiet splash"
+	if got != want {
+		t.Fatalf("appendCasperHostnameArg = %q, want %q", got, want)
+	}
+	already := appendCasperHostnameArg("boot=casper hostname=naked quiet splash", "colibri")
+	if already != "boot=casper hostname=naked quiet splash" {
+		t.Fatalf("appendCasperHostnameArg must not duplicate hostname=, got %q", already)
+	}
+}

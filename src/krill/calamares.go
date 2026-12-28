@@ -60,7 +60,7 @@ func SetupCalamaresConfig(opts CalamaresOptions) error {
 	}
 
 	meta := ReadLiveMetadata(rootDir, squashPath)
-	defaults := DetectSystemDefaults(meta.LiveUser)
+	defaults := DetectLiveSystemDefaults(meta)
 
 	_ = os.RemoveAll(configDir)
 	for _, sub := range []string{"modules", "branding/eggs", "qml"} {

@@ -118,7 +118,7 @@ func BuildUnattendedPlan(opts KrillOptions) (*InstallPlan, SystemDefaults, error
 	}
 
 	meta := ReadLiveMetadata(rootDir, squashPath)
-	defaults := DetectSystemDefaults(meta.LiveUser)
+	defaults := DetectLiveSystemDefaults(meta)
 
 	targetDevice := strings.TrimSpace(opts.Device)
 	disks, _, storageErr := DetectStorage()
@@ -478,7 +478,7 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 	}
 
 	meta := ReadLiveMetadata(rootDir, squashPath)
-	defaults := DetectSystemDefaults(meta.LiveUser)
+	defaults := DetectLiveSystemDefaults(meta)
 
 	disks, allParts, storageErr := DetectStorage()
 	rootParts := CandidateRootPartitions(allParts)
@@ -580,7 +580,6 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 	login := orStr(opts.Login, DefaultKrillUser)
 	fullname := orStr(opts.Fullname, login)
 	userPass := orStr(opts.UserPass, DefaultKrillPass)
-	hostname := orStr(opts.Hostname, defaults.Hostname)
 
 	userInputs := make([]textinput.Model, 5)
 	for i := range userInputs {
@@ -599,7 +598,7 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 	userInputs[userFieldRootPass].Placeholder = "empty = same as user"
 	userInputs[userFieldRootPass].SetValue(opts.RootPass)
 	userInputs[userFieldHostname].Placeholder = "system hostname"
-	userInputs[userFieldHostname].SetValue(hostname)
+	userInputs[userFieldHostname].SetValue(strings.TrimSpace(opts.Hostname))
 
 	netInputs := make([]textinput.Model, 4)
 	for i := range netInputs {
@@ -1199,7 +1198,7 @@ func (m krillModel) buildPlan() (*InstallPlan, error) {
 		Login:               strings.TrimSpace(m.userInputs[userFieldLogin].Value()),
 		UserPass:            m.userInputs[userFieldUserPass].Value(),
 		RootPass:            m.userInputs[userFieldRootPass].Value(),
-		Hostname:            strings.TrimSpace(m.userInputs[userFieldHostname].Value()),
+		Hostname:            orStr(strings.TrimSpace(m.userInputs[userFieldHostname].Value()), m.defaults.Hostname),
 		Autologin:           m.autologin,
 		Groups:              m.defaults.UserGroups,
 		Language:            m.langList[m.langIdx],
@@ -1590,7 +1589,7 @@ func (m krillModel) viewSummary() string {
 	stepsView := m.renderSteps(6)
 
 	login := strings.TrimSpace(m.userInputs[userFieldLogin].Value())
-	hostname := strings.TrimSpace(m.userInputs[userFieldHostname].Value())
+	hostname := orStr(strings.TrimSpace(m.userInputs[userFieldHostname].Value()), m.defaults.Hostname)
 	userMask := maskPassword(m.userInputs[userFieldUserPass].Value())
 	rootVal := m.userInputs[userFieldRootPass].Value()
 	if rootVal == "" {
