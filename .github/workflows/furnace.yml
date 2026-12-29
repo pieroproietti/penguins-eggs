@@ -21,6 +21,8 @@ on:
           - opensuse-amd64
           - ubuntu-amd64
           - debian-arm64
+          - openkylin-arm64
+          - ubuntu-arm64
           - debian-riscv64
           - debian-loong64
       pkg_source:
@@ -120,22 +122,22 @@ jobs:
                 LAB_ARCH="loong64"
                 LAB_PORT="2266"
                 ;;
-              debian-arm64)
+              *-arm64)
                 DEFAULT_ARCH="arm64"
                 if [ -n "$INPUT_VMID" ] && [ "$INPUT_VMID" != "0" ]; then
                   VMID="$INPUT_VMID"
                 else
-                  VMID=$(SSHPASS="$PROXMOX_PASSWD" sshpass -e ssh -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${PVE_USER}@${PVE_HOST}" '
-                    export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
-                    DETECTED=$(qm list | awk "\$1 >= 300 && \$1 <= 320 && tolower(\$2) ~ /(arm64|aarch64)/ {print \$1; exit}")
-                    if [ -n "$DETECTED" ]; then
-                      echo "$DETECTED"
-                    else
-                      echo "320"
-                    fi
-                  ')
+                  case "$TARGET_OS" in
+                    debian-arm64)    VMID=320 ;;
+                    openkylin-arm64) VMID=321 ;;
+                    ubuntu-arm64)    VMID=322 ;;
+                    *)
+                      echo "❌ Unrecognized arm64 distro '${TARGET_OS}' and no vmid specified!" >&2
+                      exit 1
+                      ;;
+                  esac
                 fi
-                echo "🎯 Target Proxmox VMID for debian-arm64: ${VMID}"
+                echo "🎯 Target Proxmox VMID for ${TARGET_OS}: ${VMID}"
                 ;;
               *)
                 DEFAULT_ARCH="amd64"
@@ -205,6 +207,7 @@ jobs:
       - name: 🔄 Boot VM and Wait for SSH
         env:
           TARGET_OS: ${{ env.TARGET_OS }}
+          TARGET_ARCH: ${{ env.TARGET_ARCH }}
           LAB_ARCH: ${{ env.LAB_ARCH }}
           LAB_PORT: ${{ env.LAB_PORT }}
           SSHPASS_PVE: ${{ env.PVE_PASS }}
@@ -394,7 +397,7 @@ jobs:
             echo "LAB_MODE=$LAB_MODE" >> "$GITHUB_ENV"
             echo "LAB_VMID=$ACTIVE_VMID" >> "$GITHUB_ENV"
           else
-            if [ "$TARGET_OS" = "debian-arm64" ]; then
+            if [ "${TARGET_ARCH:-}" = "arm64" ]; then
               DETECT_TRIES=180
               DETECT_SLEEP=3
               SSH_CONNECT_TIMEOUT=5
@@ -499,7 +502,7 @@ jobs:
           PRE_BOOT_ID=""
           if [ -n "${LAB_ARCH:-}" ]; then
             PRE_BOOT_ID=$(timeout 30 sshpass -e ssh -n $SSH_OPTS "${VM_USER}@${SSH_HOST}" "cat /proc/sys/kernel/random/boot_id")
-          elif [ "$TARGET_OS" = "debian-arm64" ]; then
+          elif [ "${TARGET_ARCH:-}" = "arm64" ]; then
             PRE_BOOT_ID=$(sshpass -e ssh $SSH_OPTS "${VM_USER}@${SSH_HOST}" "cat /proc/sys/kernel/random/boot_id")
           fi
 
@@ -808,8 +811,8 @@ jobs:
               sleep 5
             done
           else
-            case "$TARGET_OS" in
-              debian-arm64)
+            case "${TARGET_ARCH:-}" in
+              arm64)
                 sleep 15
                 WAITED=0
                 while true; do
@@ -886,6 +889,7 @@ jobs:
         if: always()
         env:
           TARGET_OS: ${{ env.TARGET_OS || inputs.os }}
+          TARGET_ARCH: ${{ env.TARGET_ARCH }}
           LAB_ARCH: ${{ env.LAB_ARCH }}
           LAB_MODE: ${{ env.LAB_MODE }}
           SSH_HOST: ${{ env.SSH_HOST }}
@@ -979,8 +983,8 @@ jobs:
             echo "🛑 Stopping ${RESOLVED_LAB_ARCH}/furnace via lab..."
             run_lab_stop stop "$RESOLVED_LAB_ARCH" furnace --timeout 15
           else
-            case "${TARGET_OS}" in
-              debian-arm64)
+            case "${TARGET_ARCH:-${TARGET_OS}}" in
+              arm64|*-arm64)
                 if [ -n "${VMID:-}" ] && [ -n "${SSHPASS_PVE:-}" ]; then
                   SSHPASS="$SSHPASS_PVE" sshpass -e ssh $SSH_OPTS "${PVE_USER:-root}@${PVE_HOST:-192.168.1.2}" \
                     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH; qm stop ${VMID} || true"
