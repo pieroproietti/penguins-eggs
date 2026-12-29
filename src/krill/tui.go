@@ -118,7 +118,7 @@ func BuildUnattendedPlan(opts KrillOptions) (*InstallPlan, SystemDefaults, error
 	}
 
 	meta := ReadLiveMetadata(rootDir, squashPath)
-	defaults := DetectLiveSystemDefaults(meta)
+	defaults := DetectSystemDefaults(meta.LiveUser)
 
 	targetDevice := strings.TrimSpace(opts.Device)
 	disks, _, storageErr := DetectStorage()
@@ -173,9 +173,6 @@ func BuildUnattendedPlan(opts KrillOptions) (*InstallPlan, SystemDefaults, error
 		rootPass = userPass
 	}
 	hostname := strings.TrimSpace(opts.Hostname)
-	if hostname == "" {
-		hostname = defaults.Hostname
-	}
 
 	var pkgMgrName, initDrvName string
 	if prof, err := detect.DetectProfile(rootDir, detect.DefaultPackageManagers(), detect.DefaultInitramfsDrivers()); err == nil {
@@ -239,10 +236,11 @@ func RunKrillUnattended(opts KrillOptions) error {
 	fmt.Printf("Source:       %s (live mode: %s)\n", plan.UnpackSource, plan.LiveMeta.Mode)
 	fmt.Printf("Destination:  %s (ALL DATA WILL BE ERASED)\n", plan.Device)
 	fmt.Printf("Filesystem:   %s (swap: %s)\n", plan.FsType, plan.Swap)
+	hostSummary := orStr(plan.Hostname, "(unchanged)")
 	if plan.LiveMeta.Mode == sys.ModeStandard {
-		fmt.Printf("User:         %s (hostname: %s)\n", plan.Login, plan.Hostname)
+		fmt.Printf("User:         %s (hostname: %s)\n", plan.Login, hostSummary)
 	} else {
-		fmt.Printf("Users:        preserved from clone (hostname: %s)\n", plan.Hostname)
+		fmt.Printf("Users:        preserved from clone (hostname: %s)\n", hostSummary)
 	}
 	fmt.Println("==================================================")
 
@@ -478,7 +476,7 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 	}
 
 	meta := ReadLiveMetadata(rootDir, squashPath)
-	defaults := DetectLiveSystemDefaults(meta)
+	defaults := DetectSystemDefaults(meta.LiveUser)
 
 	disks, allParts, storageErr := DetectStorage()
 	rootParts := CandidateRootPartitions(allParts)
@@ -580,6 +578,7 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 	login := orStr(opts.Login, DefaultKrillUser)
 	fullname := orStr(opts.Fullname, login)
 	userPass := orStr(opts.UserPass, DefaultKrillPass)
+	hostname := strings.TrimSpace(opts.Hostname)
 
 	userInputs := make([]textinput.Model, 5)
 	for i := range userInputs {
@@ -597,8 +596,8 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 	userInputs[userFieldRootPass].EchoCharacter = '*'
 	userInputs[userFieldRootPass].Placeholder = "empty = same as user"
 	userInputs[userFieldRootPass].SetValue(opts.RootPass)
-	userInputs[userFieldHostname].Placeholder = "system hostname"
-	userInputs[userFieldHostname].SetValue(strings.TrimSpace(opts.Hostname))
+	userInputs[userFieldHostname].Placeholder = "empty = unchanged"
+	userInputs[userFieldHostname].SetValue(hostname)
 
 	netInputs := make([]textinput.Model, 4)
 	for i := range netInputs {
@@ -1198,7 +1197,7 @@ func (m krillModel) buildPlan() (*InstallPlan, error) {
 		Login:               strings.TrimSpace(m.userInputs[userFieldLogin].Value()),
 		UserPass:            m.userInputs[userFieldUserPass].Value(),
 		RootPass:            m.userInputs[userFieldRootPass].Value(),
-		Hostname:            orStr(strings.TrimSpace(m.userInputs[userFieldHostname].Value()), m.defaults.Hostname),
+		Hostname:            strings.TrimSpace(m.userInputs[userFieldHostname].Value()),
 		Autologin:           m.autologin,
 		Groups:              m.defaults.UserGroups,
 		Language:            m.langList[m.langIdx],
@@ -1589,7 +1588,7 @@ func (m krillModel) viewSummary() string {
 	stepsView := m.renderSteps(6)
 
 	login := strings.TrimSpace(m.userInputs[userFieldLogin].Value())
-	hostname := orStr(strings.TrimSpace(m.userInputs[userFieldHostname].Value()), m.defaults.Hostname)
+	hostname := orStr(strings.TrimSpace(m.userInputs[userFieldHostname].Value()), "(unchanged)")
 	userMask := maskPassword(m.userInputs[userFieldUserPass].Value())
 	rootVal := m.userInputs[userFieldRootPass].Value()
 	if rootVal == "" {

@@ -159,14 +159,13 @@ func runDetect(args []string) int {
 	} else {
 		fmt.Println("Live Session:     no (installed system or chroot)")
 	}
-	var liveMeta krill.LiveMetadata
 	if sqPath, err := krill.FindSquashfsPathAt(targetRoot); err == nil {
-		liveMeta = krill.ReadLiveMetadata(targetRoot, sqPath)
+		meta := krill.ReadLiveMetadata(targetRoot, sqPath)
 		fmt.Printf("Live SquashFS:    %s\n", sqPath)
-		if liveMeta.Mode == sys.ModeStandard && liveMeta.LiveUser != "" {
-			fmt.Printf("Live Mode:        %s (temporary user: %s)\n", liveMeta.Mode, liveMeta.LiveUser)
+		if meta.Mode == sys.ModeStandard && meta.LiveUser != "" {
+			fmt.Printf("Live Mode:        %s (temporary user: %s)\n", meta.Mode, meta.LiveUser)
 		} else {
-			fmt.Printf("Live Mode:        %s\n", liveMeta.Mode)
+			fmt.Printf("Live Mode:        %s\n", meta.Mode)
 		}
 	}
 
@@ -181,7 +180,7 @@ func runDetect(args []string) int {
 	fmt.Printf("Installer:        %s (calamares=%v, display=%v)\n", recEngine, hasCal, hasDisp)
 
 	// 3. Network & System Defaults
-	defs := krill.DetectLiveSystemDefaults(liveMeta)
+	defs := krill.DetectSystemDefaults("")
 	fw := krill.FirmwareLabel()
 	fmt.Println("--- Network & System ---")
 	fmt.Printf("Firmware:         %s (default table: %s)\n", fw, krill.DefaultTableType())
@@ -293,12 +292,11 @@ func buildDetectReportJSON(targetRoot, cleanRoot, volLabel string, pkgMgr detect
 		rep.InitramfsName = boot.InitramfsName
 		rep.KernelArgs = boot.KernelArgs
 	}
-	var liveMeta krill.LiveMetadata
 	if sqPath, err := krill.FindSquashfsPathAt(targetRoot); err == nil {
-		liveMeta = krill.ReadLiveMetadata(targetRoot, sqPath)
+		meta := krill.ReadLiveMetadata(targetRoot, sqPath)
 		rep.LiveSquashFS = sqPath
-		rep.LiveMode = string(liveMeta.Mode)
-		rep.LiveUser = liveMeta.LiveUser
+		rep.LiveMode = string(meta.Mode)
+		rep.LiveUser = meta.LiveUser
 	}
 	if cleanRoot == "/" {
 		rep.HasCalamares = krill.HasCalamaresBinary()
@@ -307,7 +305,7 @@ func buildDetectReportJSON(targetRoot, cleanRoot, volLabel string, pkgMgr detect
 		rep.RecommendedInstaller = string(recEngine)
 		rep.Firmware = krill.FirmwareLabel()
 		rep.TableType = krill.DefaultTableType()
-		defs := krill.DetectLiveSystemDefaults(liveMeta)
+		defs := krill.DetectSystemDefaults("")
 		rep.Hostname = defs.Hostname
 		rep.Filesystems = krill.AvailableFilesystems()
 		if disks, _, err := krill.DetectStorage(); err == nil {

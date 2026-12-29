@@ -692,17 +692,6 @@ func CandidateHomePartitions(all []PartitionInfo, rootPartPath, espPartPath stri
 	return out
 }
 
-// DetectLiveSystemDefaults returns system defaults for an installation from a live ISO,
-// preferring the authentic hostname captured in LiveMetadata (or inside filesystem.squashfs)
-// over any transient hostname injected at boot by live initramfs hooks (such as Ubuntu casper's "ubuntu").
-func DetectLiveSystemDefaults(meta LiveMetadata) SystemDefaults {
-	d := DetectSystemDefaults(meta.LiveUser)
-	if h := cleanDetectedHostname(meta.Hostname); h != "" {
-		d.Hostname = h
-	}
-	return d
-}
-
 // DetectSystemDefaults detects distro name, locale, timezone, keyboard, groups, and network from the live system.
 func DetectSystemDefaults(liveUser string) SystemDefaults {
 	d := SystemDefaults{
@@ -726,10 +715,19 @@ func DetectSystemDefaults(liveUser string) SystemDefaults {
 		d.DistroID = sanitizeBootloaderID(osRel.ID)
 	}
 
-	// 2. Hostname: default to the running system's hostname (never fall back to distro ID)
-	kernelHost, _ := os.Hostname()
-	hostnameRaw, _ := os.ReadFile("/etc/hostname")
-	d.Hostname = detectDefaultHostname(kernelHost, hostnameRaw)
+	// 2. Hostname
+	if raw, err := os.ReadFile("/etc/hostname"); err == nil {
+		for _, ln := range strings.Split(string(raw), "\n") {
+			h := strings.TrimSpace(ln)
+			if h != "" && !strings.HasPrefix(h, "#") && h != "localhost" && h != "live" && h != "live-system" {
+				d.Hostname = h
+				break
+			}
+		}
+	}
+	if d.Hostname == "linux" && d.DistroID != "" {
+		d.Hostname = d.DistroID
+	}
 
 	// 3. Language
 	if lang := strings.TrimSpace(os.Getenv("LANG")); lang != "" && lang != "C" && lang != "POSIX" {
@@ -991,37 +989,4 @@ func parseAlpineLoadkmapConfig(content string) (layout, variant string) {
 		return base, ""
 	}
 	return "", ""
-}
-
-// detectDefaultHostname preserves the live system's current hostname (matching `hostname` / os.Hostname(),
-// with /etc/hostname as fallback) instead of replacing values like "live" or "linux" with the distro name.
-func detectDefaultHostname(kernelHost string, hostnameFileRaw []byte) string {
-	if h := cleanDetectedHostname(kernelHost); h != "" {
-		return h
-	}
-	if h := parseHostnameContent(hostnameFileRaw); h != "" {
-		return h
-	}
-	return "linux"
-}
-
-func parseHostnameContent(hostnameFileRaw []byte) string {
-	for _, ln := range strings.Split(string(hostnameFileRaw), "\n") {
-		trimmed := strings.TrimSpace(ln)
-		if strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		if h := cleanDetectedHostname(trimmed); h != "" {
-			return h
-		}
-	}
-	return ""
-}
-
-func cleanDetectedHostname(raw string) string {
-	h := strings.TrimSpace(raw)
-	if h == "" || h == "(none)" {
-		return ""
-	}
-	return h
 }
