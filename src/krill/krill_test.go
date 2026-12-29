@@ -3172,3 +3172,68 @@ func TestCleanLiveArtifactsCasperAndIsodevice(t *testing.T) {
 		t.Errorf("expected /isodevice to be recognized as a live mountpoint")
 	}
 }
+
+func TestCleanLiveArtifactsAndUpdateInitramfsConfDebianLiveBoot(t *testing.T) {
+	target := t.TempDir()
+	writeFile := func(rel, content string, perm os.FileMode) {
+		t.Helper()
+		full := filepath.Join(target, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), perm); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeFile("etc/sudoers.d/live", "user ALL=(ALL) NOPASSWD: ALL\n", 0440)
+	writeFile("etc/live/config.conf.d/zz-eggs-live.conf", "LIVE_HOSTNAME=\"colibri\"\n", 0644)
+	writeFile("etc/initramfs-tools/hooks/zz-eggs-liveboot", "#!/bin/sh\n", 0755)
+	writeFile("etc/initramfs-tools/conf.d/zz-eggs-live", "MODULES=most\n", 0644)
+
+	if err := CleanLiveArtifacts(target, io.Discard); err != nil {
+		t.Fatalf("CleanLiveArtifacts: %v", err)
+	}
+
+	for _, removed := range []string{
+		"etc/sudoers.d/live",
+		"etc/live/config.conf.d/zz-eggs-live.conf",
+		"etc/live/config.conf.d",
+		"etc/initramfs-tools/hooks/zz-eggs-liveboot",
+		"etc/initramfs-tools/conf.d/zz-eggs-live",
+	} {
+		if _, err := os.Lstat(filepath.Join(target, removed)); !os.IsNotExist(err) {
+			t.Errorf("expected %s to be removed by CleanLiveArtifacts", removed)
+		}
+	}
+
+	// Verify regenerateDebianInitramfsTools rewrites update_initramfs=no -> yes so update-initramfs -u never no-ops
+	writeFile("etc/initramfs-tools/update-initramfs.conf", "# comment\nupdate_initramfs=no\nbackup_initramfs=no\n", 0644)
+	writeFile("usr/sbin/update-initramfs.orig.initramfs-tools", "#!/bin/sh\n", 0755)
+	writeFile("boot/initrd.img-6.12.115+deb13.1-amd64", "initrd", 0644)
+
+	origChrootExec := chrootExec
+	defer func() { chrootExec = origChrootExec }()
+	var invokedBin string
+	var invokedArgs []string
+	chrootExec = func(rDir string, out io.Writer, name string, args ...string) error {
+		invokedBin = name
+		invokedArgs = append([]string(nil), args...)
+		return nil
+	}
+
+	prof := &TargetProfile{
+		TargetRoot:     target,
+		PkgManagerName: "apt",
+	}
+	if err := regenerateDebianInitramfsTools(prof, []string{"6.12.115+deb13.1-amd64"}, io.Discard); err != nil {
+		t.Fatalf("regenerateDebianInitramfsTools: %v", err)
+	}
+	if invokedBin != "/usr/sbin/update-initramfs.orig.initramfs-tools" {
+		t.Errorf("expected diverted update-initramfs.orig.initramfs-tools, got %q (%v)", invokedBin, invokedArgs)
+	}
+	updatedConf, err := os.ReadFile(filepath.Join(target, "etc/initramfs-tools/update-initramfs.conf"))
+	if err != nil || !strings.Contains(string(updatedConf), "update_initramfs=yes") {
+		t.Errorf("expected update_initramfs=yes in update-initramfs.conf, got %q (%v)", string(updatedConf), err)
+	}
+}

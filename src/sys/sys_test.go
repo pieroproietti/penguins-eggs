@@ -592,6 +592,7 @@ func TestDetectLiveMediumSequentialMountpoints(t *testing.T) {
 		markerFile string
 	}{
 		{"live-boot via .disk/info", "run/live/medium", ".disk/info"},
+		{"live-boot toram=filesystem.squashfs", "run/live/medium", "filesystem.squashfs"},
 		{"live-boot legacy via squashfs", "lib/live/mount/medium", "live/filesystem.squashfs"},
 		{"dracut via .disk/info", "run/initramfs/live", ".disk/info"},
 		{"dracut via /live/filesystem.squashfs", "run/initramfs/live", "live/filesystem.squashfs"},

@@ -1023,3 +1023,148 @@ func TestCasperDriverBootConfigAndBuildOverrides(t *testing.T) {
 		}
 	})
 }
+
+func TestLiveBootDriverBootConfigAndBuildOverrides(t *testing.T) {
+	drv := &LiveBootDriver{}
+	boot := drv.BootConfig("DEBIAN_TRIXIE_COLIBRI")
+	if boot.LiveDir != "live" || boot.SquashFSName != "filesystem.squashfs" || boot.InitramfsName != "initrd.img" {
+		t.Fatalf("unexpected LiveBootDriver.BootConfig: %+v", boot)
+	}
+	if boot.RamKernelArg != "toram" {
+		t.Errorf("expected LiveBootDriver RamKernelArg=toram, got %q", boot.RamKernelArg)
+	}
+	for _, wantTok := range []string{"boot=live", "components", "noeject", "nonetworking", "fsck.mode=skip"} {
+		if !strings.Contains(boot.KernelArgs, wantTok) {
+			t.Errorf("LiveBootDriver KernelArgs %q missing %q", boot.KernelArgs, wantTok)
+		}
+	}
+	if strings.Contains(boot.KernelArgs, "cow_spacesize=") {
+		t.Errorf("LiveBootDriver KernelArgs must not include archiso cow_spacesize=: %q", boot.KernelArgs)
+	}
+
+	kylinBoot := (&OpenKylinDriver{}).BootConfig("OPENKYLIN_HOST")
+	if kylinBoot.RamKernelArg != "toram" || !strings.Contains(kylinBoot.KernelArgs, "noeject") || !strings.Contains(kylinBoot.KernelArgs, "nonetworking") {
+		t.Errorf("unexpected OpenKylinDriver.BootConfig: %+v", kylinBoot)
+	}
+
+	origLiveBootConf := "# Host live-boot config\nLIVE_SWAP=\"true\"\n"
+
+	t.Run("build-and-cleanup", func(t *testing.T) {
+		rootDir := t.TempDir()
+		outInitrd := filepath.Join(t.TempDir(), "initrd.img")
+		for rel, body := range map[string]string{
+			"etc/live/boot.conf":                       origLiveBootConf,
+			"usr/sbin/mkinitramfs":                     "#!/bin/sh\n",
+			"usr/bin/live-boot":                        "#!/bin/sh\n",
+			"usr/share/initramfs-tools/scripts/live":   "# live\n",
+			"etc/initramfs-tools/initramfs.conf":       "MODULES=dep\nBUSYBOX=auto\n",
+		} {
+			full := filepath.Join(rootDir, rel)
+			if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(body), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if !drv.Detect(rootDir) {
+			t.Fatalf("expected LiveBootDriver.Detect to return true on Debian 13 usrmerge layout")
+		}
+
+		origExec := execInitramfsCmd
+		defer func() { execInitramfsCmd = origExec }()
+
+		var seenHook, seenDropin string
+		execInitramfsCmd = func(rDir string, name string, args ...string) error {
+			curConf, err := os.ReadFile(filepath.Join(rDir, "etc/live/boot.conf"))
+			if err != nil {
+				return err
+			}
+			if string(curConf) != origLiveBootConf {
+				return fmt.Errorf("/etc/live/boot.conf was mutated during build")
+			}
+			rawHook, err := os.ReadFile(filepath.Join(rDir, "etc/initramfs-tools/hooks/zz-eggs-liveboot"))
+			if err != nil {
+				return err
+			}
+			seenHook = string(rawHook)
+			rawDropin, err := os.ReadFile(filepath.Join(rDir, "etc/initramfs-tools/conf.d/zz-eggs-live"))
+			if err != nil {
+				return err
+			}
+			seenDropin = string(rawDropin)
+			return os.WriteFile(filepath.Join(rDir, "boot/eggs-initrd.img"), []byte("FAKE-LIVEBOOT-INITRD"), 0644)
+		}
+
+		if err := drv.Build(rootDir, "6.12.115+deb13.1-amd64", outInitrd); err != nil {
+			t.Fatalf("LiveBootDriver.Build: %v", err)
+		}
+
+		for _, want := range []string{"MODULES=most", "BUSYBOX=y", "RESUME=none"} {
+			if !strings.Contains(seenDropin, want) {
+				t.Errorf("zz-eggs-live drop-in missing %s:\n%s", want, seenDropin)
+			}
+		}
+		for _, want := range []string{
+			`NONETWORKING="true"`,
+			`LIVE_SWAP="false"`,
+			`export NONETWORKING LIVE_SWAP`,
+			`zz-eggs-liveboot.conf`,
+			`conf/uuid.conf`,
+			`cryptroot/crypttab`,
+		} {
+			if !strings.Contains(seenHook, want) {
+				t.Errorf("zz-eggs-liveboot hook missing %s:\n%s", want, seenHook)
+			}
+		}
+
+		afterConf, err := os.ReadFile(filepath.Join(rootDir, "etc/live/boot.conf"))
+		if err != nil || string(afterConf) != origLiveBootConf {
+			t.Fatalf("expected /etc/live/boot.conf untouched, got %q", string(afterConf))
+		}
+		for _, tmpRel := range []string{
+			"etc/initramfs-tools/hooks/zz-eggs-liveboot",
+			"etc/initramfs-tools/conf.d/zz-eggs-live",
+			"boot/eggs-initrd.img",
+		} {
+			if _, err := os.Stat(filepath.Join(rootDir, tmpRel)); !os.IsNotExist(err) {
+				t.Errorf("expected temporary %s to be removed after Build", tmpRel)
+			}
+		}
+	})
+
+	t.Run("error-cleanup", func(t *testing.T) {
+		rootDir := t.TempDir()
+		for rel, body := range map[string]string{
+			"usr/sbin/mkinitramfs":                   "#!/bin/sh\n",
+			"usr/share/initramfs-tools/scripts/live": "# live\n",
+		} {
+			full := filepath.Join(rootDir, rel)
+			if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(body), 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		origExec := execInitramfsCmd
+		defer func() { execInitramfsCmd = origExec }()
+		execInitramfsCmd = func(rDir string, name string, args ...string) error {
+			return fmt.Errorf("simulated mkinitramfs failure")
+		}
+
+		if err := drv.Build(rootDir, "6.12.115+deb13.1-amd64", filepath.Join(t.TempDir(), "initrd.img")); err == nil {
+			t.Fatalf("expected simulated error from LiveBootDriver.Build")
+		}
+		for _, tmpRel := range []string{
+			"etc/initramfs-tools/hooks/zz-eggs-liveboot",
+			"etc/initramfs-tools/conf.d/zz-eggs-live",
+		} {
+			if _, err := os.Stat(filepath.Join(rootDir, tmpRel)); !os.IsNotExist(err) {
+				t.Errorf("expected temporary %s removed even on error", tmpRel)
+			}
+		}
+	})
+}

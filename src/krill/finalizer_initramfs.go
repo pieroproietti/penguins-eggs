@@ -124,6 +124,23 @@ func regenerateDebianInitramfsTools(prof *TargetProfile, kvers []string, out io.
 		}
 		_ = os.WriteFile(initConf, []byte(strings.Join(updated, "\n")), 0644)
 	}
+	updateConf := filepath.Join(root, "etc/initramfs-tools/update-initramfs.conf")
+	if raw, err := os.ReadFile(updateConf); err == nil {
+		var updated []string
+		changed := false
+		for _, ln := range strings.Split(string(raw), "\n") {
+			trimmed := strings.TrimSpace(ln)
+			if strings.HasPrefix(trimmed, "update_initramfs=") && strings.Trim(strings.TrimPrefix(trimmed, "update_initramfs="), `"' `) == "no" {
+				updated = append(updated, "update_initramfs=yes")
+				changed = true
+			} else {
+				updated = append(updated, ln)
+			}
+		}
+		if changed {
+			_ = os.WriteFile(updateConf, []byte(strings.Join(updated, "\n")), 0644)
+		}
+	}
 
 	_ = os.MkdirAll(filepath.Join(root, "boot"), 0755)
 

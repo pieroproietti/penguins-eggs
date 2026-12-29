@@ -20,11 +20,13 @@ func CleanLiveArtifacts(targetRoot string, out io.Writer) error {
 		"etc/penguins-eggs.d/sibling.yaml",
 		"etc/sudoers.d/99-live",
 		"etc/sudoers.d/00-live",
+		"etc/sudoers.d/live",
 		"etc/sudoers.d/casper",
 		"etc/doas.d/99-live.conf",
 		"usr/local/sbin/eggs-autologin",
 		"etc/mkinitfs/eggs-live.conf",
 		"etc/mkinitfs/features.d/oalive.modules",
+		"etc/live/config.conf.d/zz-eggs-live.conf",
 		"etc/systemd/system/getty@tty1.service.d/autologin.conf",
 		"etc/systemd/system/multi-user.target.wants/casper-md5check.service",
 		"etc/lightdm/lightdm.conf.d/99-eggs-autologin.conf",
@@ -36,6 +38,8 @@ func CleanLiveArtifacts(targetRoot string, out io.Writer) error {
 		"etc/initramfs-tools/scripts/live-premount/boot-encrypted-root.sh",
 		"etc/initramfs-tools/hooks/eggs-bell-luks",
 		"etc/initramfs-tools/hooks/zz-eggs-casper",
+		"etc/initramfs-tools/hooks/zz-eggs-liveboot",
+		"etc/initramfs-tools/conf.d/zz-eggs-live",
 		"var/lib/polkit-1/localauthority/10-vendor.d/10-live-cd.pkla",
 		"usr/local/bin/krill-selinux-cleanup.sh",
 		"etc/systemd/system/krill-selinux-cleanup.service",
@@ -53,6 +57,7 @@ func CleanLiveArtifacts(targetRoot string, out io.Writer) error {
 		_ = os.RemoveAll(tpath(relDir))
 	}
 	_ = os.Remove(tpath("etc/systemd/system/getty@tty1.service.d")) // Remove only if empty
+	_ = os.Remove(tpath("etc/live/config.conf.d"))                  // Remove only if empty
 
 	// Strip any --autologin flag from /etc/inittab (SysVinit / Devuan)
 	inittabPath := tpath("etc/inittab")

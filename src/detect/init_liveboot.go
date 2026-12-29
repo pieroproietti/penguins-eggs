@@ -15,11 +15,20 @@ func (l *LiveBootDriver) Name() string {
 	return "live-boot"
 }
 
-func hasLiveBootScripts(rootDir string) bool {
-	return sys.FileExists(rootDir, "usr/share/initramfs-tools/scripts/live") ||
-		sys.FileExists(rootDir, "usr/lib/initramfs-tools/scripts/live") ||
+func hasLiveBootCoreBin(rootDir string) bool {
+	return sys.FileExists(rootDir, "usr/bin/live-boot") ||
+		sys.FileExists(rootDir, "bin/live-boot") ||
 		sys.FileExists(rootDir, "sbin/live-boot") ||
 		sys.FileExists(rootDir, "usr/sbin/live-boot")
+}
+
+func hasLiveBootInitramfsScript(rootDir string) bool {
+	return sys.FileExists(rootDir, "usr/share/initramfs-tools/scripts/live") ||
+		sys.FileExists(rootDir, "usr/lib/initramfs-tools/scripts/live")
+}
+
+func hasLiveBootScripts(rootDir string) bool {
+	return hasLiveBootInitramfsScript(rootDir) || hasLiveBootCoreBin(rootDir)
 }
 
 func (l *LiveBootDriver) Detect(rootDir string) bool {
@@ -36,6 +45,12 @@ func (l *LiveBootDriver) Build(rootDir string, kernelVersion string, outputPath 
 	}
 	defer cleanup()
 
+	lbCleanup, err := prepareLiveBootInitramfsOverrides(rootDir)
+	if err != nil {
+		return fmt.Errorf("prepare live-boot overrides: %w", err)
+	}
+	defer lbCleanup()
+
 	if err := os.MkdirAll(filepath.Dir(outputPath), 0755); err != nil {
 		return err
 	}
@@ -50,13 +65,20 @@ func (l *LiveBootDriver) Build(rootDir string, kernelVersion string, outputPath 
 		return buildViaMkinitramfs(rootDir, kernelVersion, relTmp, hostTmp, outputPath, "live-boot")
 	}
 
-	// Fall back to update-initramfs (creating /.live-build to unblock live-tools if present)
+	// Fall back to update-initramfs (preferring the diverted initramfs-tools binary when live-tools
+	// is installed, and creating /.live-build as an extra safeguard)
 	marker := filepath.Join(rootDir, ".live-build")
 	_ = os.WriteFile(marker, nil, 0644)
 	defer os.Remove(marker)
 
-	if err := sys.RunCmd(rootDir, "update-initramfs", "-c", "-k", kernelVersion); err != nil {
-		return fmt.Errorf("update-initramfs failed on live-boot (%s): %w", kernelVersion, err)
+	updateBin := "update-initramfs"
+	if sys.FileExists(rootDir, "usr/sbin/update-initramfs.orig.initramfs-tools") {
+		updateBin = "/usr/sbin/update-initramfs.orig.initramfs-tools"
+	}
+	if err := sys.RunCmd(rootDir, updateBin, "-c", "-k", kernelVersion); err != nil {
+		if uErr := sys.RunCmd(rootDir, updateBin, "-u", "-k", kernelVersion); uErr != nil {
+			return fmt.Errorf("update-initramfs failed on live-boot (%s): %w", kernelVersion, uErr)
+		}
 	}
 	srcInitrd := filepath.Join(rootDir, "boot", "initrd.img-"+kernelVersion)
 	return sys.CopyFileStreaming(srcInitrd, outputPath)
@@ -65,10 +87,73 @@ func (l *LiveBootDriver) Build(rootDir string, kernelVersion string, outputPath 
 func (l *LiveBootDriver) BootConfig(volumeLabel string) BootParams {
 	return BootParams{
 		LiveDir:       "live",
-		KernelArgs:    "boot=live components cow_spacesize=2G quiet splash",
+		KernelArgs:    "boot=live components noeject nonetworking fsck.mode=skip quiet splash",
+		RamKernelArg:  "toram",
 		SquashFSName:  "filesystem.squashfs",
 		InitramfsName: "initrd.img",
 	}
+}
+
+// prepareLiveBootInitramfsOverrides installs a temporary initramfs-tools hook
+// (/etc/initramfs-tools/hooks/zz-eggs-liveboot) for the duration of mkinitramfs
+// and removes it in the returned cleanup function (even on build errors),
+// leaving all dpkg-owned and host configuration files in liveroot untouched.
+//
+// Inside the generated live initrd (${DESTDIR}), zz-eggs-liveboot:
+//   - writes ${DESTDIR}/etc/live/boot/zz-eggs-liveboot.conf with NONETWORKING="true"
+//     (preventing 9990-netbase.sh from overwriting /etc/network/interfaces right before
+//     switch_root) and LIVE_SWAP="false" (neutralizing any host /etc/live/boot.conf swap auto-mount);
+//   - clears any stray ${DESTDIR}/conf/uuid.conf from a host LIVE_GENERATE_UUID env var;
+//   - clears any stray ${DESTDIR}/cryptroot/crypttab so host LUKS mappings never stall live boot.
+func prepareLiveBootInitramfsOverrides(rootDir string) (func(), error) {
+	if rootDir == "" {
+		rootDir = "/"
+	}
+	hooksDir := filepath.Join(rootDir, "etc", "initramfs-tools", "hooks")
+	if err := os.MkdirAll(hooksDir, 0755); err != nil {
+		return nil, err
+	}
+	hookPath := filepath.Join(hooksDir, "zz-eggs-liveboot")
+	hookScript := buildLiveBootCleanupHook()
+	if err := os.WriteFile(hookPath, []byte(hookScript), 0755); err != nil {
+		return nil, err
+	}
+	cleanup := func() {
+		_ = os.Remove(hookPath)
+	}
+	return cleanup, nil
+}
+
+func buildLiveBootCleanupHook() string {
+	return `#!/bin/sh
+# Temporary penguins-eggs initramfs-tools hook for live-boot (removed right after mkinitramfs).
+# Runs in /etc/initramfs-tools/hooks after /usr/share/initramfs-tools/hooks/{live,cryptroot}.
+PREREQ=""
+prereqs()
+{
+    echo "$PREREQ"
+}
+case "$1" in
+    prereqs)
+        prereqs
+        exit 0
+        ;;
+esac
+
+mkdir -p "${DESTDIR}/etc/live/boot"
+cat <<'EOF_EGGS_LIVEBOOT_CONF' > "${DESTDIR}/etc/live/boot/zz-eggs-liveboot.conf"
+# Generated by penguins-eggs for live-boot early userspace
+NONETWORKING="true"
+LIVE_SWAP="false"
+export NONETWORKING LIVE_SWAP
+EOF_EGGS_LIVEBOOT_CONF
+
+# Ensure a host LIVE_GENERATE_UUID env var cannot embed an unmatched random UUID,
+# and prevent 9990-main.sh from waiting on any host crypttab devices during live boot.
+rm -f "${DESTDIR}/conf/uuid.conf" "${DESTDIR}/cryptroot/crypttab"
+
+exit 0
+`
 }
 
 func buildViaMkinitramfs(rootDir, kernelVersion, relTmp, hostTmp, outputPath, driverLabel string) error {

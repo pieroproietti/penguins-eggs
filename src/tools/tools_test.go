@@ -64,8 +64,23 @@ LABEL live
     INITRD /live/initrd.img
 `
 	kd, id, pd := parseIsoBootConfig(debCfg)
-	if kd != "/live/vmlinuz" || id != "/live/initrd.img" || !strings.Contains(pd, "findiso=$isofile") {
+	if kd != "/live/vmlinuz" || id != "/live/initrd.img" ||
+		!strings.Contains(pd, "findiso=$isofile") ||
+		!strings.Contains(pd, "noeject") ||
+		!strings.Contains(pd, "nonetworking") ||
+		!strings.Contains(pd, "fsck.mode=skip") {
 		t.Errorf("parseIsoBootConfig(debian) = (%q, %q, %q)", kd, id, pd)
+	}
+
+	debSelinuxCfg := `
+menuentry "chick of Debian GNU/Linux 13 (trixie) (Live)" {
+    linux /live/vmlinuz boot=live components noeject nonetworking fsck.mode=skip quiet splash selinux=0
+    initrd /live/initrd.img
+}
+`
+	ks, is, ps := parseIsoBootConfig(debSelinuxCfg)
+	if ks != "/live/vmlinuz" || is != "/live/initrd.img" || !strings.Contains(ps, "selinux=0") || !strings.Contains(ps, "findiso=$isofile") {
+		t.Errorf("parseIsoBootConfig(debian+selinux) = (%q, %q, %q)", ks, is, ps)
 	}
 
 	casperCfg := `

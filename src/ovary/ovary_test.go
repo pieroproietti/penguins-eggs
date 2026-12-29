@@ -1514,3 +1514,169 @@ func TestCasperUUIDMarkersAndBusyboxPrereq(t *testing.T) {
 		t.Errorf("expected busybox-initramfs on Ubuntu casper without initramfs busybox hook, got %v", plan.MissingPackages)
 	}
 }
+
+func TestDebianLiveBootMarkersLiveConfigBellAndPrerequisites(t *testing.T) {
+	// 1. WriteIsoDiskMarkers creates /.disk/live-uuid-generic matching IsoUUID
+	isoDir := t.TempDir()
+	isoUUID := "87654321-4321-4321-8321-cba987654321"
+	if err := WriteIsoDiskMarkers(isoDir, isoUUID, "Debian GNU/Linux 13 (trixie)"); err != nil {
+		t.Fatalf("WriteIsoDiskMarkers: %v", err)
+	}
+	rawLiveUUID, err := os.ReadFile(filepath.Join(isoDir, ".disk", "live-uuid-generic"))
+	if err != nil {
+		t.Fatalf("expected .disk/live-uuid-generic: %v", err)
+	}
+	if strings.TrimSpace(string(rawLiveUUID)) != isoUUID {
+		t.Errorf("live-uuid-generic = %q, want %q", strings.TrimSpace(string(rawLiveUUID)), isoUUID)
+	}
+
+	// 2. SanitizeLiveSystem without live-config installed leaves /etc/live/config.conf.d absent
+	plainRoot := t.TempDir()
+	writeFakeFiles(t, plainRoot, map[string]string{
+		"etc/hostname": "colibri\n",
+	})
+	if err := SanitizeLiveSystem(plainRoot, ""); err != nil {
+		t.Fatalf("SanitizeLiveSystem(plain): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(plainRoot, "etc/live/config.conf.d/zz-eggs-live.conf")); !os.IsNotExist(err) {
+		t.Errorf("expected no zz-eggs-live.conf when live-config is absent")
+	}
+
+	// 3. With live-config installed: clone mode (SanitizeLiveSystem only) vs standard mode (ConfigureStandardLiveUser)
+	lcRoot := t.TempDir()
+	writeFakeFiles(t, lcRoot, map[string]string{
+		"etc/hostname":         "colibri\n",
+		"etc/passwd":           "root:x:0:0:root:/root:/bin/bash\nartisan:x:1000:1000:Artisan:/home/artisan:/bin/bash\n",
+		"etc/shadow":           "root:*:19000:0:99999:7:::\nartisan:$6$hash:19000:0:99999:7:::\n",
+		"etc/group":            "root:x:0:\nsudo:x:27:artisan\nartisan:x:1000:\n",
+		"usr/bin/live-config":  "#!/bin/sh\n",
+		"usr/bin/bash":         "#!/bin/sh\n",
+	})
+	if err := SanitizeLiveSystem(lcRoot, ""); err != nil {
+		t.Fatalf("SanitizeLiveSystem(with live-config): %v", err)
+	}
+	cloneConfBytes, err := os.ReadFile(filepath.Join(lcRoot, "etc/live/config.conf.d/zz-eggs-live.conf"))
+	if err != nil {
+		t.Fatalf("expected zz-eggs-live.conf in clone mode: %v", err)
+	}
+	cloneConf := string(cloneConfBytes)
+	if !strings.Contains(cloneConf, `LIVE_HOSTNAME="colibri"`) ||
+		strings.Contains(cloneConf, "LIVE_USERNAME=") ||
+		!strings.Contains(cloneConf, "polkit") {
+		t.Errorf("unexpected clone-mode zz-eggs-live.conf:\n%s", cloneConf)
+	}
+
+	if err := ConfigureStandardLiveUser(lcRoot, LiveUserOptions{Username: "live", Password: "evolution"}); err != nil {
+		t.Fatalf("ConfigureStandardLiveUser(with live-config): %v", err)
+	}
+	stdConfBytes, err := os.ReadFile(filepath.Join(lcRoot, "etc/live/config.conf.d/zz-eggs-live.conf"))
+	if err != nil {
+		t.Fatalf("expected zz-eggs-live.conf in standard mode: %v", err)
+	}
+	stdConf := string(stdConfBytes)
+	for _, want := range []string{`LIVE_HOSTNAME="colibri"`, `LIVE_USERNAME="live"`, "user-setup", "hostname", "locales"} {
+		if !strings.Contains(stdConf, want) {
+			t.Errorf("standard-mode zz-eggs-live.conf missing %s:\n%s", want, stdConf)
+		}
+	}
+
+	// 4. BuildBellEncryptedInitramfs writes zz-eggs-live (MODULES=most, BUSYBOX=y), optical/USB modules,
+	//    NONETWORKING="true", stashes cryptroot, and restores everything cleanly even on error
+	bellRoot := t.TempDir()
+	origCrypttab := "# original host crypttab\nsda2_crypt UUID=abcd none luks\n"
+	writeFakeFiles(t, bellRoot, map[string]string{
+		"etc/crypttab":                               origCrypttab,
+		"usr/share/initramfs-tools/hooks/cryptroot":  "#!/bin/sh\n",
+	})
+	origBellExec := execBellMkinitramfs
+	defer func() { execBellMkinitramfs = origBellExec }()
+
+	var seenBellDropin, seenBellHook, seenBellPremount, seenBellModules string
+	execBellMkinitramfs = func(lRoot, relTmp, kVer string) error {
+		bDrop, _ := os.ReadFile(filepath.Join(lRoot, "etc/initramfs-tools/conf.d/zz-eggs-live"))
+		bHook, _ := os.ReadFile(filepath.Join(lRoot, "etc/initramfs-tools/hooks/eggs-bell-luks"))
+		bPre, _ := os.ReadFile(filepath.Join(lRoot, "etc/initramfs-tools/scripts/live-premount/boot-encrypted-root.sh"))
+		bMods, _ := os.ReadFile(filepath.Join(lRoot, "etc/initramfs-tools/modules"))
+		seenBellDropin = string(bDrop)
+		seenBellHook = string(bHook)
+		seenBellPremount = string(bPre)
+		seenBellModules = string(bMods)
+		if _, stErr := os.Stat(filepath.Join(lRoot, "usr/share/initramfs-tools/hooks/cryptroot")); !os.IsNotExist(stErr) {
+			return fmt.Errorf("expected cryptroot hook to be temporarily stashed during BELL mkinitramfs")
+		}
+		outTmp := filepath.Join(lRoot, relTmp)
+		if mkErr := os.MkdirAll(filepath.Dir(outTmp), 0755); mkErr != nil {
+			return mkErr
+		}
+		return os.WriteFile(outTmp, []byte("FAKE-BELL-INITRD"), 0644)
+	}
+
+	bellOut := filepath.Join(t.TempDir(), "initrd.img")
+	if err := BuildBellEncryptedInitramfs(bellRoot, "6.12.115+deb13.1-amd64", bellOut); err != nil {
+		t.Fatalf("BuildBellEncryptedInitramfs: %v", err)
+	}
+	for _, want := range []string{"MODULES=most", "BUSYBOX=y", "RESUME=none"} {
+		if !strings.Contains(seenBellDropin, want) {
+			t.Errorf("BELL zz-eggs-live missing %s:\n%s", want, seenBellDropin)
+		}
+	}
+	for _, mod := range []string{"sr_mod", "cdrom", "squashfs", "isofs", "vfat", "ext4", "dm_crypt"} {
+		if !strings.Contains(seenBellModules, mod) {
+			t.Errorf("BELL modules missing %s:\n%s", mod, seenBellModules)
+		}
+	}
+	if !strings.Contains(seenBellHook, `NONETWORKING="true"`) || !strings.Contains(seenBellPremount, "modprobe isofs") {
+		t.Errorf("BELL hook/premount missing live-boot overrides or isofs modprobe")
+	}
+	for _, cleaned := range []string{
+		"etc/initramfs-tools/conf.d/zz-eggs-live",
+		"etc/initramfs-tools/hooks/eggs-bell-luks",
+		"etc/initramfs-tools/scripts/live-premount/boot-encrypted-root.sh",
+		"boot/eggs-initrd-luks.img",
+	} {
+		if _, err := os.Stat(filepath.Join(bellRoot, cleaned)); !os.IsNotExist(err) {
+			t.Errorf("expected temporary BELL artifact %s removed", cleaned)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(bellRoot, "usr/share/initramfs-tools/hooks/cryptroot")); err != nil {
+		t.Errorf("expected cryptroot hook restored after BELL build: %v", err)
+	}
+	restoredCrypttab, _ := os.ReadFile(filepath.Join(bellRoot, "etc/crypttab"))
+	if string(restoredCrypttab) != origCrypttab {
+		t.Errorf("expected /etc/crypttab restored, got %q", string(restoredCrypttab))
+	}
+
+	// 5. Debian CheckPrerequisites detects missing busybox hook ("busybox") and partial live-boot installs
+	partialDeb := t.TempDir()
+	writeFakeFiles(t, partialDeb, map[string]string{
+		"etc/os-release":                         "ID=debian\n",
+		"usr/bin/apt-get":                        "#!/bin/sh\n",
+		"usr/bin/mksquashfs":                     "#!/bin/sh\n",
+		"usr/bin/xorriso":                        "#!/bin/sh\n",
+		"usr/sbin/mkfs.vfat":                     "#!/bin/sh\n",
+		"usr/bin/mmd":                            "#!/bin/sh\n",
+		"usr/bin/mcopy":                          "#!/bin/sh\n",
+		"usr/bin/git":                            "#!/bin/sh\n",
+		"usr/bin/rsync":                          "#!/bin/sh\n",
+		"usr/sbin/mkinitramfs":                   "#!/bin/sh\n",
+		"usr/share/initramfs-tools/hooks/live":   "#!/bin/sh\n",
+		"usr/share/initramfs-tools/scripts/live": "# live\n",
+		"usr/sbin/grub-install":                  "#!/bin/sh\n",
+		"usr/lib/grub/x86_64-efi/monolithic/grubx64.efi": "efi",
+		"usr/lib/ISOLINUX/isolinux.bin":                  "bios",
+		"usr/lib/ISOLINUX/isohdpfx.bin":                  "mbr",
+		"usr/lib/syslinux/modules/bios/ldlinux.c32":      "c32",
+	})
+	debPlan, err := CheckPrerequisites(partialDeb, "amd64")
+	if err != nil {
+		t.Fatalf("CheckPrerequisites(partial Debian live-boot): %v", err)
+	}
+	for _, wantPkg := range []string{"live-boot", "busybox"} {
+		if !slices.Contains(debPlan.MissingPackages, wantPkg) {
+			t.Errorf("expected %q in Debian partial live-boot prerequisites, got %v", wantPkg, debPlan.MissingPackages)
+		}
+	}
+	if slices.Contains(debPlan.MissingPackages, "busybox-initramfs") {
+		t.Errorf("Debian must request 'busybox', not Ubuntu-only 'busybox-initramfs': %v", debPlan.MissingPackages)
+	}
+}

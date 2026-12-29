@@ -24,6 +24,7 @@ var LiveMediumMountPoints = []string{
 
 var liveMediumSquashCandidates = []string{
 	"live/filesystem.squashfs",
+	"filesystem.squashfs",
 	"toram.squashfs",
 	"squashed.img",
 	"casper/filesystem.squashfs",

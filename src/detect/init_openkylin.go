@@ -37,6 +37,13 @@ func (k *OpenKylinDriver) Build(rootDir string, kernelVersion string, outputPath
 		return fmt.Errorf("prepare initramfs-tools (openKylin): %w", err)
 	}
 	defer cleanup()
+
+	lbCleanup, err := prepareLiveBootInitramfsOverrides(rootDir)
+	if err != nil {
+		return fmt.Errorf("prepare live-boot overrides (openKylin): %w", err)
+	}
+	defer lbCleanup()
+
 	if err := os.MkdirAll(filepath.Dir(outputPath), 0755); err != nil {
 		return err
 	}
@@ -50,8 +57,12 @@ func (k *OpenKylinDriver) Build(rootDir string, kernelVersion string, outputPath
 	_ = os.WriteFile(marker, nil, 0644)
 	defer os.Remove(marker)
 
-	if err := sys.RunCmd(rootDir, "update-initramfs", "-c", "-k", kernelVersion); err != nil {
-		if uErr := sys.RunCmd(rootDir, "update-initramfs", "-u", "-k", kernelVersion); uErr != nil {
+	updateBin := "update-initramfs"
+	if sys.FileExists(rootDir, "usr/sbin/update-initramfs.orig.initramfs-tools") {
+		updateBin = "/usr/sbin/update-initramfs.orig.initramfs-tools"
+	}
+	if err := sys.RunCmd(rootDir, updateBin, "-c", "-k", kernelVersion); err != nil {
+		if uErr := sys.RunCmd(rootDir, updateBin, "-u", "-k", kernelVersion); uErr != nil {
 			return fmt.Errorf("update-initramfs failed on openKylin (%s): %w", kernelVersion, uErr)
 		}
 	}
@@ -62,7 +73,8 @@ func (k *OpenKylinDriver) Build(rootDir string, kernelVersion string, outputPath
 func (k *OpenKylinDriver) BootConfig(volumeLabel string) BootParams {
 	return BootParams{
 		LiveDir:       "live",
-		KernelArgs:    "boot=live components cow_spacesize=2G quiet splash",
+		KernelArgs:    "boot=live components noeject nonetworking fsck.mode=skip quiet splash",
+		RamKernelArg:  "toram",
 		SquashFSName:  "filesystem.squashfs",
 		InitramfsName: "initrd.img",
 	}

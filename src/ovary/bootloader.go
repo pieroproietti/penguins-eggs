@@ -54,6 +54,7 @@ func ResolveBootloadersDir() string {
 }
 
 // WriteIsoDiskMarkers creates the empty marker file /.disk/id/<IsoUUID>,
+// /.disk/live-uuid-generic (for Debian/live-boot media disambiguation),
 // /.disk/casper-uuid-generic (for Ubuntu/casper media disambiguation),
 // and the descriptive /.disk/info file in the isodir staging directory.
 func WriteIsoDiskMarkers(isoDir, isoUUID, prettyName string) error {
@@ -69,6 +70,9 @@ func WriteIsoDiskMarkers(isoDir, isoUUID, prettyName string) error {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(idDir, isoUUID), []byte{}, 0644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(isoDir, ".disk", "live-uuid-generic"), []byte(isoUUID+"\n"), 0644); err != nil {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(isoDir, ".disk", "casper-uuid-generic"), []byte(isoUUID+"\n"), 0644); err != nil {

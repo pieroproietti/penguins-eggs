@@ -165,7 +165,7 @@ func inspectISOForLoopback(isoPath string) (kernel, initrd, params string, useLo
 		}
 	}
 
-	return "/live/vmlinuz", "/live/initrd.img", "boot=live components rootwait findiso=$isofile", false
+	return "/live/vmlinuz", "/live/initrd.img", "boot=live components noeject nonetworking fsck.mode=skip rootwait findiso=$isofile quiet splash", false
 }
 
 func extractFileFromISO(isoPath, innerPath string) string {
@@ -286,7 +286,11 @@ func parseIsoBootConfig(configText string) (kernel, initrd, params string) {
 		params = "boot=casper" + hostArg + " noprompt fsck.mode=skip iso-scan/filename=$isofile quiet splash"
 	default:
 		if !strings.Contains(params, "findiso=") {
-			params = "boot=live components rootwait findiso=$isofile"
+			selinuxArg := ""
+			if strings.Contains(params, "selinux=0") {
+				selinuxArg = " selinux=0"
+			}
+			params = "boot=live components noeject nonetworking fsck.mode=skip rootwait findiso=$isofile quiet splash" + selinuxArg
 		}
 	}
 

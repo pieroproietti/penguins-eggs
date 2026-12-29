@@ -288,7 +288,7 @@ func missingInitramfsPackages(rootDir, pkgMgrName, goarch string) []string {
 		// while still verifying the busybox-initramfs hook.
 		if initDrv.Name() == "openkylin" {
 			var kylinMissing []string
-			if !hasLiveBootScript(rootDir) {
+			if !hasLiveBootInitramfsBackend(rootDir) || (hasLiveBootInitramfsHook(rootDir) && !hasLiveBootCoreBinary(rootDir)) {
 				kylinMissing = append(kylinMissing, "live-boot", "live-boot-initramfs-tools")
 			}
 			if !hasInitramfsBusybox(rootDir) {
@@ -299,8 +299,24 @@ func missingInitramfsPackages(rootDir, pkgMgrName, goarch string) []string {
 		if initDrv.Name() == "casper" && !hasInitramfsBusybox(rootDir) {
 			return []string{"busybox-initramfs"}
 		}
-		if initDrv.Name() == "live-boot" && osRel.HasToken("ubuntu") && !hasInitramfsBusybox(rootDir) {
-			return []string{"busybox-initramfs"}
+		if initDrv.Name() == "live-boot" {
+			var lbMissing []string
+			if !hasLiveBootInitramfsBackend(rootDir) {
+				lbMissing = append(lbMissing, "live-boot-initramfs-tools")
+			}
+			if hasLiveBootInitramfsHook(rootDir) && !hasLiveBootCoreBinary(rootDir) {
+				lbMissing = append(lbMissing, "live-boot")
+			}
+			if !hasInitramfsBusybox(rootDir) {
+				if osRel.HasToken("ubuntu") {
+					lbMissing = append(lbMissing, "busybox-initramfs")
+				} else if hasSystemBinary(rootDir, "mkinitramfs") ||
+					fileExistsIn(filepath.Join(rootDir, "bin/busybox")) ||
+					fileExistsIn(filepath.Join(rootDir, "usr/bin/busybox")) {
+					lbMissing = append(lbMissing, "busybox")
+				}
+			}
+			return lbMissing
 		}
 		if initDrv.Name() == "alpine" && !fileExistsIn(filepath.Join(rootDir, "usr/share/mkinitfs/initramfs-init")) {
 			return []string{"mkinitfs"}
@@ -533,10 +549,20 @@ func hasDracutLiveModule(rootDir string) bool {
 	return false
 }
 
-func hasLiveBootScript(rootDir string) bool {
+func hasLiveBootInitramfsBackend(rootDir string) bool {
+	return fileExistsIn(filepath.Join(rootDir, "usr/share/initramfs-tools/scripts/live")) ||
+		fileExistsIn(filepath.Join(rootDir, "usr/lib/initramfs-tools/scripts/live"))
+}
+
+func hasLiveBootInitramfsHook(rootDir string) bool {
+	return fileExistsIn(filepath.Join(rootDir, "usr/share/initramfs-tools/hooks/live")) ||
+		fileExistsIn(filepath.Join(rootDir, "usr/lib/initramfs-tools/hooks/live"))
+}
+
+func hasLiveBootCoreBinary(rootDir string) bool {
 	for _, rel := range []string{
-		"usr/share/initramfs-tools/scripts/live",
-		"usr/lib/initramfs-tools/scripts/live",
+		"usr/bin/live-boot",
+		"bin/live-boot",
 		"sbin/live-boot",
 		"usr/sbin/live-boot",
 	} {
