@@ -296,7 +296,7 @@ func missingInitramfsPackages(rootDir, pkgMgrName, goarch string) []string {
 			}
 			return kylinMissing
 		}
-		if initDrv.Name() == "casper" && isKylin && !hasInitramfsBusybox(rootDir) {
+		if initDrv.Name() == "casper" && !hasInitramfsBusybox(rootDir) {
 			return []string{"busybox-initramfs"}
 		}
 		if initDrv.Name() == "live-boot" && osRel.HasToken("ubuntu") && !hasInitramfsBusybox(rootDir) {

@@ -527,7 +527,7 @@ func IsLiveMountPoint(mp string) bool {
 	if mp == "/" {
 		return true
 	}
-	for _, prefix := range []string{"/run/live", "/lib/live/mount", "/run/archiso", "/run/miso", "/run/initramfs/live", "/cdrom", "/rofs"} {
+	for _, prefix := range []string{"/run/live", "/lib/live/mount", "/run/archiso", "/run/miso", "/run/initramfs/live", "/cdrom", "/rofs", "/isodevice"} {
 		if mp == prefix || strings.HasPrefix(mp, prefix+"/") {
 			return true
 		}

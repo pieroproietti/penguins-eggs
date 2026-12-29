@@ -67,6 +67,21 @@ LABEL live
 	if kd != "/live/vmlinuz" || id != "/live/initrd.img" || !strings.Contains(pd, "findiso=$isofile") {
 		t.Errorf("parseIsoBootConfig(debian) = (%q, %q, %q)", kd, id, pd)
 	}
+
+	casperCfg := `
+menuentry "chick of Ubuntu 26.04.1 LTS (Live)" {
+    linux /casper/vmlinuz boot=casper uuid=12345678-1234-4123-8123-123456789abc noprompt fsck.mode=skip quiet splash
+    initrd /casper/initrd.img
+}
+`
+	kc, ic, pc := parseIsoBootConfig(casperCfg)
+	if kc != "/casper/vmlinuz" || ic != "/casper/initrd.img" ||
+		!strings.Contains(pc, "boot=casper") ||
+		!strings.Contains(pc, "noprompt") ||
+		!strings.Contains(pc, "fsck.mode=skip") ||
+		!strings.Contains(pc, "iso-scan/filename=$isofile") {
+		t.Errorf("parseIsoBootConfig(casper) = (%q, %q, %q)", kc, ic, pc)
+	}
 }
 
 func TestBashCompletionScriptExecution(t *testing.T) {

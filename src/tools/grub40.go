@@ -279,7 +279,11 @@ func parseIsoBootConfig(configText string) (kernel, initrd, params string) {
 			params = "alpine_dev=loop img_loop=$isofile modules=loop,squashfs,sd-mod,usb-storage quiet"
 		}
 	case strings.Contains(params, "boot=casper"):
-		params = "boot=casper iso-scan/filename=$isofile quiet splash"
+		hostArg := ""
+		if h := extractParamValue(params, "hostname=", ""); h != "" {
+			hostArg = " hostname=" + h
+		}
+		params = "boot=casper" + hostArg + " noprompt fsck.mode=skip iso-scan/filename=$isofile quiet splash"
 	default:
 		if !strings.Contains(params, "findiso=") {
 			params = "boot=live components rootwait findiso=$isofile"

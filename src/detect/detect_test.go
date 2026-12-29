@@ -1,6 +1,7 @@
 package detect
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -846,4 +847,179 @@ func TestAlpineDriverBuildOASidecarAndCleanup(t *testing.T) {
 			t.Errorf("temporary file %s not removed after AlpineDriver.Build", tmpRel)
 		}
 	}
+}
+
+func TestCasperDriverBootConfigAndBuildOverrides(t *testing.T) {
+	drv := &CasperDriver{}
+	boot := drv.BootConfig("UBUNTU_RESOLUTE_COLIBRI")
+	if boot.LiveDir != "casper" || boot.SquashFSName != "filesystem.squashfs" || boot.InitramfsName != "initrd.img" {
+		t.Fatalf("unexpected CasperDriver.BootConfig: %+v", boot)
+	}
+	if boot.RamKernelArg != "toram" {
+		t.Errorf("expected CasperDriver RamKernelArg=toram, got %q", boot.RamKernelArg)
+	}
+	for _, wantTok := range []string{"boot=casper", "noprompt", "fsck.mode=skip"} {
+		if !strings.Contains(boot.KernelArgs, wantTok) {
+			t.Errorf("CasperDriver KernelArgs %q missing %q", boot.KernelArgs, wantTok)
+		}
+	}
+
+	writeTree := func(t *testing.T, root string, files map[string]string) {
+		t.Helper()
+		for rel, body := range files {
+			full := filepath.Join(root, rel)
+			if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(body), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	origCasperConf := "# Ubuntu casper configuration\nexport USERNAME=\"ubuntu\"\nexport USERFULLNAME=\"Live session user\"\nexport HOST=\"ubuntu\"\nexport BUILD_SYSTEM=\"Ubuntu\"\n# export FLAVOUR=\"Ubuntu\"\n"
+
+	// 1. Standard mode: aligns FLAVOUR, HOST, USERNAME; removes 13swap/15autologin/25adduser; restores on success
+	t.Run("standard-mode-and-restore", func(t *testing.T) {
+		rootDir := t.TempDir()
+		outInitrd := filepath.Join(t.TempDir(), "initrd.img")
+		writeTree(t, rootDir, map[string]string{
+			"etc/casper.conf":                        origCasperConf,
+			"etc/hostname":                           "colibri\n",
+			"etc/penguins-eggs.d/live.conf":          "mode=standard\nlive_user=artisan-live\ninitramfs=casper\n",
+			"usr/sbin/mkinitramfs":                   "#!/bin/sh\n",
+			"usr/share/initramfs-tools/scripts/casper": "# casper\n",
+		})
+
+		origExec := execInitramfsCmd
+		defer func() { execInitramfsCmd = origExec }()
+
+		var seenHook string
+		execInitramfsCmd = func(rDir string, name string, args ...string) error {
+			// Host /etc/casper.conf inside liveroot must never be mutated on disk
+			curConf, err := os.ReadFile(filepath.Join(rDir, "etc/casper.conf"))
+			if err != nil {
+				return err
+			}
+			if string(curConf) != origCasperConf {
+				return fmt.Errorf("/etc/casper.conf was mutated during build")
+			}
+			rawHook, err := os.ReadFile(filepath.Join(rDir, "etc/initramfs-tools/hooks/zz-eggs-casper"))
+			if err != nil {
+				return err
+			}
+			seenHook = string(rawHook)
+			return os.WriteFile(filepath.Join(rDir, "boot/eggs-initrd.img"), []byte("FAKE-CASPER-INITRD"), 0644)
+		}
+
+		if err := drv.Build(rootDir, "7.0.0-56-generic", outInitrd); err != nil {
+			t.Fatalf("CasperDriver.Build(standard): %v", err)
+		}
+
+		for _, want := range []string{`export FLAVOUR="penguins-eggs"`, `export HOST="colibri"`, `export USERNAME="artisan-live"`, `export BUILD_SYSTEM="Ubuntu"`} {
+			if !strings.Contains(seenHook, want) {
+				t.Errorf("standard zz-eggs-casper hook missing %s:\n%s", want, seenHook)
+			}
+		}
+		for _, wantRm := range []string{"13swap", "15autologin", "25adduser", "conf/uuid.conf"} {
+			if !strings.Contains(seenHook, wantRm) {
+				t.Errorf("standard zz-eggs-casper hook missing %s:\n%s", wantRm, seenHook)
+			}
+		}
+		for _, keepInStd := range []string{"44pk_allow_ubuntu", "52gnome_initial_setup", "59disable_mozc_autosetup"} {
+			if strings.Contains(seenHook, keepInStd) {
+				t.Errorf("standard zz-eggs-casper hook should keep %s:\n%s", keepInStd, seenHook)
+			}
+		}
+
+		// Verify cleanup kept /etc/casper.conf verbatim and deleted temporary hook
+		afterConf, err := os.ReadFile(filepath.Join(rootDir, "etc/casper.conf"))
+		if err != nil || string(afterConf) != origCasperConf {
+			t.Fatalf("expected /etc/casper.conf untouched, got:\n%s", string(afterConf))
+		}
+		if _, err := os.Stat(filepath.Join(rootDir, "etc/initramfs-tools/hooks/zz-eggs-casper")); !os.IsNotExist(err) {
+			t.Errorf("expected temporary zz-eggs-casper hook to be removed after Build")
+		}
+	})
+
+	// 2. Clone mode + mkinitramfs error: strips user-mutating scripts too and STILL cleans up on error
+	t.Run("clone-mode-and-error-cleanup", func(t *testing.T) {
+		rootDir := t.TempDir()
+		outInitrd := filepath.Join(t.TempDir(), "initrd.img")
+		writeTree(t, rootDir, map[string]string{
+			"etc/casper.conf":                        origCasperConf,
+			"etc/hostname":                           "colibri\n",
+			"etc/penguins-eggs.d/live.conf":          "mode=clone\ninitramfs=casper\n",
+			"usr/sbin/mkinitramfs":                   "#!/bin/sh\n",
+			"usr/share/initramfs-tools/scripts/casper": "# casper\n",
+		})
+
+		origExec := execInitramfsCmd
+		defer func() { execInitramfsCmd = origExec }()
+
+		var seenHook string
+		execInitramfsCmd = func(rDir string, name string, args ...string) error {
+			rawHook, _ := os.ReadFile(filepath.Join(rDir, "etc/initramfs-tools/hooks/zz-eggs-casper"))
+			seenHook = string(rawHook)
+			return fmt.Errorf("simulated mkinitramfs failure")
+		}
+
+		if err := drv.Build(rootDir, "7.0.0-56-generic", outInitrd); err == nil {
+			t.Fatalf("expected CasperDriver.Build to return simulated error")
+		}
+
+		if !strings.Contains(seenHook, `export FLAVOUR="penguins-eggs"`) || !strings.Contains(seenHook, `export HOST="colibri"`) {
+			t.Errorf("clone zz-eggs-casper hook missing FLAVOUR/HOST:\n%s", seenHook)
+		}
+		if strings.Contains(seenHook, `export USERNAME="live"`) {
+			t.Errorf("clone zz-eggs-casper hook must not inject USERNAME=\"live\":\n%s", seenHook)
+		}
+		for _, wantRm := range []string{"13swap", "15autologin", "25adduser", "44pk_allow_ubuntu", "52gnome_initial_setup", "59disable_mozc_autosetup"} {
+			if !strings.Contains(seenHook, wantRm) {
+				t.Errorf("clone zz-eggs-casper hook missing %s:\n%s", wantRm, seenHook)
+			}
+		}
+
+		// Even on error, defer cleanup MUST keep original /etc/casper.conf untouched and remove temporary hook + drop-in
+		afterConf, err := os.ReadFile(filepath.Join(rootDir, "etc/casper.conf"))
+		if err != nil || string(afterConf) != origCasperConf {
+			t.Fatalf("expected /etc/casper.conf untouched on error, got:\n%s", string(afterConf))
+		}
+		for _, tmpRel := range []string{
+			"etc/initramfs-tools/hooks/zz-eggs-casper",
+			"etc/initramfs-tools/conf.d/zz-eggs-live",
+		} {
+			if _, err := os.Stat(filepath.Join(rootDir, tmpRel)); !os.IsNotExist(err) {
+				t.Errorf("expected %s removed on error", tmpRel)
+			}
+		}
+	})
+
+	// 3. Missing /etc/casper.conf initially -> hook still synthesizes valid DESTDIR/etc/casper.conf and leaves rootDir clean
+	t.Run("missing-casper-conf-synthesized-in-hook", func(t *testing.T) {
+		rootDir := t.TempDir()
+		writeTree(t, rootDir, map[string]string{
+			"etc/hostname": "naked\n",
+		})
+		cleanup, err := prepareCasperInitramfsOverrides(rootDir)
+		if err != nil {
+			t.Fatalf("prepareCasperInitramfsOverrides: %v", err)
+		}
+		rawHook, err := os.ReadFile(filepath.Join(rootDir, "etc/initramfs-tools/hooks/zz-eggs-casper"))
+		if err != nil {
+			t.Fatalf("expected temporary hook to exist: %v", err)
+		}
+		for _, want := range []string{`export FLAVOUR="penguins-eggs"`, `export HOST="naked"`, `export USERNAME="live"`} {
+			if !strings.Contains(string(rawHook), want) {
+				t.Errorf("synthesized hook missing %s:\n%s", want, string(rawHook))
+			}
+		}
+		cleanup()
+		if _, err := os.Stat(filepath.Join(rootDir, "etc/casper.conf")); !os.IsNotExist(err) {
+			t.Errorf("expected /etc/casper.conf not to be created on disk")
+		}
+		if _, err := os.Stat(filepath.Join(rootDir, "etc/initramfs-tools/hooks/zz-eggs-casper")); !os.IsNotExist(err) {
+			t.Errorf("expected temporary hook to be removed on cleanup")
+		}
+	})
 }

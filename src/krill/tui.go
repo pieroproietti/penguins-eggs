@@ -460,6 +460,8 @@ func RunKrillTUI(opts KrillOptions) error {
 	return nil
 }
 
+var detectStorageFn = DetectStorage
+
 func newKrillModel(opts KrillOptions) (krillModel, error) {
 	rootDir := opts.RootDir
 	if rootDir == "" {
@@ -478,7 +480,7 @@ func newKrillModel(opts KrillOptions) (krillModel, error) {
 	meta := ReadLiveMetadata(rootDir, squashPath)
 	defaults := DetectSystemDefaults(meta.LiveUser)
 
-	disks, allParts, storageErr := DetectStorage()
+	disks, allParts, storageErr := detectStorageFn()
 	rootParts := CandidateRootPartitions(allParts)
 	efiParts := CandidateEFIPartitions(allParts)
 

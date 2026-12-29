@@ -3063,6 +3063,14 @@ func TestKrillAndFinalizerDeterministicWiredNetworking(t *testing.T) {
 }
 
 func TestKrillDefaultHostnameEmptyPreservesTargetHostname(t *testing.T) {
+	origDetectStorage := detectStorageFn
+	defer func() { detectStorageFn = origDetectStorage }()
+	detectStorageFn = func() ([]DiskInfo, []PartitionInfo, error) {
+		return []DiskInfo{
+			{Path: "/dev/vda", Name: "vda", Model: "QEMU HARDDISK", Size: "32.0G", SizeBytes: 32 * 1024 * 1024 * 1024},
+		}, nil, nil
+	}
+
 	squash := filepath.Join(t.TempDir(), "filesystem.squashfs")
 	if err := os.WriteFile(squash, []byte("fake-squashfs"), 0644); err != nil {
 		t.Fatal(err)
@@ -3106,5 +3114,61 @@ func TestKrillDefaultHostnameEmptyPreservesTargetHostname(t *testing.T) {
 	}
 	if string(raw) != "naked\n" {
 		t.Fatalf("expected unpacked /etc/hostname to remain 'naked\\n', got %q", string(raw))
+	}
+}
+
+func TestCleanLiveArtifactsCasperAndIsodevice(t *testing.T) {
+	target := t.TempDir()
+	writeFile := func(rel, content string, perm os.FileMode) {
+		t.Helper()
+		full := filepath.Join(target, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), perm); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeFile("etc/sudoers.d/casper", "ubuntu ALL=(ALL) NOPASSWD: ALL\n", 0440)
+	writeFile("var/lib/polkit-1/localauthority/10-vendor.d/10-live-cd.pkla", "[Live CD]\n", 0644)
+	writeFile("etc/initramfs-tools/hooks/zz-eggs-casper", "#!/bin/sh\n", 0755)
+	writeFile("usr/lib/systemd/system/casper-md5check.service", "[Unit]\nDescription=md5check\n", 0644)
+	wantsDir := filepath.Join(target, "etc/systemd/system/multi-user.target.wants")
+	if err := os.MkdirAll(wantsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	wantsLink := filepath.Join(wantsDir, "casper-md5check.service")
+	if err := os.Symlink("/usr/lib/systemd/system/casper-md5check.service", wantsLink); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate casper-bottom/43disable_updateinitramfs diversion on /usr/sbin/update-initramfs
+	writeFile("usr/sbin/update-initramfs", "#!/bin/sh\necho disabled\n", 0755)
+	writeFile("usr/sbin/update-initramfs.distrib", "#!/bin/sh\necho real-update-initramfs\n", 0755)
+
+	if err := CleanLiveArtifacts(target, io.Discard); err != nil {
+		t.Fatalf("CleanLiveArtifacts: %v", err)
+	}
+
+	for _, removed := range []string{
+		"etc/sudoers.d/casper",
+		"var/lib/polkit-1/localauthority/10-vendor.d/10-live-cd.pkla",
+		"etc/initramfs-tools/hooks/zz-eggs-casper",
+		"etc/systemd/system/multi-user.target.wants/casper-md5check.service",
+		"usr/sbin/update-initramfs.distrib",
+	} {
+		if _, err := os.Lstat(filepath.Join(target, removed)); !os.IsNotExist(err) {
+			t.Errorf("expected %s to be removed by CleanLiveArtifacts", removed)
+		}
+	}
+
+	restoredUpdate, err := os.ReadFile(filepath.Join(target, "usr/sbin/update-initramfs"))
+	if err != nil || !strings.Contains(string(restoredUpdate), "real-update-initramfs") {
+		t.Errorf("expected update-initramfs to be restored from .distrib, got %q (err=%v)", string(restoredUpdate), err)
+	}
+
+	if !IsLiveMountPoint("/isodevice") || !IsLiveMountPoint("/isodevice/isos") {
+		t.Errorf("expected /isodevice to be recognized as a live mountpoint")
 	}
 }

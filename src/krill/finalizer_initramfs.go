@@ -87,7 +87,8 @@ func regenerateTargetInitramfs(prof *TargetProfile, out io.Writer) error {
 func hasTargetInitramfsToolsBin(targetRoot string) bool {
 	return hasTargetBin(targetRoot, "update-initramfs") ||
 		hasTargetBin(targetRoot, "mkinitramfs") ||
-		pathExists(filepath.Join(targetRoot, "usr/sbin/update-initramfs.orig.initramfs-tools"))
+		pathExists(filepath.Join(targetRoot, "usr/sbin/update-initramfs.orig.initramfs-tools")) ||
+		pathExists(filepath.Join(targetRoot, "usr/sbin/update-initramfs.distrib"))
 }
 
 func runTargetDepmod(targetRoot string, kvers []string, out io.Writer) {
@@ -130,6 +131,8 @@ func regenerateDebianInitramfsTools(prof *TargetProfile, kvers []string, out io.
 	switch {
 	case pathExists(filepath.Join(root, "usr/sbin/update-initramfs.orig.initramfs-tools")):
 		updateBin = "/usr/sbin/update-initramfs.orig.initramfs-tools"
+	case pathExists(filepath.Join(root, "usr/sbin/update-initramfs.distrib")):
+		updateBin = "/usr/sbin/update-initramfs.distrib"
 	case hasTargetBin(root, "update-initramfs"):
 		updateBin = "update-initramfs"
 	}

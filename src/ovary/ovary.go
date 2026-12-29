@@ -85,7 +85,7 @@ func Preflight(opts ProduceOptions) (*PreflightReport, error) {
 
 	profile, err := detect.DetectProfile("/", detect.DefaultPackageManagers(), detect.DefaultInitramfsDrivers())
 	if err != nil {
-		return nil, fmt.Errorf("%w (hint on Debian: verify that 'live-boot' and 'live-boot-initramfs-tools' are installed)", err)
+		return nil, fmt.Errorf("%w (hint: on Debian verify 'live-boot' and 'live-boot-initramfs-tools'; on Ubuntu verify 'casper')", err)
 	}
 
 	if opts.Mode == sys.ModeCrypted && profile.Initramfs.Name() != "live-boot" {
@@ -117,6 +117,9 @@ func Preflight(opts ProduceOptions) (*PreflightReport, error) {
 	}
 
 	bootCfg := profile.BootConfig(volLabel)
+	if profile.Initramfs.Name() == "casper" && IsValidIsoUUID(isoUUID) {
+		bootCfg.KernelArgs = appendCasperUUIDArg(bootCfg.KernelArgs, isoUUID)
+	}
 	if opts.Mode == sys.ModeCrypted {
 		bootCfg.KernelArgs = strings.TrimSpace(bootCfg.KernelArgs) + " live-media=/dev/mapper/live-root"
 	}
@@ -548,4 +551,30 @@ func printPreflightSummary(r *PreflightReport, opts ProduceOptions) {
 	fmt.Printf("ISO UUID:         %s\n", r.IsoUUID)
 	fmt.Printf("ISO Output:       %s (volid: %s)\n", r.OutputISO, r.VolumeLabel)
 	fmt.Println("========================================")
+}
+
+func appendCasperUUIDArg(kernelArgs, isoUUID string) string {
+	isoUUID = strings.ToLower(strings.TrimSpace(isoUUID))
+	if !IsValidIsoUUID(isoUUID) {
+		return kernelArgs
+	}
+	fields := strings.Fields(kernelArgs)
+	for _, f := range fields {
+		if strings.HasPrefix(f, "uuid=") || f == "ignore_uuid" {
+			return kernelArgs
+		}
+	}
+	var out []string
+	inserted := false
+	for _, f := range fields {
+		out = append(out, f)
+		if !inserted && f == "boot=casper" {
+			out = append(out, "uuid="+isoUUID)
+			inserted = true
+		}
+	}
+	if !inserted {
+		out = append(out, "uuid="+isoUUID)
+	}
+	return strings.Join(out, " ")
 }

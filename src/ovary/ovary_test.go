@@ -1457,3 +1457,60 @@ func TestCheckPrerequisitesOpenKylinArm64CasperFallback(t *testing.T) {
 		t.Errorf("casper with Candidate: 1.490kylin1 must be marked available")
 	}
 }
+
+func TestCasperUUIDMarkersAndBusyboxPrereq(t *testing.T) {
+	// 1. WriteIsoDiskMarkers creates /.disk/casper-uuid-generic matching IsoUUID
+	isoDir := t.TempDir()
+	isoUUID := "12345678-1234-4123-8123-123456789abc"
+	if err := WriteIsoDiskMarkers(isoDir, isoUUID, "Ubuntu 26.04.1 LTS"); err != nil {
+		t.Fatalf("WriteIsoDiskMarkers: %v", err)
+	}
+	rawUUID, err := os.ReadFile(filepath.Join(isoDir, ".disk", "casper-uuid-generic"))
+	if err != nil {
+		t.Fatalf("expected .disk/casper-uuid-generic: %v", err)
+	}
+	if strings.TrimSpace(string(rawUUID)) != isoUUID {
+		t.Errorf("casper-uuid-generic = %q, want %q", strings.TrimSpace(string(rawUUID)), isoUUID)
+	}
+
+	// 2. appendCasperUUIDArg inserts uuid= right after boot=casper and stays idempotent
+	got := appendCasperUUIDArg("boot=casper noprompt fsck.mode=skip quiet splash", isoUUID)
+	want := "boot=casper uuid=" + isoUUID + " noprompt fsck.mode=skip quiet splash"
+	if got != want {
+		t.Errorf("appendCasperUUIDArg = %q, want %q", got, want)
+	}
+	if dup := appendCasperUUIDArg(got, isoUUID); dup != want {
+		t.Errorf("appendCasperUUIDArg duplicated uuid=: %q", dup)
+	}
+	if ignored := appendCasperUUIDArg("boot=casper ignore_uuid quiet", isoUUID); ignored != "boot=casper ignore_uuid quiet" {
+		t.Errorf("appendCasperUUIDArg should respect ignore_uuid, got %q", ignored)
+	}
+
+	// 3. Non-openKylin Ubuntu host with casper + busybox-static (missing busybox-initramfs hook) must require busybox-initramfs
+	ubuntuRoot := t.TempDir()
+	writeFakeFiles(t, ubuntuRoot, map[string]string{
+		"etc/os-release":                             "ID=ubuntu\nID_LIKE=debian\n",
+		"usr/bin/apt-get":                            "#!/bin/sh\n",
+		"usr/bin/mksquashfs":                         "#!/bin/sh\n",
+		"usr/bin/xorriso":                            "#!/bin/sh\n",
+		"usr/sbin/mkfs.vfat":                         "#!/bin/sh\n",
+		"usr/bin/mmd":                                "#!/bin/sh\n",
+		"usr/bin/mcopy":                              "#!/bin/sh\n",
+		"usr/bin/git":                                "#!/bin/sh\n",
+		"usr/bin/rsync":                              "#!/bin/sh\n",
+		"bin/busybox":                                "#!/bin/sh\n",
+		"usr/share/initramfs-tools/scripts/casper":   "# casper\n",
+		"usr/sbin/grub-install":                      "#!/bin/sh\n",
+		"usr/lib/grub/x86_64-efi/monolithic/grubx64.efi": "efi",
+		"usr/lib/ISOLINUX/isolinux.bin":              "bios",
+		"usr/lib/ISOLINUX/isohdpfx.bin":              "mbr",
+		"usr/lib/syslinux/modules/bios/ldlinux.c32":  "c32",
+	})
+	plan, err := CheckPrerequisites(ubuntuRoot, "amd64")
+	if err != nil {
+		t.Fatalf("CheckPrerequisites(ubuntu casper without busybox-initramfs): %v", err)
+	}
+	if !slices.Contains(plan.MissingPackages, "busybox-initramfs") {
+		t.Errorf("expected busybox-initramfs on Ubuntu casper without initramfs busybox hook, got %v", plan.MissingPackages)
+	}
+}

@@ -20,11 +20,13 @@ func CleanLiveArtifacts(targetRoot string, out io.Writer) error {
 		"etc/penguins-eggs.d/sibling.yaml",
 		"etc/sudoers.d/99-live",
 		"etc/sudoers.d/00-live",
+		"etc/sudoers.d/casper",
 		"etc/doas.d/99-live.conf",
 		"usr/local/sbin/eggs-autologin",
 		"etc/mkinitfs/eggs-live.conf",
 		"etc/mkinitfs/features.d/oalive.modules",
 		"etc/systemd/system/getty@tty1.service.d/autologin.conf",
+		"etc/systemd/system/multi-user.target.wants/casper-md5check.service",
 		"etc/lightdm/lightdm.conf.d/99-eggs-autologin.conf",
 		"etc/sddm.conf.d/99-eggs-autologin.conf",
 		"usr/local/bin/trust-desktop",
@@ -33,6 +35,8 @@ func CleanLiveArtifacts(targetRoot string, out io.Writer) error {
 		"etc/grub.d/42_openkylin_multiboot",
 		"etc/initramfs-tools/scripts/live-premount/boot-encrypted-root.sh",
 		"etc/initramfs-tools/hooks/eggs-bell-luks",
+		"etc/initramfs-tools/hooks/zz-eggs-casper",
+		"var/lib/polkit-1/localauthority/10-vendor.d/10-live-cd.pkla",
 		"usr/local/bin/krill-selinux-cleanup.sh",
 		"etc/systemd/system/krill-selinux-cleanup.service",
 		"etc/systemd/system/multi-user.target.wants/krill-selinux-cleanup.service",
@@ -99,6 +103,17 @@ func CleanLiveArtifacts(targetRoot string, out io.Writer) error {
 			_ = os.Rename(origGrub, tpath("usr/sbin/grub-install"))
 		}
 		break
+	}
+
+	// Restore any casper live-session diversion on /usr/sbin/update-initramfs
+	// (casper-bottom/43disable_updateinitramfs diverts it to /usr/sbin/update-initramfs.distrib).
+	origUpdateInitramfs := tpath("usr/sbin/update-initramfs.distrib")
+	if pathExists(origUpdateInitramfs) {
+		_ = os.Remove(tpath("usr/sbin/update-initramfs"))
+		_ = chrootRun(targetRoot, out, "dpkg-divert", "--rename", "--remove", "/usr/sbin/update-initramfs")
+		if pathExists(origUpdateInitramfs) {
+			_ = os.Rename(origUpdateInitramfs, tpath("usr/sbin/update-initramfs"))
+		}
 	}
 
 	// Remove any stale Calamares/Garuda LUKS drop-in inherited from the source host
