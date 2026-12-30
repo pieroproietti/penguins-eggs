@@ -13,11 +13,13 @@ import (
 	"penguins-eggs/src/sys"
 )
 
-// PrerequisitesPlan describes the detected package manager and any missing
-// packages required to complete an ISO remaster on the target system.
+// PrerequisitesPlan describes the detected package manager, any missing
+// required packages to complete an ISO remaster on the target system, and
+// any missing optional packages (installed on a best-effort, non-blocking basis).
 type PrerequisitesPlan struct {
-	PkgManager      detect.PackageManager
-	MissingPackages []string
+	PkgManager       detect.PackageManager
+	MissingPackages  []string
+	OptionalPackages []string
 }
 
 // CheckPrerequisites inspects rootDir to verify the actual presence on disk
@@ -141,9 +143,17 @@ func CheckPrerequisites(rootDir string, goarch string) (*PrerequisitesPlan, erro
 		}
 	}
 
+	// 5. Optional convenience utilities (installed separately on a best-effort,
+	// non-blocking basis so unavailable optional packages never abort setup).
+	var optional []string
+	if !hasSystemBinary(rootDir, "sshpass") {
+		optional = append(optional, "sshpass")
+	}
+
 	return &PrerequisitesPlan{
-		PkgManager:      pkgMgr,
-		MissingPackages: missing,
+		PkgManager:       pkgMgr,
+		MissingPackages:  missing,
+		OptionalPackages: optional,
 	}, nil
 }
 
@@ -196,56 +206,122 @@ func EnsurePrerequisitesForMode(goarch string, mode sys.RemasterMode, assumeYes 
 	if err != nil {
 		return err
 	}
-	return runEnsurePlan(plan, assumeYes, dryRun, in, out)
+	return runEnsurePlan(plan, false, assumeYes, dryRun, os.Geteuid, in, out)
 }
 
 // EnsurePrerequisites checks prerequisites on "/" and, if anything is missing:
 // - with dryRun=true: prints the list without installing anything;
-// - with assumeYes=true: installs directly via the detected PackageManager;
+// - with assumeYes=true: installs required packages via the detected PackageManager,
+//   then attempts optional packages (such as sshpass) in a separate best-effort step;
 // - otherwise: displays the list and prompts for interactive confirmation [Y/n] on in/out.
 func EnsurePrerequisites(goarch string, assumeYes bool, dryRun bool, in io.Reader, out io.Writer) error {
 	plan, err := CheckPrerequisites("/", goarch)
 	if err != nil {
 		return err
 	}
-	return runEnsurePlan(plan, assumeYes, dryRun, in, out)
+	return runEnsurePlan(plan, true, assumeYes, dryRun, os.Geteuid, in, out)
 }
 
-func runEnsurePlan(plan *PrerequisitesPlan, assumeYes bool, dryRun bool, in io.Reader, out io.Writer) error {
-	if len(plan.MissingPackages) == 0 {
+func isAffirmativeAnswer(line string) bool {
+	ans := strings.ToLower(strings.TrimSpace(line))
+	return ans == "" || ans == "s" || ans == "si" || ans == "sì" || ans == "y" || ans == "yes"
+}
+
+func installOptionalPackages(pkgMgr detect.PackageManager, optionalPkgs []string, out io.Writer) {
+	for _, optPkg := range optionalPkgs {
+		if optPkg == "" {
+			continue
+		}
+		fmt.Fprintf(out, "==> Installing optional package (%s): %s\n", pkgMgr.Name(), optPkg)
+		if err := pkgMgr.Install("/", optPkg); err != nil {
+			fmt.Fprintf(out, "  [WARN] Optional package '%s' could not be installed. Continuing anyway.\n", optPkg)
+		} else {
+			fmt.Fprintf(out, "  [OK] Optional package '%s' installed.\n", optPkg)
+		}
+	}
+}
+
+func runEnsurePlan(plan *PrerequisitesPlan, includeOptional bool, assumeYes bool, dryRun bool, geteuid func() int, in io.Reader, out io.Writer) error {
+	var optionalMissing []string
+	if includeOptional {
+		optionalMissing = plan.OptionalPackages
+	}
+
+	if len(plan.MissingPackages) == 0 && len(optionalMissing) == 0 {
 		return nil
 	}
 
-	pkgList := strings.Join(plan.MissingPackages, ", ")
 	if dryRun {
-		fmt.Fprintf(out, "[dry-run] Missing packages (%s): %s\n", plan.PkgManager.Name(), pkgList)
+		if len(plan.MissingPackages) > 0 {
+			fmt.Fprintf(out, "[dry-run] Missing packages (%s): %s\n", plan.PkgManager.Name(), strings.Join(plan.MissingPackages, ", "))
+		} else {
+			fmt.Fprintf(out, "[dry-run] All required prerequisites are already satisfied (%s).\n", plan.PkgManager.Name())
+		}
+		if len(optionalMissing) > 0 {
+			fmt.Fprintf(out, "[dry-run] Optional packages missing (%s): %s\n", plan.PkgManager.Name(), strings.Join(optionalMissing, ", "))
+		}
 		return nil
 	}
 
-	if os.Geteuid() != 0 {
-		return fmt.Errorf("missing packages [%s]: re-run with sudo to install them via %s", pkgList, plan.PkgManager.Name())
+	reader := bufio.NewReader(in)
+
+	if len(plan.MissingPackages) > 0 {
+		pkgList := strings.Join(plan.MissingPackages, ", ")
+		if geteuid() != 0 {
+			return fmt.Errorf("missing packages [%s]: re-run with sudo to install them via %s", pkgList, plan.PkgManager.Name())
+		}
+
+		if !assumeYes {
+			fmt.Fprintf(out, "Missing packages detected (%s): %s\n", plan.PkgManager.Name(), pkgList)
+			if len(optionalMissing) > 0 {
+				fmt.Fprintf(out, "Optional packages missing (%s): %s\n", plan.PkgManager.Name(), strings.Join(optionalMissing, ", "))
+			}
+			fmt.Fprintf(out, "Install them automatically now? [Y/n]: ")
+
+			line, readErr := reader.ReadString('\n')
+			if readErr != nil && len(strings.TrimSpace(line)) == 0 {
+				return fmt.Errorf("non-interactive input: pass the -y flag to authorize automatic installation of [%s]", pkgList)
+			}
+			if !isAffirmativeAnswer(line) {
+				return fmt.Errorf("prerequisite installation canceled by user")
+			}
+		} else {
+			fmt.Fprintf(out, "==> Automatically installing prerequisites (%s): %s\n", plan.PkgManager.Name(), pkgList)
+		}
+
+		if err := plan.PkgManager.Install("/", plan.MissingPackages...); err != nil {
+			return fmt.Errorf("prerequisite installation via %s failed: %w", plan.PkgManager.Name(), err)
+		}
+		fmt.Fprintf(out, "  [OK] Required prerequisites installed (%s).\n", plan.PkgManager.Name())
+
+		installOptionalPackages(plan.PkgManager, optionalMissing, out)
+		return nil
+	}
+
+	// Required packages are all satisfied; handle optional packages on a strictly non-blocking basis.
+	fmt.Fprintf(out, "All required prerequisites are already satisfied (%s).\n", plan.PkgManager.Name())
+	optList := strings.Join(optionalMissing, ", ")
+	if geteuid() != 0 {
+		fmt.Fprintf(out, "  [WARN] Optional package(s) not installed (%s): %s (run with sudo to attempt installation). Continuing anyway.\n", plan.PkgManager.Name(), optList)
+		return nil
 	}
 
 	if !assumeYes {
-		fmt.Fprintf(out, "Missing packages detected (%s): %s\n", plan.PkgManager.Name(), pkgList)
-		fmt.Fprintf(out, "Install them automatically now? [Y/n]: ")
+		fmt.Fprintf(out, "Optional packages missing (%s): %s\n", plan.PkgManager.Name(), optList)
+		fmt.Fprintf(out, "Install optional packages automatically now? [Y/n]: ")
 
-		reader := bufio.NewReader(in)
 		line, readErr := reader.ReadString('\n')
 		if readErr != nil && len(strings.TrimSpace(line)) == 0 {
-			return fmt.Errorf("non-interactive input: pass the -y flag to authorize automatic installation of [%s]", pkgList)
+			fmt.Fprintf(out, "\n  [WARN] Non-interactive input: skipping optional package(s) [%s]. Continuing anyway.\n", optList)
+			return nil
 		}
-		ans := strings.ToLower(strings.TrimSpace(line))
-		if ans != "" && ans != "s" && ans != "si" && ans != "sì" && ans != "y" && ans != "yes" {
-			return fmt.Errorf("prerequisite installation canceled by user")
+		if !isAffirmativeAnswer(line) {
+			fmt.Fprintf(out, "  [WARN] Skipping optional package(s) [%s]. Continuing anyway.\n", optList)
+			return nil
 		}
-	} else {
-		fmt.Fprintf(out, "==> Automatically installing prerequisites (%s): %s\n", plan.PkgManager.Name(), pkgList)
 	}
 
-	if err := plan.PkgManager.Install("/", plan.MissingPackages...); err != nil {
-		return fmt.Errorf("prerequisite installation via %s failed: %w", plan.PkgManager.Name(), err)
-	}
+	installOptionalPackages(plan.PkgManager, optionalMissing, out)
 	return nil
 }
 

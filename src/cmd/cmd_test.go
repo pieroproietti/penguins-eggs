@@ -744,3 +744,76 @@ func TestExportRemoteShellQuotingAndProduceStdinHelpers(t *testing.T) {
 		t.Fatal("timed out waiting for stdin EOF abort watcher")
 	}
 }
+
+func TestPrerequisitesCommandOptionalSshpassExitZero(t *testing.T) {
+	capturePrereq := func(args ...string) (int, string) {
+		t.Helper()
+		origStdout := os.Stdout
+		rPipe, wPipe, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stdout = wPipe
+		code := dispatch(append([]string{"prerequisites"}, args...))
+		_ = wPipe.Close()
+		os.Stdout = origStdout
+		var buf bytes.Buffer
+		_, _ = io.Copy(&buf, rPipe)
+		_ = rPipe.Close()
+		return code, buf.String()
+	}
+
+	tmpRoot := t.TempDir()
+	for rel, content := range map[string]string{
+		"etc/os-release":                         "ID=debian\n",
+		"usr/bin/apt-get":                        "#!/bin/sh\n",
+		"usr/bin/mksquashfs":                     "#!/bin/sh\n",
+		"usr/bin/xorriso":                        "#!/bin/sh\n",
+		"usr/sbin/mkfs.vfat":                     "#!/bin/sh\n",
+		"usr/bin/mmd":                            "#!/bin/sh\n",
+		"usr/bin/mcopy":                          "#!/bin/sh\n",
+		"usr/bin/git":                            "#!/bin/sh\n",
+		"usr/bin/rsync":                          "#!/bin/sh\n",
+		"usr/share/initramfs-tools/scripts/live": "# live\n",
+		"usr/sbin/grub-install":                  "#!/bin/sh\n",
+		"usr/lib/grub/x86_64-efi/monolithic/grubx64.efi": "efi",
+		"usr/lib/ISOLINUX/isolinux.bin":                  "bios",
+		"usr/lib/ISOLINUX/isohdpfx.bin":                  "mbr",
+		"usr/lib/syslinux/modules/bios/ldlinux.c32":      "c32",
+	} {
+		full := filepath.Join(tmpRoot, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Without sshpass: all required prerequisites are present, optional sshpass reported, exit 0.
+	code, out := capturePrereq("--root", tmpRoot)
+	if code != 0 {
+		t.Fatalf("eggs prerequisites --root without sshpass returned %d:\n%s", code, out)
+	}
+	if !strings.Contains(out, "All prerequisites are present") || !strings.Contains(out, "Optional packages missing") || !strings.Contains(out, "sshpass") {
+		t.Fatalf("unexpected output without sshpass:\n%s", out)
+	}
+
+	// With sshpass present: no optional packages missing, exit 0.
+	if err := os.WriteFile(filepath.Join(tmpRoot, "usr/bin/sshpass"), []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	code, out = capturePrereq("--root", tmpRoot)
+	if code != 0 {
+		t.Fatalf("eggs prerequisites --root with sshpass returned %d:\n%s", code, out)
+	}
+	if strings.Contains(out, "Optional packages missing") {
+		t.Fatalf("unexpected optional missing line when sshpass is present:\n%s", out)
+	}
+
+	// Host --dry-run must also exit 0.
+	codeDry, _ := capturePrereq("--dry-run")
+	if codeDry != 0 {
+		t.Fatalf("eggs prerequisites --dry-run returned %d, expected 0", codeDry)
+	}
+}

@@ -158,7 +158,8 @@ func runPrerequisites(args []string) int {
 		fmt.Println("Usage:")
 		fmt.Println("  eggs prerequisites [options]")
 		fmt.Println("\nCheck system packages required for 'produce' (squashfs-tools, xorriso,")
-		fmt.Println("dosfstools, mtools, git, rsync, live initramfs hooks, BIOS/UEFI bootloaders) and offer to install them.")
+		fmt.Println("dosfstools, mtools, git, rsync, live initramfs hooks, BIOS/UEFI bootloaders)")
+		fmt.Println("plus optional utilities (sshpass) and offer to install them.")
 		fmt.Println("\nOptions:")
 		fs.PrintDefaults()
 	}
@@ -183,9 +184,12 @@ func runPrerequisites(args []string) int {
 		}
 		if len(plan.MissingPackages) == 0 {
 			fmt.Printf("All prerequisites are present in %s (%s).\n", *rootDir, plan.PkgManager.Name())
-			return 0
+		} else {
+			fmt.Printf("Missing packages in %s (%s): %s\n", *rootDir, plan.PkgManager.Name(), strings.Join(plan.MissingPackages, ", "))
 		}
-		fmt.Printf("Missing packages in %s (%s): %s\n", *rootDir, plan.PkgManager.Name(), strings.Join(plan.MissingPackages, ", "))
+		if len(plan.OptionalPackages) > 0 {
+			fmt.Printf("Optional packages missing in %s (%s): %s\n", *rootDir, plan.PkgManager.Name(), strings.Join(plan.OptionalPackages, ", "))
+		}
 		return 0
 	}
 
@@ -194,7 +198,7 @@ func runPrerequisites(args []string) int {
 		fmt.Fprintf(os.Stderr, "Error checking prerequisites: %v\n", err)
 		return 1
 	}
-	if len(plan.MissingPackages) == 0 {
+	if len(plan.MissingPackages) == 0 && len(plan.OptionalPackages) == 0 {
 		fmt.Printf("All prerequisites are already satisfied (%s).\n", plan.PkgManager.Name())
 		return 0
 	}

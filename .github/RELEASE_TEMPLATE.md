@@ -17,7 +17,7 @@ Universal static pure-Go suite (`eggs`, `chef`, `wizard` — `{{APP_VERSION}}`) 
 The easiest way to install or upgrade to the latest release (supports `amd64`, `arm64`, `riscv64`, and `loong64`, with SHA-256 verification):
 
 ```bash
-curl -fsSL https://github.com/pieroproietti/penguins-eggs/releases/latest/download/fresh-eggs.sh -o fresh-eggs.sh
+curl -fsSL https://raw.githubusercontent.com/pieroproietti/penguins-eggs/main/fresh-eggs.sh -o fresh-eggs.sh
 chmod +x fresh-eggs.sh
 ./fresh-eggs.sh
 ```

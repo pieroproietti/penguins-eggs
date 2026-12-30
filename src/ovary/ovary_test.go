@@ -1,6 +1,8 @@
 package ovary
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1678,5 +1680,213 @@ func TestDebianLiveBootMarkersLiveConfigBellAndPrerequisites(t *testing.T) {
 	}
 	if slices.Contains(debPlan.MissingPackages, "busybox-initramfs") {
 		t.Errorf("Debian must request 'busybox', not Ubuntu-only 'busybox-initramfs': %v", debPlan.MissingPackages)
+	}
+}
+
+type fakePkgManager struct {
+	name       string
+	calls      [][]string
+	installErr func(pkgs []string) error
+}
+
+func (f *fakePkgManager) Name() string                      { return f.name }
+func (f *fakePkgManager) Detect(rootDir string) bool        { return true }
+func (f *fakePkgManager) CleanCache(rootDir string) error   { return nil }
+func (f *fakePkgManager) IsInstalled(root, pkg string) bool { return false }
+func (f *fakePkgManager) Remove(root string, pkgs ...string) error {
+	return nil
+}
+func (f *fakePkgManager) Install(root string, pkgs ...string) error {
+	cp := append([]string(nil), pkgs...)
+	f.calls = append(f.calls, cp)
+	if f.installErr != nil {
+		return f.installErr(cp)
+	}
+	return nil
+}
+
+func TestOptionalSshpassPrerequisitesNonBlocking(t *testing.T) {
+	// 1. CheckPrerequisites separates sshpass from MissingPackages into OptionalPackages.
+	ubuntuRoot := t.TempDir()
+	writeFakeFiles(t, ubuntuRoot, map[string]string{
+		"etc/os-release":     "ID=ubuntu\nID_LIKE=debian\n",
+		"usr/bin/apt-get":    "#!/bin/sh\n",
+		"usr/bin/mksquashfs": "#!/bin/sh\n",
+		"usr/bin/xorriso":    "#!/bin/sh\n",
+		"usr/sbin/mkfs.vfat": "#!/bin/sh\n",
+		"usr/bin/git":        "#!/bin/sh\n",
+		"usr/bin/rsync":      "#!/bin/sh\n",
+		"usr/lib/ISOLINUX/isolinux.bin":             "bios",
+		"usr/lib/ISOLINUX/isohdpfx.bin":             "mbr",
+		"usr/lib/syslinux/modules/bios/ldlinux.c32": "c32",
+	})
+
+	plan, err := CheckPrerequisites(ubuntuRoot, "amd64")
+	if err != nil {
+		t.Fatalf("CheckPrerequisites(ubuntu without sshpass): %v", err)
+	}
+	if slices.Contains(plan.MissingPackages, "sshpass") {
+		t.Fatalf("sshpass must NEVER be in required MissingPackages: %v", plan.MissingPackages)
+	}
+	if !slices.Equal(plan.OptionalPackages, []string{"sshpass"}) {
+		t.Fatalf("expected OptionalPackages=[sshpass], got %v", plan.OptionalPackages)
+	}
+	for _, reqPkg := range []string{"mtools", "casper", "grub-efi-amd64-bin", "grub-common", "grub2-common"} {
+		if !slices.Contains(plan.MissingPackages, reqPkg) {
+			t.Errorf("expected required package %q in MissingPackages, got %v", reqPkg, plan.MissingPackages)
+		}
+	}
+
+	// Once sshpass binary is present on disk, OptionalPackages becomes empty.
+	writeFakeFiles(t, ubuntuRoot, map[string]string{
+		"usr/bin/sshpass": "#!/bin/sh\n",
+	})
+	planWithSshpass, err := CheckPrerequisites(ubuntuRoot, "amd64")
+	if err != nil {
+		t.Fatalf("CheckPrerequisites(ubuntu with sshpass): %v", err)
+	}
+	if len(planWithSshpass.OptionalPackages) != 0 {
+		t.Fatalf("expected no OptionalPackages when sshpass is installed, got %v", planWithSshpass.OptionalPackages)
+	}
+
+	// 2. Mandatory packages succeed + optional sshpass fails (e.g. apt exit status 100) ->
+	// separate transactions, [WARN] emitted, returns nil (exit 0).
+	mgrFailOpt := &fakePkgManager{
+		name: "apt",
+		installErr: func(pkgs []string) error {
+			if slices.Contains(pkgs, "sshpass") {
+				return errors.New("exit status 100: E: Unable to locate package sshpass")
+			}
+			return nil
+		},
+	}
+	requiredPkgs := []string{"mtools", "casper", "grub-efi-amd64-bin", "grub-common", "grub2-common"}
+	testPlan := &PrerequisitesPlan{
+		PkgManager:       mgrFailOpt,
+		MissingPackages:  requiredPkgs,
+		OptionalPackages: []string{"sshpass"},
+	}
+	var out bytes.Buffer
+	if err := runEnsurePlan(testPlan, true, true, false, func() int { return 0 }, strings.NewReader(""), &out); err != nil {
+		t.Fatalf("expected nil error when only optional sshpass fails, got: %v", err)
+	}
+	if len(mgrFailOpt.calls) != 2 {
+		t.Fatalf("expected 2 separate Install calls (required then optional), got %d: %v", len(mgrFailOpt.calls), mgrFailOpt.calls)
+	}
+	if !slices.Equal(mgrFailOpt.calls[0], requiredPkgs) {
+		t.Fatalf("first Install call = %v, want required packages %v (without sshpass)", mgrFailOpt.calls[0], requiredPkgs)
+	}
+	if !slices.Equal(mgrFailOpt.calls[1], []string{"sshpass"}) {
+		t.Fatalf("second Install call = %v, want [sshpass]", mgrFailOpt.calls[1])
+	}
+	for _, wantStr := range []string{
+		"==> Automatically installing prerequisites (apt):",
+		"[OK] Required prerequisites installed (apt).",
+		"==> Installing optional package (apt): sshpass",
+		"[WARN] Optional package 'sshpass' could not be installed. Continuing anyway.",
+	} {
+		if !strings.Contains(out.String(), wantStr) {
+			t.Errorf("expected output to contain %q, got:\n%s", wantStr, out.String())
+		}
+	}
+
+	// 3. Mandatory packages succeed + optional sshpass succeeds -> [OK] emitted, returns nil.
+	mgrAllOK := &fakePkgManager{name: "apt"}
+	out.Reset()
+	err = runEnsurePlan(&PrerequisitesPlan{
+		PkgManager:       mgrAllOK,
+		MissingPackages:  requiredPkgs,
+		OptionalPackages: []string{"sshpass"},
+	}, true, true, false, func() int { return 0 }, strings.NewReader(""), &out)
+	if err != nil {
+		t.Fatalf("expected nil error when both required and optional succeed, got: %v", err)
+	}
+	if len(mgrAllOK.calls) != 2 {
+		t.Fatalf("expected 2 Install calls, got %v", mgrAllOK.calls)
+	}
+	if !strings.Contains(out.String(), "[OK] Optional package 'sshpass' installed.") {
+		t.Errorf("expected [OK] for sshpass installation, got:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "[WARN]") {
+		t.Errorf("unexpected [WARN] when sshpass succeeded:\n%s", out.String())
+	}
+
+	// 4. Mandatory package failure still fails and does NOT proceed to optional packages.
+	mgrFailReq := &fakePkgManager{
+		name: "apt",
+		installErr: func(pkgs []string) error {
+			return errors.New("exit status 100")
+		},
+	}
+	out.Reset()
+	if err := runEnsurePlan(&PrerequisitesPlan{
+		PkgManager:       mgrFailReq,
+		MissingPackages:  requiredPkgs,
+		OptionalPackages: []string{"sshpass"},
+	}, true, true, false, func() int { return 0 }, strings.NewReader(""), &out); err == nil {
+		t.Fatal("expected error when mandatory prerequisites fail to install")
+	}
+	if len(mgrFailReq.calls) != 1 {
+		t.Fatalf("expected no optional install call after mandatory failure, got calls: %v", mgrFailReq.calls)
+	}
+
+	// 5. All mandatory packages already installed, ONLY optional sshpass missing:
+	// must return nil (exit 0) across -y failure, non-root, non-interactive EOF, user decline, and --dry-run.
+	onlyOptFailMgr := &fakePkgManager{
+		name: "apt",
+		installErr: func(pkgs []string) error {
+			return errors.New("exit status 100")
+		},
+	}
+	onlyOptPlan := &PrerequisitesPlan{
+		PkgManager:       onlyOptFailMgr,
+		MissingPackages:  nil,
+		OptionalPackages: []string{"sshpass"},
+	}
+
+	// 5a. root + -y + apt fails -> [WARN], nil
+	out.Reset()
+	if err := runEnsurePlan(onlyOptPlan, true, true, false, func() int { return 0 }, strings.NewReader(""), &out); err != nil {
+		t.Fatalf("expected nil when only optional sshpass fails with -y, got: %v", err)
+	}
+	if !strings.Contains(out.String(), "[WARN] Optional package 'sshpass' could not be installed. Continuing anyway.") {
+		t.Errorf("expected [WARN] on optional-only failure, got:\n%s", out.String())
+	}
+
+	// 5b. non-root -> [WARN], nil (does not error)
+	out.Reset()
+	if err := runEnsurePlan(onlyOptPlan, true, false, false, func() int { return 1000 }, strings.NewReader(""), &out); err != nil {
+		t.Fatalf("expected nil when non-root and only optional sshpass is missing, got: %v", err)
+	}
+	if !strings.Contains(out.String(), "[WARN]") {
+		t.Errorf("expected [WARN] when non-root and optional sshpass missing, got:\n%s", out.String())
+	}
+
+	// 5c. root + interactive EOF or decline ("n\n") -> [WARN], nil
+	for _, input := range []string{"", "n\n"} {
+		out.Reset()
+		if err := runEnsurePlan(onlyOptPlan, true, false, false, func() int { return 0 }, strings.NewReader(input), &out); err != nil {
+			t.Fatalf("expected nil on input %q when only optional sshpass is missing, got: %v", input, err)
+		}
+		if !strings.Contains(out.String(), "[WARN]") {
+			t.Errorf("expected [WARN] on input %q, got:\n%s", input, out.String())
+		}
+	}
+
+	// 5d. --dry-run -> lists optional package without calling Install
+	dryMgr := &fakePkgManager{name: "apt"}
+	out.Reset()
+	if err := runEnsurePlan(&PrerequisitesPlan{
+		PkgManager:       dryMgr,
+		MissingPackages:  nil,
+		OptionalPackages: []string{"sshpass"},
+	}, true, false, true, func() int { return 1000 }, strings.NewReader(""), &out); err != nil {
+		t.Fatalf("expected nil in dry-run, got: %v", err)
+	}
+	if len(dryMgr.calls) != 0 {
+		t.Fatalf("expected 0 Install calls in dry-run, got %v", dryMgr.calls)
+	}
+	if !strings.Contains(out.String(), "[dry-run] Optional packages missing (apt): sshpass") {
+		t.Errorf("expected dry-run optional packages line, got:\n%s", out.String())
 	}
 }

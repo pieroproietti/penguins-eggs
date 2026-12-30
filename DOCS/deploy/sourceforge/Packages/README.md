@@ -33,7 +33,7 @@ All three `eggs-setup` builds are published here. Pick the file matching your CP
 `fresh-eggs.sh` detects your architecture (`amd64`, `arm64`, or `riscv64`), downloads the newest `eggs-setup` release from GitHub, verifies its **SHA-256** checksum, and runs it with `sudo`:
 
 ```bash
-curl -fsSL https://github.com/pieroproietti/penguins-eggs/releases/latest/download/fresh-eggs.sh -o fresh-eggs.sh
+curl -fsSL https://raw.githubusercontent.com/pieroproietti/penguins-eggs/main/fresh-eggs.sh -o fresh-eggs.sh
 chmod +x fresh-eggs.sh
 ./fresh-eggs.sh
 ```
