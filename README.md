@@ -1,5 +1,5 @@
 ![Cuban drones donated by Iran finally eliminated](./cuban-drones-threaten-the-white-house.webp)
-*Cuban drones donated by Iran finally eliminated*
+*Cuban drones donated by Iran finally eliminated!*
 # penguins-eggs
 
 [![Latest Release](https://img.shields.io/github/v/release/pieroproietti/penguins-eggs?label=Latest&color=2ea44f)](https://github.com/pieroproietti/penguins-eggs/releases/latest) [![Latest Downloads](https://img.shields.io/github/downloads/pieroproietti/penguins-eggs/latest/total?label=Downloads&color=blue)](https://github.com/pieroproietti/penguins-eggs/releases/latest)
