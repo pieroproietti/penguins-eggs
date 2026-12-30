@@ -2,9 +2,9 @@ See AI context: https://penguins-eggs.net/llms.txt
 
 # Changelog
 
-## Release Notes: penguins-eggs v26.12.30-1006-rc1 - 2026-12-30
+## Release Notes: penguins-eggs v26.12.30
 
-This pre-release hardens live early-boot (`casper` and `live-boot`), BELL LUKS containers, and Krill post-install cleanup across Ubuntu, Debian, and openKylin; adds automatic `casper` fallback when `live-boot` is absent from APT repositories; makes optional `sshpass` installation non-blocking; and expands the multi-arch Furnace CI matrix with `openkylin-arm64` and `ubuntu-arm64`.
+This release hardens live early-boot (`casper` and `live-boot`), BELL LUKS containers, and Krill post-install cleanup across Ubuntu, Debian, and openKylin; adds automatic `casper` fallback when `live-boot` is absent from APT repositories; makes optional `sshpass` installation non-blocking; and expands the multi-arch Furnace CI matrix with `openkylin-arm64` and `ubuntu-arm64`.
 
 ### 🛡️ Live Early-Boot (`casper` / `live-boot`), openKylin & Krill Hardening
 * **Self-Cleaning Initramfs Overrides for Ubuntu `casper` & Debian `live-boot` (`src/detect/init_casper.go`, `src/detect/init_liveboot.go`, `src/ovary/bleach.go`, `src/ovary/luks.go`, `src/krill/`, `src/tools/grub40.go`)**: Added temporary `initramfs-tools` hooks (`zz-eggs-casper` and `zz-eggs-liveboot`) removed immediately after `mkinitramfs` so dpkg-owned files in `liveroot` stay untouched while neutralizing conflicting early-boot scripts inside the live `initrd` (`FLAVOUR="penguins-eggs"` hostname/user preservation and conflicting `casper-bottom` pruning on Ubuntu; `NONETWORKING="true"`, `LIVE_SWAP="false"`, stray `uuid.conf`/`crypttab` cleanup, `live-config` sanitization, and BELL LUKS hardening on Debian), refined live kernel parameters (`noprompt`, `noeject nonetworking`, `fsck.mode=skip`, `toram`), and extended Krill post-install cleanup.
