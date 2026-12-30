@@ -515,9 +515,9 @@ jobs:
           run_sudo rm -f /etc/apt/sources.list.d/penguins-* /etc/yum.repos.d/penguins-* /etc/zypp/repos.d/penguins-*
 
           if command -v apk >/dev/null 2>&1; then
-            run_sudo sh -c 'apk update && apk upgrade && apk add sshpass curl ca-certificates'
+            run_sudo sh -c 'apk update && apk upgrade && apk add curl ca-certificates'
           elif command -v pacman >/dev/null 2>&1; then
-            run_sudo pacman -Syu --noconfirm --needed sshpass curl ca-certificates
+            run_sudo pacman -Syu --noconfirm --needed curl ca-certificates
           elif command -v apt-get >/dev/null 2>&1; then
             run_sudo sh -c '
               set -eu
@@ -532,18 +532,49 @@ jobs:
                 sed -i "s/^USE_KDUMP=.*/USE_KDUMP=0/" /etc/default/kdump-tools
               fi
               dpkg --configure -a
-              apt-get update
+              apt-get update || echo "  [WARN] apt-get update reported warnings/errors; continuing with available package lists."
               apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade -y
-              apt-get install -y sshpass curl ca-certificates
+              apt-get install -y curl ca-certificates
             '
           elif command -v dnf >/dev/null 2>&1; then
-            run_sudo sh -c 'dnf upgrade -y && dnf install -y sshpass ca-certificates && (command -v curl >/dev/null 2>&1 || dnf install -y curl)'
+            run_sudo sh -c 'dnf upgrade -y && dnf install -y ca-certificates && (command -v curl >/dev/null 2>&1 || dnf install -y curl)'
           elif command -v zypper >/dev/null 2>&1; then
-            run_sudo sh -c 'zypper -n refresh && zypper -n update -y && zypper -n install sshpass curl ca-certificates'
+            run_sudo sh -c 'zypper -n refresh && zypper -n update -y && zypper -n install curl ca-certificates'
           else
             echo "❌ No supported package manager found on the VM!" >&2
             exit 1
           fi
+
+          if ! command -v sshpass >/dev/null 2>&1; then
+            echo "==> Installing optional package: sshpass"
+            if command -v apk >/dev/null 2>&1; then
+              run_sudo apk add sshpass || echo "  [WARN] Optional package 'sshpass' could not be installed. Continuing anyway."
+            elif command -v pacman >/dev/null 2>&1; then
+              run_sudo pacman -S --noconfirm --needed sshpass || echo "  [WARN] Optional package 'sshpass' could not be installed. Continuing anyway."
+            elif command -v apt-get >/dev/null 2>&1; then
+              run_sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y sshpass || echo "  [WARN] Optional package 'sshpass' could not be installed. Continuing anyway."
+            elif command -v dnf >/dev/null 2>&1; then
+              run_sudo dnf install -y sshpass || echo "  [WARN] Optional package 'sshpass' could not be installed. Continuing anyway."
+            elif command -v zypper >/dev/null 2>&1; then
+              run_sudo zypper -n install sshpass || echo "  [WARN] Optional package 'sshpass' could not be installed. Continuing anyway."
+            fi
+          fi
+
+          run_with_pass() {
+            _pw="$1"
+            shift
+            if command -v sshpass >/dev/null 2>&1; then
+              SSHPASS="$_pw" sshpass -e "$@"
+              return $?
+            fi
+            _askpass=$(mktemp /tmp/eggs-askpass.XXXXXX)
+            chmod 700 "$_askpass"
+            printf '#!/bin/sh\nprintf "%%s\\n" "$EGGS_ASKPASS_PW"\n' > "$_askpass"
+            _rc=0
+            EGGS_ASKPASS_PW="$_pw" DISPLAY="${DISPLAY:-:0}" SSH_ASKPASS="$_askpass" SSH_ASKPASS_REQUIRE=force "$@" </dev/null || _rc=$?
+            rm -f "$_askpass"
+            return "$_rc"
+          }
 
           REPO="${REPO:-pieroproietti/penguins-eggs}"
           if [ -z "${TARGET_ARCH:-}" ]; then
@@ -572,10 +603,10 @@ jobs:
 
             echo "📥 Resolving latest eggs-setup (${TARGET_ARCH}) from ${REMOTE_PKG_HOST}:${REMOTE_PKG_DIR}..."
             REMOTE_SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
-            REMOTE_FILE=$(SSHPASS="$PVE_PASS" sshpass -e ssh -n $REMOTE_SSH_OPTS "$REMOTE_PKG_HOST" \
+            REMOTE_FILE=$(run_with_pass "$PVE_PASS" ssh -n $REMOTE_SSH_OPTS "$REMOTE_PKG_HOST" \
               "ls -1t '${REMOTE_PKG_DIR}'/eggs-setup-*-'${TARGET_ARCH}' '${REMOTE_PKG_DIR}'/eggs-setup-'${TARGET_ARCH}' 2>/dev/null | head -n 1" || true)
             if [ -z "$REMOTE_FILE" ] && [ "$TARGET_ARCH" = "amd64" ]; then
-              REMOTE_FILE=$(SSHPASS="$PVE_PASS" sshpass -e ssh -n $REMOTE_SSH_OPTS "$REMOTE_PKG_HOST" \
+              REMOTE_FILE=$(run_with_pass "$PVE_PASS" ssh -n $REMOTE_SSH_OPTS "$REMOTE_PKG_HOST" \
                 "ls -1t '${REMOTE_PKG_DIR}'/eggs-setup 2>/dev/null | head -n 1" || true)
             fi
             if [ -z "$REMOTE_FILE" ]; then
@@ -586,7 +617,7 @@ jobs:
             ASSET_NAME="${REMOTE_FILE##*/}"
             echo "📥 Downloading ${ASSET_NAME} from ${REMOTE_PKG_HOST}:${REMOTE_FILE}..."
             rm -f /tmp/eggs-setup
-            SSHPASS="$PVE_PASS" sshpass -e ssh -n $REMOTE_SSH_OPTS "$REMOTE_PKG_HOST" "cat '$REMOTE_FILE'" > /tmp/eggs-setup
+            run_with_pass "$PVE_PASS" ssh -n $REMOTE_SSH_OPTS "$REMOTE_PKG_HOST" "cat '$REMOTE_FILE'" > /tmp/eggs-setup
           else
             echo "📥 Resolving latest eggs-setup (including pre-releases, ${TARGET_ARCH}) from GitHub (${REPO})..."
             gh_api() {
@@ -879,7 +910,17 @@ jobs:
           mkdir -p "/home/${VM_USER}/.ssh"
           printf 'Host *\n    StrictHostKeyChecking no\n    UserKnownHostsFile /dev/null\n' > "/home/${VM_USER}/.ssh/config"
           chmod 600 "/home/${VM_USER}/.ssh/config"
-          SSHPASS="$PVE_PASS" sshpass -e eggs export iso --clean
+          if command -v sshpass >/dev/null 2>&1; then
+            SSHPASS="$PVE_PASS" sshpass -e eggs export iso --clean
+          else
+            _askpass=$(mktemp /tmp/eggs-askpass.XXXXXX)
+            chmod 700 "$_askpass"
+            printf '#!/bin/sh\nprintf "%%s\\n" "$EGGS_ASKPASS_PW"\n' > "$_askpass"
+            _rc=0
+            EGGS_ASKPASS_PW="$PVE_PASS" DISPLAY="${DISPLAY:-:0}" SSH_ASKPASS="$_askpass" SSH_ASKPASS_REQUIRE=force eggs export iso --clean </dev/null || _rc=$?
+            rm -f "$_askpass"
+            [ "$_rc" -eq 0 ] || exit "$_rc"
+          fi
 
           echo "🧹 Removing workspace post-export (sudo eggs destroy)..."
           run_sudo eggs destroy
