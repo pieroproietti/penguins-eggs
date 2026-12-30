@@ -9,8 +9,6 @@ on:
         default: 'debian-amd64'
         type: choice
         options:
-          - alpine-amd64
-          - arch-amd64
           - debian-amd64
           - deepin-amd64
           - devuan-amd64
@@ -20,11 +18,17 @@ on:
           - openkylin-amd64
           - opensuse-amd64
           - ubuntu-amd64
+
+          # arm (proxmox)
           - debian-arm64
           - openkylin-arm64
           - ubuntu-arm64
-          - debian-riscv64
+
+          # long64 (lab)
           - debian-loong64
+
+          # riscv64 (lab)
+          - debian-riscv64
       pkg_source:
         description: 'Package source for eggs-setup'
         required: true

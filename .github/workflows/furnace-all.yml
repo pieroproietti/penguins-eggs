@@ -22,8 +22,6 @@ jobs:
       max-parallel: 1 # Strictly sequential queue matching the global fabrica-furnace concurrency lock
       matrix:
         os:
-          - alpine-amd64
-          - arch-amd64
           - debian-amd64
           - deepin-amd64
           - devuan-amd64
@@ -33,11 +31,17 @@ jobs:
           - openkylin-amd64
           - opensuse-amd64
           - ubuntu-amd64
+
+          # arm (proxmox)
           - debian-arm64
           - openkylin-arm64
           - ubuntu-arm64
-          - debian-riscv64
+
+          # long64 (lab)
           - debian-loong64
+
+          # riscv64 (lab)
+          - debian-riscv64
     with:
       os: ${{ matrix.os }}
       subnet: '192.168.1'
