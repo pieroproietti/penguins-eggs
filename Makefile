@@ -63,7 +63,7 @@ $(LINUX_TARGETS): linux-%:
 release: $(LINUX_TARGETS)
 	@set -e; \
 	trap 'rm -f $(PAYLOAD_DIR)/eggs $(PAYLOAD_DIR)/chef $(PAYLOAD_DIR)/wizard' EXIT; \
-	rm -f $(DIST_DIR)/eggs-setup-*; \
+	rm -f $(DIST_DIR)/eggs-setup-* $(DIST_DIR)/fresh-eggs.sh; \
 	for arch in $(ARCHS); do \
 		echo "==> Packaging self-contained installer $(DIST_DIR)/eggs-setup-$(PKG_VERSION)-$$arch ($(APP_VERSION), linux/$$arch)..."; \
 		cp -f $(DIST_DIR)/linux-$$arch/eggs $(PAYLOAD_DIR)/eggs; \
@@ -72,8 +72,7 @@ release: $(LINUX_TARGETS)
 		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build $(GOFLAGS) -ldflags="$(LDFLAGS)" -o $(DIST_DIR)/eggs-setup-$(PKG_VERSION)-$$arch ./src/cmd/eggs-setup; \
 		rm -f $(PAYLOAD_DIR)/eggs $(PAYLOAD_DIR)/chef $(PAYLOAD_DIR)/wizard; \
 	done; \
-	install -m 0755 fresh-eggs.sh $(DIST_DIR)/fresh-eggs.sh; \
-	echo "==> Release assets ready in $(DIST_DIR)/eggs-setup-$(PKG_VERSION)-{amd64,arm64,riscv64,loong64} and $(DIST_DIR)/fresh-eggs.sh ($(APP_VERSION))"
+	echo "==> Release assets ready in $(DIST_DIR)/eggs-setup-$(PKG_VERSION)-{amd64,arm64,riscv64,loong64} ($(APP_VERSION))"
 
 test:
 	CGO_ENABLED=0 go test ./...
