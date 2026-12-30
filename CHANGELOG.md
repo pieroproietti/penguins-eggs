@@ -2,6 +2,19 @@ See AI context: https://penguins-eggs.net/llms.txt
 
 # Changelog
 
+## Release Notes: penguins-eggs v26.12.30-1006-rc1 - 2026-12-30
+
+This pre-release hardens live early-boot (`casper` and `live-boot`), BELL LUKS containers, and Krill post-install cleanup across Ubuntu, Debian, and openKylin; adds automatic `casper` fallback when `live-boot` is absent from APT repositories; makes optional `sshpass` installation non-blocking; and expands the multi-arch Furnace CI matrix with `openkylin-arm64` and `ubuntu-arm64`.
+
+### 🛡️ Live Early-Boot (`casper` / `live-boot`), openKylin & Krill Hardening
+* **Self-Cleaning Initramfs Overrides for Ubuntu `casper` & Debian `live-boot` (`src/detect/init_casper.go`, `src/detect/init_liveboot.go`, `src/ovary/bleach.go`, `src/ovary/luks.go`, `src/krill/`, `src/tools/grub40.go`)**: Added temporary `initramfs-tools` hooks (`zz-eggs-casper` and `zz-eggs-liveboot`) removed immediately after `mkinitramfs` so dpkg-owned files in `liveroot` stay untouched while neutralizing conflicting early-boot scripts inside the live `initrd` (`FLAVOUR="penguins-eggs"` hostname/user preservation and conflicting `casper-bottom` pruning on Ubuntu; `NONETWORKING="true"`, `LIVE_SWAP="false"`, stray `uuid.conf`/`crypttab` cleanup, `live-config` sanitization, and BELL LUKS hardening on Debian), refined live kernel parameters (`noprompt`, `noeject nonetworking`, `fsck.mode=skip`, `toram`), and extended Krill post-install cleanup.
+* **Automatic `casper` Fallback on openKylin & APT Derivatives (`src/detect/init_openkylin.go`, `src/detect/init_casper.go`, `src/ovary/prerequisites.go`)**: Queried `apt-cache policy` and APT `Packages` indices to fall back automatically from `live-boot` to `casper` (plus `busybox-initramfs` when required) on openKylin (`arm64`) and APT distributions where `live-boot` is unavailable.
+* **Default Unpacked Hostname Preservation in Krill (`src/krill/`)**: Left Krill's default target hostname empty unless explicitly set via `--hostname` or TUI input, preserving the remastered `/etc/hostname` unpacked from SquashFS.
+
+### 🧰 Prerequisites & Multi-Arch Furnace CI
+* **Non-Blocking Optional `sshpass` & `fresh-eggs.sh` URL Update (`src/ovary/prerequisites.go`, `src/cmd/produce.go`, `.github/RELEASE_TEMPLATE.md`, `DOCS/deploy/`)**: Separated `sshpass` into a best-effort `OptionalPackages` tier in `eggs prerequisites` so missing optional utilities never block setup, and aligned `fresh-eggs.sh` download URLs across release notes and deployment docs.
+* **New `arm64` Furnace Targets & `SSH_ASKPASS` Fallback (`.github/workflows/furnace.yml`, `.github/workflows/furnace-all.yml`)**: Added `openkylin-arm64` (VM 321) and `ubuntu-arm64` (VM 322) to the Proxmox Furnace CI pipeline and introduced a non-interactive `SSH_ASKPASS` fallback when `sshpass` is not available on target VMs.
+
 ## Release Notes: penguins-eggs v26.12.27-2057 - 2026-12-27
 
 This release eliminates hardcoded build-host network interface bindings across produced live ISOs and installed systems, ensures deterministic wired Ethernet DHCP bring-up across all supported network stacks, and aligns Furnace CI with the pure-Go `lab` CLI under a global sequential concurrency lock.
