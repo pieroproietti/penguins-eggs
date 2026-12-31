@@ -12,17 +12,19 @@ Universal static pure-Go suite (`eggs`, `chef`, `wizard` — `{{APP_VERSION}}`) 
 
 ---
 
-### Quick Installation (`fresh-eggs.sh`)
-The easiest way to install or upgrade to the latest release (`amd64`, `arm64`, `riscv64`, and `loong64`):
+### Quick Install / Uninstall
+Download `eggs-setup-<version>-<arch>` for your architecture (`amd64`, `arm64`, `riscv64`, or `loong64`) from the [latest release](https://github.com/pieroproietti/penguins-eggs/releases/latest) (or the Assets below), then run:
 
 ```bash
-ARCH=$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/' -e 's/loongarch64/loong64/')
-wget -q --show-progress -O /tmp/eggs-setup "[https://github.com/pieroproietti/penguins-eggs/releases/latest/download/eggs-setup-$](https://github.com/pieroproietti/penguins-eggs/releases/latest/download/eggs-setup-$){ARCH}" && chmod +x /tmp/eggs-setup && sudo /tmp/eggs-setup && rm -f /tmp/eggs-setup
+chmod +x eggs-setup-*
+sudo ./eggs-setup-*
 ```
 
-*(Pass any `eggs-setup` options such as `-y` to auto-install missing prerequisites or `--usr-bin` to force `/usr/bin`; set `FORCE=1` to reinstall the current version.)*
+*(Optional: `-y` to auto-install prerequisites, `--usr-bin` to force `/usr/bin`, or `FORCE=1` to reinstall.)*
 
-Alternatively, you can download the static `eggs-setup-<version>-<arch>` binary directly from the Assets below and run it with `sudo`. To remove the suite, run `sudo eggs uninstall` (or `sudo eggs uninstall --purge`).
+To remove the suite:
+- `sudo eggs uninstall`: removes binaries (`eggs`, `chef`, `wizard`), keeping config files.
+- `sudo eggs uninstall --purge`: removes binaries, config files, and data completely.
 
 ### Naked ISOs
 
