@@ -8,7 +8,7 @@
 
 > **💡 Tip — Always get the newest release:** For automatic SHA-256 verification and the very latest build (and so release downloads are accurately counted), use `fresh-eggs.sh` or download directly from **[GitHub Releases — Latest](https://github.com/pieroproietti/penguins-eggs/releases/latest)**.
 
-This directory hosts all three architectures (**`amd64`**, **`arm64`**, and **`riscv64`**) of the **universal static installer** (`eggs-setup`) for **Penguins' Eggs**.
+This directory hosts all three architectures (**`amd64`**, **`arm64`**, **`loong64`** and **`riscv64`**) of the **universal static installer** (`eggs-setup`) for **Penguins' Eggs**.
 
 Built in pure Go (`CGO_ENABLED=0`) with zero external runtime dependencies, Penguins' Eggs requires no distribution-specific packages (`.deb`, `.rpm`, `.pkg.tar.zst`, or `.apk`). A single self-contained binary per CPU architecture runs out of the box on **any Linux distribution** — across both `glibc` and `musl` systems.
 
