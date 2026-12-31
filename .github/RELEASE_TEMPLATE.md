@@ -13,11 +13,11 @@ Universal static pure-Go suite (`eggs`, `chef`, `wizard` — `{{APP_VERSION}}`) 
 ---
 
 ### Quick Installation (`fresh-eggs.sh`)
-
-The easiest way to install or upgrade to the latest release (supports `amd64`, `arm64`, `riscv64`, and `loong64`, with SHA-256 verification):
+The easiest way to install or upgrade to the latest release (`amd64`, `arm64`, `riscv64`, and `loong64`):
 
 ```bash
-wget -qO- https://github.com/pieroproietti/penguins-eggs/releases/latest/download/eggs-setup-$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/' -e 's/loongarch64/loong64/') > /tmp/eggs-setup && chmod +x /tmp/eggs-setup && sudo /tmp/eggs-setup && rm /tmp/eggs-setup
+ARCH=$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/' -e 's/loongarch64/loong64/')
+wget -q --show-progress -O /tmp/eggs-setup "[https://github.com/pieroproietti/penguins-eggs/releases/latest/download/eggs-setup-$](https://github.com/pieroproietti/penguins-eggs/releases/latest/download/eggs-setup-$){ARCH}" && chmod +x /tmp/eggs-setup && sudo /tmp/eggs-setup && rm -f /tmp/eggs-setup
 ```
 
 *(Pass any `eggs-setup` options such as `-y` to auto-install missing prerequisites or `--usr-bin` to force `/usr/bin`; set `FORCE=1` to reinstall the current version.)*
