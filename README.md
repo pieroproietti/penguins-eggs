@@ -1,5 +1,7 @@
-![Cuban drones donated by Iran finally eliminated](./cuban-drones-threaten-the-white-house.webp)
-*Cuban drones donated by Iran finally eliminated!*
+### 🐧 Support penguins-eggs
+`penguins-eggs` is a professional, independent remastering tool. If it saves you time or you use it in a professional context, consider supporting its infrastructure and ongoing development.  
+👉 **[Learn how to support the project or become a corporate sponsor](https://penguins-eggs.net/docs/donate)**
+
 # penguins-eggs
 
 [![Latest Release](https://img.shields.io/github/v/release/pieroproietti/penguins-eggs?label=Latest&color=2ea44f)](https://github.com/pieroproietti/penguins-eggs/releases/latest) [![Latest Downloads](https://img.shields.io/github/downloads/pieroproietti/penguins-eggs/latest/total?label=Downloads&color=blue)](https://github.com/pieroproietti/penguins-eggs/releases/latest)
