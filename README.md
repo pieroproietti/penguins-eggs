@@ -1,12 +1,13 @@
 ### 🐧 Support penguins-eggs
 `penguins-eggs` is a professional, independent remastering tool. If it saves you time or you use it in a professional context, consider supporting its infrastructure and ongoing development.  
-👉 **[Learn how to support the project or become a corporate sponsor](https://penguins-eggs.net/docs/donate)**
+👉 **[Learn how to support the project or become a corporate sponsor](https://penguins-eggs.net/docs/support)**
 
 # penguins-eggs
 
-[![Latest Release](https://img.shields.io/github/v/release/pieroproietti/penguins-eggs?label=Latest&color=2ea44f)](https://github.com/pieroproietti/penguins-eggs/releases/latest) [![Latest Downloads](https://img.shields.io/github/downloads/pieroproietti/penguins-eggs/latest/total?label=Downloads&color=blue)](https://github.com/pieroproietti/penguins-eggs/releases/latest)
-[![census](https://img.shields.io/badge/penguins--eggs-census-blue?style=flat-square)](https://penguins-eggs.net/api/census)
-[![donate](https://img.shields.io/badge/Donate-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://paypal.me/penguinseggs)
+[![Latest Release](https://img.shields.io/github/v/release/pieroproietti/penguins-eggs?label=Latest&color=2ea44f)](https://github.com/pieroproietti/penguins-eggs/releases/latest)
+[![Latest Downloads](https://img.shields.io/github/downloads/pieroproietti/penguins-eggs/latest/total?label=Downloads&color=blue)](https://github.com/pieroproietti/penguins-eggs/releases/latest)
+[![Census](https://img.shields.io/badge/penguins--eggs-census-blue)](https://penguins-eggs.net/api/census)
+[![Support](https://img.shields.io/badge/Support-ea4aaa?logo=githubsponsors&logoColor=white)](https://penguins-eggs.net/docs/support)
 
 This is the third ground-up rewrite of the **penguins-eggs** engine.
 
